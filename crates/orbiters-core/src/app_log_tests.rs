@@ -138,6 +138,23 @@ fn faults_and_orbiters_refusals_say_their_kind_never_their_words() {
     assert_eq!(kept!("{e:#}", e = store), "controller::shares:12 key store: locked");
 }
 
+/// 60213, 60165: what the source itself says of a failure reaches the log, and what was put into its words does not.
+#[test]
+fn a_reason_is_read_by_the_source_s_words_and_the_codes_only() {
+    let bare = |empty: bool| -> anyhow::Result<()> {
+        anyhow::ensure!(!empty, "The avatar is marked EditorOnly");
+        Ok(())
+    };
+    assert_eq!(kept!("{e:#}", e = readable(bare(true).unwrap_err())), "controller::shares:12 The avatar is marked EditorOnly");
+    let named = String::from("Mira's Fox");
+    assert_eq!(kept!("{e:#}", e = readable(anyhow::anyhow!("No visible meshes: {named}"))), "controller::shares:12 an error of words alone");
+    let io = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::TimedOut)).context("reading it");
+    assert_eq!(kept!("{e:#}", e = readable(io)), "controller::shares:12 TimedOut", "its kind says more");
+    let reason = |words| Reason { words, phrases: &["CreateTexture2D", "device was lost"] }.plain();
+    assert_eq!(reason("CreateTexture2D: Mira's words 77 (0x887A0005)"), "CreateTexture2D 0x887A0005");
+    assert_eq!(reason("Mira: SteamVR overlay error 23"), "other words 23");
+}
+
 /// The second look, on what a mistake in a line's making would let through.
 #[test]
 fn what_looks_like_a_secret_or_a_person_s_is_taken_out() {

@@ -177,7 +177,7 @@ fn report((accepted, refused): (u64, u64), render: u32, stuck: bool) {
 }
 
 /// Where a thread of this process stands: its calls as `module+offset`, read with the release's own symbols afterwards. No names, no memory.
-mod stack {
+pub(crate) mod stack {
     /// Calls kept, the innermost first.
     const DEEP: usize = 40;
 
@@ -185,7 +185,7 @@ mod stack {
     fn calls(thread: u32) -> ([usize; DEEP], usize) {
         use windows::Win32::Foundation::CloseHandle;
         use windows::Win32::System::Diagnostics::Debug::{GetThreadContext, RtlLookupFunctionEntry, RtlVirtualUnwind, CONTEXT, CONTEXT_FULL_AMD64, UNW_FLAG_NHANDLER};
-        use windows::Win32::System::Threading::{OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME};
+        use windows::Win32::System::Threading::{GetCurrentProcessId, GetProcessIdOfThread, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT, THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME};
         /// Windows wants a thread's registers on a 16 byte boundary.
         #[repr(align(16))]
         struct Registers(CONTEXT);
@@ -199,7 +199,8 @@ mod stack {
                 return (at, 0);
             }
             let Ok(handle) = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, false, thread) else { return (at, 0) };
-            if SuspendThread(handle) != u32::MAX {
+            // (A number is another program's once its thread ended.)
+            if GetProcessIdOfThread(handle) == GetCurrentProcessId() && SuspendThread(handle) != u32::MAX {
                 if GetThreadContext(handle, &mut registers.0).is_ok() {
                     let now = &mut registers.0;
                     while n < DEEP && now.Rip != 0 {
@@ -261,10 +262,10 @@ mod stack {
     const SAID: usize = 24;
 
     /// A thread's calls as a report may have them.
-    pub(super) struct Calls(String);
+    pub(crate) struct Calls(String);
 
     impl Calls {
-        pub(super) fn of(thread: u32) -> Self {
+        pub(crate) fn of(thread: u32) -> Self {
             let ours = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()));
             let (at, n) = calls(thread);
             Self(at[..n.min(SAID)].iter().map(|a| reported(&named(*a), ours.as_deref())).collect::<Vec<_>>().join(" "))

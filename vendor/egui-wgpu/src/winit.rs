@@ -597,6 +597,11 @@ impl Painter {
             && viewport_id == ViewportId::ROOT
             && self.config.should_present.as_ref().is_some_and(|f| !f())
         {
+            // Orbiters - N4N0 (see ORBITERS.md): there, past its start, and hidden: no first frame may come for hours.
+            #[cfg(not(target_arch = "wasm32"))]
+            if !self.presented && let Some(render_state) = &self.render_state {
+                render_state.started();
+            }
             return vsync_sec;
         }
 
@@ -907,6 +912,9 @@ impl Painter {
                 if let Some(on_stage) = &self.config.on_stage {
                     on_stage("presented");
                 }
+                // Orbiters - N4N0 (see ORBITERS.md): not before, while a driver may still be at the start.
+                #[cfg(not(target_arch = "wasm32"))]
+                render_state.started();
             }
             // Orbiters - N4N0 (batch 1277): every frame that reached the screen.
             if let Some(on_stage) = &self.config.on_stage {

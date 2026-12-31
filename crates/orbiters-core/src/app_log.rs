@@ -228,6 +228,36 @@ impl Plain for Word {
     }
 }
 
+/// A failure that came as words with codes in them, for the log: the first of the source's own `phrases` that is in it, and its codes (`0x887A0005`,
+/// `os error 5`, `error 23`). Never more of it.
+#[derive(Clone, Copy, Debug)]
+pub struct Reason<'a> {
+    pub words: &'a str,
+    pub phrases: &'static [&'static str],
+}
+
+impl fmt::Display for Reason<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.words)
+    }
+}
+
+impl Plain for Reason<'_> {
+    fn plain(&self) -> String {
+        let phrase = self.phrases.iter().find(|p| self.words.contains(**p)).copied().unwrap_or("other words"); // i18n: not shown (the log)
+        let mut said = source_words(phrase);
+        let mut after_error = false;
+        for word in self.words.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| !w.is_empty()) {
+            let hex = word.len() == 10 && word.strip_prefix("0x").is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+            if hex || (after_error && word.len() <= 5 && word.bytes().all(|b| b.is_ascii_digit())) {
+                said = format!("{said} {word}");
+            }
+            after_error = word == "error";
+        }
+        said
+    }
+}
+
 /// Words of the source, which [`redacted`] would take for an id and hide: `not_found` begins as the id of a VRChat notification does
 /// (59572: "sign-in start failed (…)", its reason gone). Said with spaces, they stay; ids and VRChat's own text are never `'static`.
 fn source_words(words: &'static str) -> String {
@@ -440,6 +470,15 @@ pub fn fault(what: &'static str, code: Option<i64>, shown: impl fmt::Display + S
 /// The [`Fault`] in an error's causes, if one is.
 pub fn fault_of(e: &anyhow::Error) -> Option<Fault> {
     e.chain().find_map(|c| c.downcast_ref::<Fault>().copied())
+}
+
+/// `e`, which the log can read where it was made of the source's own words alone: `anyhow!("no skeleton")` keeps its `&'static str`, one with a
+/// value in it is a `String` and stays hidden.
+pub fn readable(e: anyhow::Error) -> anyhow::Error {
+    match e.downcast_ref::<&'static str>().copied() {
+        Some(words) if e.chain().find_map(of_error).is_none() => fault(words, None, format!("{e:#}")),
+        _ => e,
+    }
 }
 
 /// The kinds and codes of what caused it, from the outside in: never its words.

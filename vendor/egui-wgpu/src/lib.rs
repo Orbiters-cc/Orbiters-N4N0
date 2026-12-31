@@ -119,6 +119,10 @@ pub struct RenderState {
     #[cfg(not(target_arch = "wasm32"))]
     pub available_adapters: Vec<wgpu::Adapter>,
 
+    /// Orbiters - N4N0 (see ORBITERS.md): a word through it ends the wait of the thread that holds the adapters not in use.
+    #[cfg(not(target_arch = "wasm32"))]
+    started: std::sync::mpsc::Sender<()>,
+
     /// Wgpu instance used for creating surfaces and adapters.
     pub instance: wgpu::Instance,
 
@@ -278,12 +282,20 @@ impl RenderState {
         // its GPU for as long as it lives (wgpu-hal's `Adapter` owns one). Kept here for the window's whole life, they
         // held a device on every GPU of the computer: about 7 MB of RAM and 30 MB of commit for an idle integrated GPU,
         // 18 MB and 65 MB, with graphics memory, for an idle graphics card. Only the adapter in use is kept; the others
-        // are let go on a thread of their own, as ending a D3D12 device took some 30 ms of the window's start.
+        // are let go, on a thread of their own, once the start is over (`RenderState::started`), or after `HELD_AT_MOST`; then
+        // `on_stage` hears "let go".
         #[cfg(not(target_arch = "wasm32"))]
-        let available_adapters = {
-            let others = available_adapters;
-            let _ = std::thread::Builder::new().name("egui-wgpu adapters".to_owned()).spawn(move || drop(others));
-            vec![adapter.clone()]
+        let (available_adapters, started) = {
+            let (started, over) = std::sync::mpsc::channel();
+            let (others, on_stage) = (available_adapters, config.on_stage.clone());
+            let _ = std::thread::Builder::new().name("egui-wgpu adapters".to_owned()).spawn(move || {
+                let _ = over.recv_timeout(HELD_AT_MOST);
+                drop(others);
+                if let Some(on_stage) = on_stage {
+                    on_stage("let go");
+                }
+            });
+            (vec![adapter.clone()], started)
         };
 
         // Orbiters - N4N0 (N21, see ORBITERS.md): install the caller's device hook (uncaptured error handler)
@@ -363,11 +375,25 @@ impl RenderState {
             adapter,
             #[cfg(not(target_arch = "wasm32"))]
             available_adapters,
+            #[cfg(not(target_arch = "wasm32"))]
+            started,
             device,
             queue,
             target_format,
             renderer: Arc::new(RwLock::new(renderer)),
         })
+    }
+}
+
+/// Orbiters - N4N0: the adapters not in use go after this long whatever the window does.
+#[cfg(not(target_arch = "wasm32"))]
+const HELD_AT_MOST: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RenderState {
+    /// Orbiters - N4N0 (see ORBITERS.md): the start is over (a frame was presented, or the window is there and cannot be seen).
+    pub(crate) fn started(&self) {
+        let _ = self.started.send(());
     }
 }
 
@@ -433,8 +459,8 @@ pub struct WgpuConfiguration {
     pub on_device_created: Option<Arc<dyn Fn(&wgpu::Device) + Send + Sync>>,
 
     /// Orbiters - N4N0 (batch 1230): told each stage of the window's GPU start as it is reached (`"adapters"`,
-    /// `"device"`, `"renderer"`, `"surface"`, `"presented"` for the first frame shown), for the app's start trace; and `"shown"`
-    /// after every frame handed to the screen (batch 1277).
+    /// `"device"`, `"renderer"`, `"surface"`, `"presented"` for the first frame shown), for the app's start trace; `"shown"`
+    /// after every frame handed to the screen (batch 1277); and `"let go"` once, from another thread, when the adapters not in use went.
     pub on_stage: Option<Arc<dyn Fn(&'static str) + Send + Sync>>,
 }
 

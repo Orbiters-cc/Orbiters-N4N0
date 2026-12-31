@@ -95,6 +95,10 @@ impl NotMade {
     }
 }
 
+/// The step of a window with nothing in it.
+const NO_SIZE: &str = "a window of no size"; // i18n: not shown (logged, never drawn)
+/// How often a window of no size is looked at again.
+const NO_SIZE_EVERY: Duration = Duration::from_secs(1);
 /// A window that is closing is gone by then.
 const GOES_WITHIN: Duration = Duration::from_secs(5);
 
@@ -106,8 +110,14 @@ impl NotMade {
 
     /// The window went between being found and being asked for (VRChat closes: 60038): the next look finds another, or none. Windows says the
     /// same of a window it will not capture at all: one still refused after [`GOES_WITHIN`] is not going.
+    /// (60217: it went, or had no size any more, one step later.)
     fn gone(&self) -> bool {
-        self.step == "capture item" && self.code == windows::Win32::Foundation::E_INVALIDARG.0 // i18n: not shown (a step's name)
+        self.no_size() || matches!(self.step, "capture item" | "frame pool") && self.code == windows::Win32::Foundation::E_INVALIDARG.0 // i18n: not shown (a step's name)
+    }
+
+    /// The window has no picture to give now, for as long as that lasts: no refusal.
+    fn no_size(&self) -> bool {
+        self.step == NO_SIZE
     }
 }
 
@@ -233,6 +243,9 @@ impl Capture {
         // SAFETY: a window handle; asking for one that is gone only fails.
         let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(window) }.map_err(|e| text("capture item", e))?; // i18n: not shown
         let size = item.Size().map_err(|e| text("size", e))?;
+        if size.Width <= 0 || size.Height <= 0 {
+            return Err(NotMade::missing(NO_SIZE));
+        }
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&winrt, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, size).map_err(|e| text("frame pool", e))?; // i18n: not shown
         let session = pool.CreateCaptureSession(&item).map_err(|e| text("session", e))?;
         // No pointer in the picture, and Windows' yellow border off: this looks at the game, nobody is shown being recorded.
@@ -467,13 +480,14 @@ impl Looker {
                             gpu = Gpu::new().map_err(|e| log_warn!("capture: {e}", e = e)).ok();
                         }
                         let window = HWND(ask.window as *mut _);
+                        let mut empty = false;
                         capture = gpu
                             .as_ref()
                             .filter(|_| is_vrchat_window(window, ask.pid))
                             .and_then(|g| {
                                 Capture::new(window, g)
                                     .map_err(|e| {
-                                        never = e.never();
+                                        (never, empty) = (e.never(), e.no_size());
                                         if never { orbiters_core::log_info!("capture: this Windows gives no window's picture: {e}", e = e) } else if e.gone() { // i18n: not shown (the log)
                                             let now = Instant::now();
                                             match going.as_mut().filter(|g| g.0 == ask.window) {
@@ -481,7 +495,7 @@ impl Looker {
                                                     going = Some((ask.window, now, false));
                                                     orbiters_core::log_info!("capture: the window goes: {e}", e = e); // i18n: not shown (the log)
                                                 }
-                                                Some((_, since, said)) if !*said && now.duration_since(*since) >= GOES_WITHIN => {
+                                                Some((_, since, said)) if !*said && !e.no_size() && now.duration_since(*since) >= GOES_WITHIN => {
                                                     *said = true;
                                                     log_warn!("capture: refused for {seconds} s: {e}", seconds = now.duration_since(*since).as_secs(), e = e); // i18n: not shown (the log)
                                                 }
@@ -492,6 +506,13 @@ impl Looker {
                                     .ok()
                             })
                             .map(|c| ((ask.window, ask.capture), c));
+                        // Nothing is wrong with the device: it is kept, and the same window looked at again in a while.
+                        if capture.is_none() && empty {
+                            let (lock, cvar) = &*shared;
+                            let same = |s: &mut LookerState| !s.stop && s.ask.is_some_and(|a| a.window == ask.window);
+                            drop(cvar.wait_timeout_while_locked(lock.locked(), NO_SIZE_EVERY, same));
+                            continue;
+                        }
                         // A device lost (a driver's update, say) is made again next time.
                         if capture.is_none() {
                             gpu = None;

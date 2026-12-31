@@ -127,6 +127,8 @@ pub mod vrchat_source;
 pub mod vrchat_start;
 pub mod vrchat_store;
 pub mod vrchat_through;
+#[cfg(windows)]
+pub mod win_process;
 pub mod world_feedback;
 
 use crate::locks::*;

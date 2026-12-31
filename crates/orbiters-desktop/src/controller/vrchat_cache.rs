@@ -368,10 +368,7 @@ pub fn vrchat_runs_now() -> bool {
             return true;
         }
     }
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
-    let mut system = System::new();
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
-    system.processes().values().any(|p| p.name().eq_ignore_ascii_case("VRChat.exe") || p.name().eq_ignore_ascii_case("VRChat"))
+    crate::perf::running::runs(&["VRChat.exe", "VRChat"])
 }
 
 /// What a clean under way says of itself: what it freed so far, of what it set out to free (batch 1214). Here, below the

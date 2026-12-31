@@ -119,7 +119,7 @@ fn sandboxed(cmd: &mut Command, root: &Path, hang: Option<&str>) {
 /// The processes descending from `root` (itself included), by number, with their command line.
 fn tree(root: u32) -> BTreeMap<u32, String> {
     let mut system = sysinfo::System::new();
-    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always));
+    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always)); // tests only
     let mut found = BTreeMap::new();
     if let Some(p) = system.process(sysinfo::Pid::from_u32(root)) {
         found.insert(root, p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" "));
@@ -142,7 +142,7 @@ fn tree(root: u32) -> BTreeMap<u32, String> {
 fn of_the_run(root: &Path, programs: &[PathBuf]) -> Vec<(u32, String)> {
     let mut system = sysinfo::System::new();
     system.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::All,
+        sysinfo::ProcessesToUpdate::All, // tests only
         true,
         sysinfo::ProcessRefreshKind::nothing().with_cmd(sysinfo::UpdateKind::Always).with_exe(sysinfo::UpdateKind::Always),
     );

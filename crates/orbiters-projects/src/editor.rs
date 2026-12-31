@@ -4,6 +4,8 @@
 //! then), or end that one process. Import workers and batch-mode Unity processes are never taken for an editor; an
 //! editor whose command line cannot be read (another user's, elevated) is matched by its window title only while the
 //! project's `Temp/UnityLockfile` is held. Nothing in the project is deleted: Unity removes its own lock file.
+#[cfg(windows)]
+use orbiters_core::win_process;
 use orbiters_i18n::tr;
 use std::path::{Path, PathBuf};
 
@@ -218,11 +220,19 @@ const PROGRAM: &str = if cfg!(windows) { "Unity.exe" } else { "Unity" };
 /// A Unity process: (process, parent, its arguments, its working folder where that was asked for).
 type Process = (u32, Option<u32>, Vec<String>, Option<PathBuf>);
 
-/// Unity's processes.
-fn unity_processes(system: &mut sysinfo::System) -> Vec<Process> {
+/// Unity's processes. On Windows by the system's own list, none of the others opened (`orbiters_core::win_process`): this is looked at
+/// every few seconds while projects are followed, a game or not.
+#[cfg(windows)]
+fn unity_processes() -> Vec<Process> {
+    win_process::named(&[PROGRAM]).into_iter().map(|p| (p.pid, Some(p.parent), win_process::arguments(p.pid), None)).collect()
+}
+
+#[cfg(not(windows))]
+fn unity_processes() -> Vec<Process> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+    let mut system = sysinfo::System::new();
     // (Without threads: on Linux they would be processes of their own, each with Unity's name.)
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks());
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks()); // not on Windows
     let pids: Vec<sysinfo::Pid> = system.processes().iter().filter(|(_, p)| p.name().eq_ignore_ascii_case(PROGRAM)).map(|(pid, _)| *pid).collect();
     if pids.is_empty() {
         return vec![];
@@ -238,11 +248,35 @@ fn unity_processes(system: &mut sysinfo::System) -> Vec<Process> {
 }
 
 /// When the process `pid` started, in seconds since the epoch.
+#[cfg(windows)]
+pub(crate) fn started(pid: u32) -> Option<u64> {
+    win_process::one(pid).map(|p| p.started_s())
+}
+
+#[cfg(not(windows))]
 pub(crate) fn started(pid: u32) -> Option<u64> {
     let mut system = sysinfo::System::new();
     let pid = sysinfo::Pid::from_u32(pid);
     system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::Some(&[pid]), true, sysinfo::ProcessRefreshKind::nothing().without_tasks());
     system.process(pid).map(|p| p.start_time())
+}
+
+/// The Unity whose command line names the log at `log`, and when it started.
+#[cfg(windows)]
+pub(crate) fn started_with_log(log: &Path) -> Option<(u32, u64)> {
+    let wanted = crate::discovery::key(log);
+    let names = |pid: u32| win_process::arguments(pid).iter().any(|a| crate::discovery::key(Path::new(a)) == wanted);
+    win_process::named(&[PROGRAM]).into_iter().find(|p| names(p.pid)).map(|p| (p.pid, p.started_s()))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn started_with_log(log: &Path) -> Option<(u32, u64)> {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always)); // not on Windows
+    let wanted = crate::discovery::key(log);
+    let names = |p: &sysinfo::Process| p.cmd().iter().any(|a| crate::discovery::key(Path::new(a)) == wanted);
+    system.processes().values().find(|p| names(p)).map(|p| (p.pid().as_u32(), p.start_time()))
 }
 
 /// The Unity editors open now.
@@ -266,8 +300,7 @@ pub fn sync_in_use(path: &Path, sample: &[Editor]) -> bool {
 }
 
 fn editors(include_batch: bool) -> Vec<Editor> {
-    let mut system = sysinfo::System::new();
-    let processes = unity_processes(&mut system);
+    let processes = unity_processes();
     #[cfg(windows)]
     let windows = if processes.is_empty() { vec![] } else { win::main_windows() };
     #[cfg(not(windows))]
@@ -370,20 +403,17 @@ pub fn close(pid: u32, project: &Path) -> anyhow::Result<()> {
 /// Other Unity editors are left alone; nothing in the project is deleted.
 pub fn kill(pid: u32, project: &Path) -> anyhow::Result<()> {
     current(pid, project)?;
-    let mut system = sysinfo::System::new();
-    let processes = unity_processes(&mut system);
+    // (Which processes they are, before it is asked what they do: a number given to another since is not ended.)
+    let listed = Listed::now();
+    let processes = unity_processes();
     let workers: Vec<u32> = processes
         .iter()
         .filter(|(p, parent, args, _)| *p != pid && *parent == Some(pid) && worker_of(args).is_some_and(|w| same_folder(&w, project)))
         .map(|(p, _, _, _)| *p)
         .collect();
-    let process = system.process(sysinfo::Pid::from_u32(pid)).ok_or_else(|| anyhow::anyhow!("{}", tr("Unity already quit.")))?;
-    anyhow::ensure!(process.kill(), "{}", tr("Unity could not be ended (it may run as another user)."));
-    for w in workers {
-        if let Some(p) = system.process(sysinfo::Pid::from_u32(w)) {
-            p.kill();
-        }
-    }
+    anyhow::ensure!(listed.has(pid), "{}", tr("Unity already quit."));
+    anyhow::ensure!(listed.end(pid), "{}", tr("Unity could not be ended (it may run as another user)."));
+    workers.into_iter().for_each(|w| _ = listed.end(w));
     Ok(())
 }
 
@@ -424,45 +454,98 @@ pub(crate) fn face(pid: u32) -> crate::starting::Face {
     }
 }
 
-/// The process `pid` and every process under it, by parent, each started no earlier than its parent (a process number
-/// reused by a later process is not a child).
-fn tree(system: &sysinfo::System, pid: u32) -> Vec<u32> {
-    let mut found = vec![pid];
-    let mut i = 0;
-    while i < found.len() {
-        let parent = found[i];
-        let born = system.process(sysinfo::Pid::from_u32(parent)).map_or(0, |p| p.start_time());
-        for (child, p) in system.processes() {
-            let child = child.as_u32();
-            if p.parent().is_some_and(|q| q.as_u32() == parent) && p.start_time() >= born && !found.contains(&child) {
-                found.push(child);
-            }
-        }
-        i += 1;
+/// The computer's processes at one moment. On Windows none of them is opened for it, and one that is ended is the one that was listed.
+#[cfg(windows)]
+struct Listed(Vec<win_process::Process>);
+
+#[cfg(windows)]
+impl Listed {
+    fn now() -> Self {
+        Self(win_process::all())
     }
-    found.retain(|p| system.process(sysinfo::Pid::from_u32(*p)).is_some());
-    found
+    fn one(&self, pid: u32) -> Option<&win_process::Process> {
+        self.0.iter().find(|p| p.pid == pid)
+    }
+    fn has(&self, pid: u32) -> bool {
+        self.one(pid).is_some()
+    }
+    fn started(&self, pid: u32) -> Option<u64> {
+        self.one(pid).map(|p| p.started_s())
+    }
+    fn arguments(&self, pid: u32) -> Vec<String> {
+        win_process::arguments(pid)
+    }
+    /// `pid` and every process under it, by parent, each started no earlier than its parent.
+    fn tree(&self, pid: u32) -> Vec<u32> {
+        win_process::tree(&self.0, pid).into_iter().map(|p| p.pid).collect()
+    }
+    /// What `pid` has done since it started: CPU time in milliseconds, bytes read and written.
+    fn work(&self, pid: u32) -> (u64, u64) {
+        self.one(pid).map_or((0, 0), |p| (p.cpu / 10_000, p.read.saturating_add(p.write)))
+    }
+    fn end(&self, pid: u32) -> bool {
+        self.one(pid).is_some_and(|p| win_process::end(p.pid, p.created))
+    }
+}
+
+#[cfg(not(windows))]
+struct Listed(sysinfo::System);
+
+#[cfg(not(windows))]
+impl Listed {
+    fn now() -> Self {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
+        let mut system = sysinfo::System::new();
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks().with_cpu().with_disk_usage().with_cmd(UpdateKind::Always)); // not on Windows
+        Self(system)
+    }
+    fn one(&self, pid: u32) -> Option<&sysinfo::Process> {
+        self.0.process(sysinfo::Pid::from_u32(pid))
+    }
+    fn has(&self, pid: u32) -> bool {
+        self.one(pid).is_some()
+    }
+    fn started(&self, pid: u32) -> Option<u64> {
+        self.one(pid).map(|p| p.start_time())
+    }
+    fn arguments(&self, pid: u32) -> Vec<String> {
+        self.one(pid).map(|p| p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect()).unwrap_or_default()
+    }
+    fn tree(&self, pid: u32) -> Vec<u32> {
+        let mut found = vec![pid];
+        let mut i = 0;
+        while i < found.len() {
+            let parent = found[i];
+            let born = self.started(parent).unwrap_or(0);
+            for (child, p) in self.0.processes() {
+                let child = child.as_u32();
+                if p.parent().is_some_and(|q| q.as_u32() == parent) && p.start_time() >= born && !found.contains(&child) {
+                    found.push(child);
+                }
+            }
+            i += 1;
+        }
+        found.retain(|p| self.has(*p));
+        found
+    }
+    fn work(&self, pid: u32) -> (u64, u64) {
+        self.one(pid).map_or((0, 0), |p| (p.accumulated_cpu_time(), p.disk_usage().total_read_bytes.saturating_add(p.disk_usage().total_written_bytes)))
+    }
+    fn end(&self, pid: u32) -> bool {
+        self.one(pid).is_some_and(|p| p.kill())
+    }
 }
 
 /// What the editor `pid` and the processes under it (the script compiler, import workers, the shader compiler, the
 /// package manager) have done since they started: CPU time in milliseconds, bytes read and written; and the editor's own
 /// arguments. None when the editor is gone.
 pub(crate) fn work_of(pid: u32) -> Option<(u64, u64, Vec<String>)> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
-    let mut system = sysinfo::System::new();
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks().with_cpu().with_disk_usage());
-    let me = sysinfo::Pid::from_u32(pid);
-    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[me]), false, ProcessRefreshKind::nothing().without_tasks().with_cpu().with_disk_usage().with_cmd(UpdateKind::Always));
-    let args = system.process(me)?.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    let (mut cpu, mut io) = (0u64, 0u64);
-    for p in tree(&system, pid) {
-        if let Some(p) = system.process(sysinfo::Pid::from_u32(p)) {
-            let d = p.disk_usage();
-            cpu = cpu.saturating_add(p.accumulated_cpu_time());
-            io = io.saturating_add(d.total_read_bytes).saturating_add(d.total_written_bytes);
-        }
+    let listed = Listed::now();
+    if !listed.has(pid) {
+        return None;
     }
-    Some((cpu, io, args))
+    let (cpu, io) = listed.tree(pid).into_iter().map(|p| listed.work(p)).fold((0u64, 0u64), |(c, i), (cpu, io)| (c.saturating_add(cpu), i.saturating_add(io)));
+    Some((cpu, io, listed.arguments(pid)))
 }
 
 /// The log an editor was told to write (`-logFile <path>`); none for its standard output (`-`) or a path not whole.
@@ -475,35 +558,35 @@ pub(crate) fn own_log(args: &[String]) -> Option<PathBuf> {
 /// Which process `pid` is: when it started and its command line (a number is reused once its process ended). None when it is gone
 /// or cannot be read.
 pub(crate) fn identity(pid: u32) -> Option<crate::starting::Identity> {
+    let started = started(pid)?;
+    let command = command_of(pid);
+    (!command.is_empty()).then_some(crate::starting::Identity { pid, started, command })
+}
+
+#[cfg(windows)]
+fn command_of(pid: u32) -> Vec<String> {
+    win_process::arguments(pid)
+}
+
+#[cfg(not(windows))]
+fn command_of(pid: u32) -> Vec<String> {
     use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
     let mut system = sysinfo::System::new();
     let me = sysinfo::Pid::from_u32(pid);
     system.refresh_processes_specifics(ProcessesToUpdate::Some(&[me]), true, ProcessRefreshKind::nothing().without_tasks().with_cmd(UpdateKind::Always));
-    let p = system.process(me)?;
-    let command: Vec<String> = p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    (!command.is_empty()).then(|| crate::starting::Identity { pid, started: p.start_time(), command })
+    system.process(me).map(|p| p.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect()).unwrap_or_default()
 }
 
 /// Ends the editor `who` and every process under it, by number and never by name, after checking in the very snapshot it ends
 /// them from that the process under that number is still `who` (same start, same command line). Only for an editor that never
 /// showed its window ([`crate::starting`]): it has nothing unsaved.
 pub(crate) fn end_tree(who: &crate::starting::Identity) -> anyhow::Result<()> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, UpdateKind};
-    let pid = who.pid;
-    let mut system = sysinfo::System::new();
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks());
-    let me = sysinfo::Pid::from_u32(pid);
-    system.refresh_processes_specifics(ProcessesToUpdate::Some(&[me]), false, ProcessRefreshKind::nothing().without_tasks().with_cmd(UpdateKind::Always));
-    let all = tree(&system, pid);
-    let editor = system.process(me).ok_or_else(|| anyhow::anyhow!("{}", tr("Unity already quit.")))?;
-    let command: Vec<String> = editor.cmd().iter().map(|a| a.to_string_lossy().into_owned()).collect();
-    anyhow::ensure!(editor.start_time() == who.started && command == who.command, "{}", tr("Unity on this project was started again since: nothing was closed."));
-    anyhow::ensure!(editor.kill(), "{}", tr("Unity could not be ended (it may run as another user)."));
-    for p in all.into_iter().filter(|p| *p != pid) {
-        if let Some(p) = system.process(sysinfo::Pid::from_u32(p)) {
-            p.kill();
-        }
-    }
+    let listed = Listed::now();
+    let started = listed.started(who.pid).ok_or_else(|| anyhow::anyhow!("{}", tr("Unity already quit.")))?;
+    anyhow::ensure!(started == who.started && listed.arguments(who.pid) == who.command, "{}", tr("Unity on this project was started again since: nothing was closed."));
+    let all = listed.tree(who.pid);
+    anyhow::ensure!(listed.end(who.pid), "{}", tr("Unity could not be ended (it may run as another user)."));
+    all.into_iter().filter(|p| *p != who.pid).for_each(|p| _ = listed.end(p));
     Ok(())
 }
 

@@ -25,6 +25,25 @@ pub(crate) fn processes_still_hold(sound_pids: &[u32], list: &[orbiters_n4n0::me
     sound_pids.iter().filter(|pid| **pid != 0).all(|pid| list.iter().find(|p| p.pid == *pid).is_some_and(|p| p.started == started(*pid)))
 }
 
+/// Which of the processes in `list` a store app's sound may be: those that made one of the `sounds` (each its process, and the program it
+/// is named by) or have its program, and those that started them, as [`app_pids`](orbiters_n4n0::media::app_sound::app_pids) goes up from
+/// one. No other is worth opening, and a game never is: it is no player's package.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn may_be_packaged(sounds: &[(u32, Option<String>)], list: &[orbiters_n4n0::media::app_sound::Process]) -> std::collections::HashSet<u32> {
+    let of = |pid: u32| list.iter().find(|p| p.pid == pid && pid != 0);
+    let mut found = std::collections::HashSet::new();
+    let program = |p: &orbiters_n4n0::media::app_sound::Process| orbiters_core::games::stem(&p.exe);
+    let makes = |p: &&orbiters_n4n0::media::app_sound::Process| sounds.iter().any(|(pid, named)| *pid == p.pid || named.as_ref().is_some_and(|n| *n == program(p)));
+    for first in list.iter().filter(makes) {
+        let mut at = of(first.pid);
+        while let Some(p) = at.filter(|p| found.insert(p.pid)) {
+            at = of(p.parent).filter(|up| up.started <= p.started);
+        }
+    }
+    found.retain(|pid| of(*pid).is_some_and(|p| !orbiters_core::games::is_game(&program(p))));
+    found
+}
+
 /// The process's watcher, reading this system's music (its thread starts at the first want or command).
 pub fn watcher() -> &'static Arc<Watcher> {
     static WATCHER: OnceLock<Arc<Watcher>> = OnceLock::new();
@@ -406,15 +425,16 @@ mod platform {
     pub struct Sessions {
         /// The volumes of the sessions the last [`Mixer::sounds`] listed, in its order.
         volumes: Vec<windows::Win32::Media::Audio::ISimpleAudioVolume>,
-        /// What was read of each process (its start time and package), by its number, parent and program: a process
-        /// is opened once.
-        known: HashMap<(u32, u32, String), (Option<u64>, Option<String>)>,
+        /// The package of each process that was asked for it, by its number and start: it is opened once.
+        known: HashMap<(u32, Option<u64>), Option<String>>,
         /// The processes as last listed, and when: listed again only when a sound belongs to a process not in it, or
         /// after [`PROCESSES_FOR`]. (Every reading, once a second while anything showed the music, took a snapshot of
         /// all the computer's processes: most of the window's CPU, with hundreds of processes.)
         processes: Option<(std::time::Instant, Vec<Process>)>,
         /// The processes the last [`Mixer::sounds`] found sounds of.
         sound_pids: Vec<u32>,
+        /// All the sounds it found, those that wait for their app too: each one's process, and the program Windows names it by.
+        sounding: Vec<(u32, Option<String>)>,
     }
 
     /// How long a list of the processes is used while every sound's process is in it.
@@ -428,6 +448,7 @@ mod platform {
             };
             self.volumes.clear();
             self.sound_pids.clear();
+            self.sounding.clear();
             let mut out = Vec::new();
             // SAFETY: COM calls on this thread's apartment, on interfaces held here; each is released when dropped.
             unsafe {
@@ -457,6 +478,7 @@ mod platform {
                         if !expired {
                             self.sound_pids.push(pid);
                         }
+                        self.sounding.push((pid, program.clone()));
                         out.push(Sound { device: i.to_string(), pid, level, muted: muted.as_bool(), playing: state == AudioSessionStateActive, expired, program });
                         self.volumes.push(volume);
                     }
@@ -465,17 +487,12 @@ mod platform {
             out
         }
 
-        fn processes(&mut self) -> Vec<Process> {
-            if let Some((at, list)) = &self.processes {
-                let fresh = at.elapsed() < PROCESSES_FOR;
-                // Each sound's process the same one: its number AND when it started (Windows gives a number of an
-                // ended process to another, and the player's mute must never reach that one).
-                if fresh && super::processes_still_hold(&self.sound_pids, list, |pid| opened(pid).0) {
-                    return list.clone();
-                }
+        fn processes(&mut self, id: &str) -> Vec<Process> {
+            let mut list = self.listed();
+            // (Only a store app is told by its package; any other by its program's name, which is in the list.)
+            if id.contains('!') {
+                self.packages(&mut list);
             }
-            let list = self.list_processes();
-            self.processes = Some((std::time::Instant::now(), list.clone()));
             list
         }
 
@@ -489,37 +506,32 @@ mod platform {
     }
 
     impl Sessions {
-        pub(super) fn list_processes(&mut self) -> Vec<Process> {
-            use windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
-            let mut out = Vec::new();
-            // SAFETY: a snapshot closed below, read with an entry of the size it says.
-            unsafe {
-                let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
-                let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
-                let mut more = Process32FirstW(snapshot, &mut entry).is_ok();
-                while more {
-                    let length = entry.szExeFile.iter().position(|c| *c == 0).unwrap_or(entry.szExeFile.len());
-                    out.push(Process {
-                        pid: entry.th32ProcessID,
-                        parent: entry.th32ParentProcessID,
-                        exe: String::from_utf16_lossy(&entry.szExeFile[..length]),
-                        started: None,
-                        package: None,
-                    });
-                    more = Process32NextW(snapshot, &mut entry).is_ok();
+        /// The processes, listed again only where the last list does not hold any more. Their numbers, parents, names and starts are
+        /// Windows' own list: none of them is opened, the game beside it least of all.
+        pub(super) fn listed(&mut self) -> Vec<Process> {
+            if let Some((at, list)) = &self.processes {
+                // Each sound's process the same one: its number AND when it started (Windows gives a number of an
+                // ended process to another, and the player's mute must never reach that one).
+                if at.elapsed() < PROCESSES_FOR {
+                    let now = crate::perf::scan_cached(std::time::Duration::from_millis(500));
+                    if super::processes_still_hold(&self.sound_pids, list, |pid| now.iter().find(|p| p.pid == pid).map(|p| p.created as u64)) {
+                        return list.clone();
+                    }
                 }
-                let _ = windows::Win32::Foundation::CloseHandle(snapshot);
             }
-            let mut known = HashMap::with_capacity(out.len());
-            for process in &mut out {
-                let key = (process.pid, process.parent, process.exe.clone());
-                let read = self.known.remove(&key).unwrap_or_else(|| opened(process.pid));
-                (process.started, process.package) = read.clone();
-                known.insert(key, read);
+            let of = |p: orbiters_core::win_process::Process| Process { pid: p.pid, parent: p.parent, started: (p.pid != 0).then_some(p.created as u64), exe: p.name, package: None };
+            let list: Vec<Process> = orbiters_core::win_process::all().into_iter().map(of).collect();
+            self.processes = Some((std::time::Instant::now(), list.clone()));
+            list
+        }
+
+        /// The packages of those a store app's sound may come from.
+        fn packages(&mut self, list: &mut [Process]) {
+            let asked = super::may_be_packaged(&self.sounding, list);
+            self.known.retain(|(pid, started), _| list.iter().any(|p| p.pid == *pid && p.started == *started));
+            for p in list.iter_mut().filter(|p| asked.contains(&p.pid)) {
+                p.package = self.known.entry((p.pid, p.started)).or_insert_with(|| package_of(p.pid)).clone();
             }
-            // The processes that ended are forgotten.
-            self.known = known;
-            out
         }
 
         fn find_windows(&mut self, id: &str) -> Vec<u32> {
@@ -578,31 +590,24 @@ mod platform {
         }
     }
 
-    /// When process `pid` started, and its app id when it belongs to a package (a store app). Only what any program
-    /// may ask of another (`PROCESS_QUERY_LIMITED_INFORMATION`); a process that refuses gives nothing.
-    fn opened(pid: u32) -> (Option<u64>, Option<String>) {
+    /// The app id of process `pid` when it belongs to a package (a store app). Only what any program may ask of another
+    /// (`PROCESS_QUERY_LIMITED_INFORMATION`); a process that refuses gives nothing.
+    fn package_of(pid: u32) -> Option<String> {
         use windows::core::PWSTR;
-        use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, FILETIME};
+        use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS};
         use windows::Win32::Storage::Packaging::Appx::GetApplicationUserModelId;
-        use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-        if pid == 0 {
-            return (None, None);
-        }
-        // SAFETY: a handle opened here for reading and closed below; buffers of the sizes passed.
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+        // SAFETY: a handle opened here for reading and closed below; a buffer of the size passed.
         unsafe {
-            let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return (None, None) };
-            let (mut created, mut exited, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
-            let started = GetProcessTimes(process, &mut created, &mut exited, &mut kernel, &mut user)
-                .ok()
-                .map(|_| (created.dwHighDateTime as u64) << 32 | created.dwLowDateTime as u64);
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
             let mut wide = [0u16; 256];
             let mut length = wide.len() as u32;
-            let package = (GetApplicationUserModelId(process, &mut length, Some(PWSTR(wide.as_mut_ptr()))) == ERROR_SUCCESS)
+            let read = GetApplicationUserModelId(process, &mut length, Some(PWSTR(wide.as_mut_ptr())));
+            let _ = CloseHandle(process);
+            (read == ERROR_SUCCESS)
                 .then(|| String::from_utf16_lossy(&wide[..(length as usize).saturating_sub(1).min(wide.len())]))
                 .map(|id| id.trim_end_matches('\0').to_string())
-                .filter(|id| !id.is_empty());
-            let _ = CloseHandle(process);
-            (started, package)
+                .filter(|id| !id.is_empty())
         }
     }
 
@@ -721,7 +726,7 @@ mod platform {
             fn app_volumes(id: &str) -> (Sessions, Vec<usize>) {
                 let mut mixer = Sessions::default();
                 let sounds = mixer.sounds();
-                let processes = mixer.processes();
+                let processes = mixer.processes("");
                 let pids = app_pids(id, &processes, || Vec::new());
                 let program = orbiters_n4n0::media::app_sound::program_of(id);
                 let mine = sounds.iter().enumerate().filter(|(_, s)| !s.expired && ((s.pid != 0 && pids.contains(&s.pid)) || (s.program.is_some() && s.program == program))).map(|(i, _)| i).collect();
@@ -1497,5 +1502,28 @@ mod tests {
         assert!(!processes_still_hold(&[40], &list, |_| Some(2_000)), "its number given to another program");
         assert!(!processes_still_hold(&[41], &list, |_| Some(1_000)), "a process not in the list");
         assert!(processes_still_hold(&[], &list, |_| None), "no sound");
+    }
+
+    /// Beside a game with an anti-cheat only what may be the player is asked for its package: what makes a sound, what waits with one, and
+    /// what started those. Not the game, though it sounds the loudest, nor anything else; and the player is found as before.
+    #[test]
+    fn only_what_may_be_the_player_is_asked_for_its_package() {
+        use orbiters_n4n0::media::app_sound::{app_pids, Process};
+        let p = |pid, parent, exe: &str, started| Process { pid, parent, exe: exe.into(), started: Some(started), package: None };
+        let mut list = vec![
+            p(4, 0, "System", 1), p(10, 4, "explorer.exe", 5), p(20, 10, "steam.exe", 9), p(21, 20, "VRChat.exe", 30), p(22, 20, "EasyAntiCheat_EOS.exe", 31),
+            p(30, 10, "Player.exe", 12), p(31, 30, "msedgewebview2.exe", 13), p(32, 31, "msedgewebview2.exe", 14), p(40, 10, "Spotify.exe", 20), p(41, 10, "notepad.exe", 21),
+            // Its parent's number is another's by now.
+            p(50, 41, "old.exe", 2),
+        ];
+        let sounds = [(21, Some("vrchat".to_string())), (32, Some("msedgewebview2".into())), (0, None), (50, None), (999, Some("spotify".into()))];
+        let mut asked: Vec<u32> = may_be_packaged(&sounds, &list).into_iter().collect();
+        asked.sort_unstable();
+        assert_eq!(asked, [4, 10, 20, 30, 31, 32, 40, 50]);
+        let family = "Some.Player_abc!App"; // i18n: not shown (a test's app)
+        list.iter_mut().filter(|p| p.pid == 30).for_each(|p| p.package = Some(family.into()));
+        let mut found: Vec<u32> = app_pids(family, &list, Vec::new).into_iter().collect();
+        found.sort_unstable();
+        assert_eq!(found, [30, 31, 32]);
     }
 }

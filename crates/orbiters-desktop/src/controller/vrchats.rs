@@ -189,7 +189,7 @@ pub(super) fn vrchats_now() -> Vec<(u32, BornNs)> {
 #[cfg(not(any(windows, target_os = "linux")))]
 pub(super) fn vrchats_now() -> Vec<(u32, BornNs)> {
     let mut system = sysinfo::System::new();
-    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing());
+    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing()); // not on Windows
     system
         .processes()
         .values()

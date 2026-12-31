@@ -652,21 +652,12 @@ pub const PROCESSES: Processes<'static> = Processes { alive: &alive, of_log: &of
 
 /// The process whose command line names the log at `log` (each attempt has its own).
 pub fn of_log(log: &Path) -> Option<Process> {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    let mut system = System::new();
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cmd(UpdateKind::Always));
-    let wanted = crate::discovery::key(log);
-    let names = |p: &sysinfo::Process| p.cmd().iter().any(|a| crate::discovery::key(Path::new(a)) == wanted);
-    system.processes().values().find(|p| names(p)).map(|p| Process { pid: p.pid().as_u32(), started: p.start_time() })
+    crate::editor::started_with_log(log).map(|(pid, started)| Process { pid, started })
 }
 
 /// When the process `pid` started, as the system says.
 fn started_at(pid: u32) -> Option<u64> {
-    use sysinfo::{Pid, ProcessesToUpdate, System};
-    let mut system = System::new();
-    let pid = Pid::from_u32(pid);
-    system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-    system.process(pid).map(|p| p.start_time())
+    crate::editor::started(pid)
 }
 
 /// Whether the very process an attempt started still runs: the same number, started at the same moment.

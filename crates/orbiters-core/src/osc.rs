@@ -311,6 +311,23 @@ pub fn host_info(name: &str, osc_ip: Ipv4Addr, osc_port: u16) -> serde_json::Val
 /// app anyway.
 const RING_FOR: Duration = if cfg!(test) { Duration::from_secs(60) } else { Duration::from_secs(2) };
 
+/// How long one read of the receiving thread waits at most, so that it ends by itself where its wake-up does not arrive, and lets its
+/// port go: a wake-up a second at rest. Not on Windows, which can lose a datagram that comes just as such a read gives up (see
+/// [`OscService::start_with`]).
+const READ_FOR: Option<Duration> = if cfg!(windows) { None } else { Some(Duration::from_secs(1)) };
+
+/// Whether `version` has yet to report what `file` keeps, and that it does now: once a version on a computer, not at each of its quits.
+/// What cannot be kept is not reported, for the same reason.
+fn first_of_version(file: &std::path::Path, version: &str) -> bool {
+    if std::fs::read(file).is_ok_and(|kept| kept == version.as_bytes()) {
+        return false;
+    }
+    if let Some(folder) = file.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    crate::write_atomic(file, version.as_bytes()).is_ok()
+}
+
 /// Why the receiving thread did not hear that it stops, as far as this side can tell.
 fn unheard(handing_over: bool, rang: &std::io::Result<usize>) -> &'static str {
     match rang {
@@ -922,7 +939,8 @@ impl OscService {
             eprintln!("OSC port {} is taken ({e}): another one", ports.osc);
             udp_socket(SocketAddr::from((bound, 0)))
         })?;
-        // It is read without a time limit, and rung awake when the service stops (see `Drop`): Windows can lose a datagram
+        udp.set_read_timeout(READ_FOR)?;
+        // On Windows it is read without a time limit, and rung awake when the service stops (see `Drop`): it can lose a datagram
         // that comes just as a read with a limit gives up (measured on busy cores: 137 of 2,104 with 50 ms, 5 of 205 with a
         // second, none of 1,287 without), and that one could be a press on the avatar's menu.
         let osc_port = udp.local_addr()?.port();
@@ -960,7 +978,11 @@ impl OscService {
                 let mut events = Vec::new();
                 while !stop.load(Ordering::Relaxed) {
                     let (n, from) = match udp.recv_from(&mut buf) {
+                        // Told to stop while it waited: nothing is handed over any more, to an app that ends or beside the next service.
+                        Ok(_) if stop.load(Ordering::Relaxed) => return,
                         Ok(got) => got,
+                        // Nothing came for [`READ_FOR`].
+                        Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
                         Err(e) => {
                             if listener_lost(&e) { return; }
                             // A socket the system took back (a phone's app that was suspended) fails at once, every
@@ -1883,11 +1905,15 @@ impl Drop for OscService {
 }
 
 impl OscService {
-    /// Stops everything, waiting `limit` at most for the receiving thread: why it was not heard to stop, if it was not.
+    /// Stops everything within about `limit`: why the receiving thread was not heard to stop, if it was not. Half of the limit is its
+    /// own, whatever the rest took.
     fn stop_within(&mut self, limit: Duration) -> Option<&'static str> {
         let since = Instant::now();
         let mut why = None;
         self.stop.store(true, Ordering::Relaxed);
+        // Rung first, to end while the rest is done.
+        let ring = || self.sender.send_to(&[], (self.bound, self.osc_port));
+        let _ = ring();
         // The browsing thread waits for what comes next: nothing comes any more.
         self.sightings = None;
         if let Some(d) = self.mdns.take() {
@@ -1899,15 +1925,15 @@ impl OscService {
         }
         // The receiving thread and the OSCQuery server wait for what comes next: empty datagrams and a connection wake
         // them, to see they are done. One that cannot be woken is left behind rather than holding up the app's end.
-        let ring = || self.sender.send_to(&[], (self.bound, self.osc_port));
         let mut rang = ring();
         let woken = TcpStream::connect_timeout(&SocketAddr::from((self.bound, self.query_port)), Duration::from_millis(500)).is_ok();
+        let until = (since + limit).max(Instant::now() + limit / 2);
         for t in self.threads.drain(..) {
             match t.thread().name() {
                 Some("oscquery-http") if !woken => continue,
                 // A ring can be lost (a full buffer, whose datagrams wake it too): again until it is heard.
                 Some("osc-receive") => {
-                    while !t.is_finished() && since.elapsed() < limit {
+                    while !t.is_finished() && Instant::now() < until {
                         rang = ring();
                         std::thread::sleep(Duration::from_millis(1));
                     }
@@ -1915,9 +1941,13 @@ impl OscService {
                         let said = unheard(self.handing_over.load(Ordering::Relaxed), &rang);
                         why = Some(said);
                         // (Whether the other socket of the same address answered tells a network that swallows both from this one alone.)
-                        crate::log_warn!("OSC: the receiver did not stop within {ms} ms: {why} (os {code}), this computer's own address {own}, OSCQuery woken {woken}", // i18n: not shown (the log)
-                            ms = since.elapsed().as_millis(), why = crate::app_log::Word(said), code = rang.as_ref().err().and_then(|e| e.raw_os_error()).unwrap_or(0),
-                            own = self.bound.is_loopback(), woken = woken);
+                        let (ms, own) = (since.elapsed().as_millis(), self.bound.is_loopback());
+                        let (word, code) = (crate::app_log::Word(said), rang.as_ref().err().and_then(|e| e.raw_os_error()).unwrap_or(0));
+                        if first_of_version(&crate::paths::config_dir().join("osc-not-heard"), crate::app_version()) {
+                            crate::log_warn!("OSC: the receiver did not stop within {ms} ms: {why} (os {code}), this computer's own address {own}, OSCQuery woken {woken}", ms = ms, why = word, code = code, own = own, woken = woken); // i18n: not shown (the log)
+                        } else {
+                            crate::log_info!("OSC: the receiver did not stop again within {ms} ms: {why} (os {code}), this computer's own address {own}, OSCQuery woken {woken}", ms = ms, why = word, code = code, own = own, woken = woken); // i18n: not shown (the log)
+                        }
                         continue;
                     }
                 }
@@ -2199,12 +2229,48 @@ mod tests {
         assert_eq!(idle.stop_within(PATIENCE), None);
     }
 
+    /// Left behind by a stop it did not hear, the receiver still handed over the next datagram, and it kept its port for good.
+    #[test]
+    fn a_receiver_that_missed_its_wake_up_hands_nothing_over_and_ends() {
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let sink = got.clone();
+        let mut svc = OscService::start("Orbiters - N4N0 test", &[], Network::Loopback { vrchat_port: 9 }, false, move |e, at| sink.lock().unwrap().push((e, at))).unwrap();
+        let (client, port) = (UdpSocket::bind("127.0.0.1:0").unwrap(), svc.osc_port);
+        let msg = rosc::encoder::encode(&OscPacket::Message(OscMessage { addr: "/avatar/parameters/A".into(), args: vec![OscType::Bool(true)] })).unwrap();
+        client.send_to(&msg, ("127.0.0.1", port)).unwrap();
+        wait_for(&got, 1);
+        // (Back in its read by now.)
+        std::thread::sleep(Duration::from_millis(50));
+        svc.stop.store(true, Ordering::Relaxed);
+        client.send_to(&msg, ("127.0.0.1", port)).unwrap();
+        assert_eq!(svc.stop_within(PATIENCE), None);
+        assert_eq!(got.lock().unwrap().len(), 1);
+        // Its wake-up goes elsewhere: it ends by itself (not on Windows, [`READ_FOR`]).
+        #[cfg(not(windows))]
+        {
+            let mut deaf = OscService::start("Orbiters - N4N0 test", &[], Network::Loopback { vrchat_port: 9 }, false, |_, _| {}).unwrap();
+            let elsewhere = UdpSocket::bind("127.0.0.1:0").unwrap();
+            deaf.osc_port = elsewhere.local_addr().unwrap().port();
+            assert_eq!(deaf.stop_within(Duration::from_secs(10)), None);
+        }
+    }
+
+    /// Every quit is a run of its own: a computer whose receiver never hears would report at each.
+    #[test]
+    fn an_unheard_receiver_is_reported_once_a_version() {
+        let dir = std::env::temp_dir().join(format!("orbiters-osc-not-heard-{}", std::process::id()));
+        let file = dir.join("said");
+        let said = ["0.3.20", "0.3.20", "0.3.21", "0.3.21"].map(|v| first_of_version(&file, v));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(said, [true, false, true, false]);
+    }
+
     #[test]
     fn receives_parameters_and_serves_tree() {
         let got = Arc::new(Mutex::new(Vec::new()));
         let sink = got.clone();
         let svc = OscService::start("Orbiters - N4N0 test", &["OrbitersRecord".into()], Network::Loopback { vrchat_port: 9 }, false, move |e, at| sink.lock().unwrap().push((e, at))).unwrap();
-        assert_eq!(svc.sender.read_timeout().unwrap(), None, "Windows can lose what comes just as a read with a limit gives up");
+        assert!(!cfg!(windows) || svc.sender.read_timeout().unwrap().is_none(), "Windows can lose what comes just as a read with a limit gives up");
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         let send = |addr: &str, args: Vec<OscType>| {
             let msg = OscPacket::Message(OscMessage { addr: addr.into(), args });

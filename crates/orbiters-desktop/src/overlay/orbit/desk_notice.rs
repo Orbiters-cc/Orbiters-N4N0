@@ -499,6 +499,12 @@ impl<T: Shown> Card<T> {
         self.at.is_some_and(|r| r.contains(p))
     }
 
+    /// What its window shows (RGBA, premultiplied), how large, and where on the screen.
+    #[cfg(test)]
+    pub(super) fn picture(&self) -> Option<(&[u8], [u32; 2], Rect)> {
+        Some((self.canvas.as_ref()?.pixels(), self.px, self.at?))
+    }
+
     /// Whether it shows now.
     pub(super) fn showing(&self) -> bool {
         self.at.is_some()

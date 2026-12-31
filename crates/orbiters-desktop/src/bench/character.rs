@@ -36,7 +36,7 @@ fn bent(stage: &Stage, c: &Character, d: &wgpu::Device, q: &wgpu::Queue, n: usiz
     println!("bends {n} of the {} corners of a mesh", m.positions.len());
     let moves: Vec<_> = (0..n).map(|i| Moves { corner: i as u32, at: m.positions[i], normal: m.normals[i], by: m.normals[i] * 0.01, turn: Vec3::ZERO }).collect();
     let t = Instant::now();
-    let bent = stage.bendable().context("this graphics card bends nothing")?.bent(d, q, k, m, &moves).context("the graphics card refused it")?;
+    let bent = stage.bendable().context("this graphics card bends nothing")?.bent(d, q, k, m, &moves).map_err(|no| anyhow::Error::msg(no.why()))?;
     println!("made_ms={:.3}", t.elapsed().as_secs_f64() * 1e3);
     Ok(bent)
 }

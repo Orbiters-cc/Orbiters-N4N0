@@ -6,7 +6,7 @@
 use super::view::View;
 use super::Stop;
 use crate::gpu::Handles;
-use orbiters_character::stage::bend::{Bendable, Bent};
+use orbiters_character::stage::bend::{Bendable, Bent, No};
 use orbiters_projects::character::{Limits, Shapes};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -56,8 +56,7 @@ struct Done {
     row: usize,
     came: u32,
     at: f32,
-    /// None: the graphics card does not do it.
-    bent: Option<Vec<Bent>>,
+    bent: Result<Vec<Bent>, No>,
 }
 
 enum Said {
@@ -109,6 +108,8 @@ pub(super) struct Sliders {
     held: Option<usize>,
     /// The graphics card does not do it: the avatar is made anew once a slider is let go of.
     pub(super) refused: bool,
+    /// That is so for the avatar that stands there alone: the next one is of the mesh that was read.
+    of_it_alone: bool,
     /// Something may be to be done: at rest nothing is looked at.
     pub(super) stirs: bool,
     /// The files they were read from, in one number ([`super::From::files`]).
@@ -192,8 +193,9 @@ impl Sliders {
                 Said::Done(d) => {
                     self.asked = false;
                     if Some(d.came) == self.came && d.came == view.came() {
-                        self.refused |= d.bent.is_none();
-                        self.now = d.bent.map(|bent| Now { row: d.row, came: d.came, at: d.at, bent });
+                        self.refused |= d.bent.is_err();
+                        self.of_it_alone |= matches!(d.bent, Err(No::Another));
+                        self.now = d.bent.ok().map(|bent| Now { row: d.row, came: d.came, at: d.at, bent });
                         fresh = true;
                     }
                 }
@@ -206,6 +208,7 @@ impl Sliders {
             // (Another one stands there, as it was read.)
             self.on = self.all.iter().map(|(part, name, own)| stands(part, name).unwrap_or(*own)).collect();
             (self.came, self.now) = (Some(view.came()), None);
+            self.refused &= !std::mem::take(&mut self.of_it_alone);
         }
         let wanted = |r: &Row| r.all.first().and_then(|i| self.all.get(*i)).and_then(|(part, name, _)| wants(part, name)).unwrap_or(r.own);
         if let Some(n) = self.now.as_ref().filter(|n| n.came == view.came()) {
@@ -299,22 +302,20 @@ fn works(read: Read, asks: &Receiver<Ask>, says: &Sender<Said>, stop: &Arc<Atomi
     let limits = Limits { cancel: Some(stop.clone()), background: true, ..Limits::new(super::READS_FOR) };
     while let Ok(ask) = asks.recv() {
         let Ask { row, came, on, at, of, bendable, gpu } = ask;
-        let mut bent = Some(vec![]);
+        let mut bent = Ok(vec![]);
         for (i, mesh) in of {
             let Ok(moves) = all.moves(i, &|k| on.get(k).copied().unwrap_or(0.0), at, &limits) else { return };
             // (One that moves nothing is as good as on.)
             if moves.is_empty() {
                 continue;
             }
-            let one = all.mesh_of(i).and_then(|m| bendable.bent(&gpu.device, &gpu.queue, mesh, m, &moves));
-            bent = bent.zip(one).map(|(mut all, one)| {
-                all.push(one);
-                all
+            let Some(m) = all.mesh_of(i) else { continue };
+            bent = bent.and_then(|mut made: Vec<Bent>| {
+                made.push(bendable.bent(&gpu.device, &gpu.queue, mesh, m, &moves)?);
+                Ok(made)
             });
         }
-        if bent.is_none() {
-            log_info!("home character: the graphics card does not move its shapes"); // i18n: not shown (the log)
-        }
+        let bent = bent.inspect_err(|no: &No| log_info!("home character: its shapes do not move by hand: {why}", why = orbiters_core::app_log::Word(no.why()))); // i18n: not shown (the log)
         if gone() || says.send(Said::Done(Done { row, came, at, bent })).is_err() {
             return;
         }

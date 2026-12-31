@@ -84,6 +84,24 @@ pub struct Bendable {
     bones: usize,
 }
 
+/// Why a shape is not moved here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum No {
+    /// Another mesh stands there than the one the shape was read of: the avatar was kept before its project had it anew.
+    Another,
+    /// The graphics card does not do it.
+    Card(&'static str),
+}
+
+impl No {
+    pub fn why(self) -> &'static str {
+        match self {
+            Self::Another => "another mesh stands there",
+            Self::Card(why) => why,
+        }
+    }
+}
+
 /// A shape on the graphics card.
 pub struct Bent {
     pipes: Arc<Pipes>,
@@ -115,18 +133,21 @@ impl Stage {
 }
 
 impl Bendable {
-    /// What a shape does to the avatar's mesh `k`, which is `mesh`. On a worker. None where the graphics card refuses it, or where there is
-    /// nothing of it to move.
-    pub fn bent(&self, d: &wgpu::Device, q: &wgpu::Queue, k: usize, mesh: &Mesh, moves: &[Moves]) -> Option<Bent> {
+    /// What a shape does to the avatar's mesh `k`, which is `mesh`. On a worker. Refused, it says why: by the graphics card, or as
+    /// nothing of it is to be moved.
+    pub fn bent(&self, d: &wgpu::Device, q: &wgpu::Queue, k: usize, mesh: &Mesh, moves: &[Moves]) -> Result<Bent, No> {
         use wgpu::BufferUsages as U;
-        let laid = self.laid.get(k).copied().flatten()?;
+        let laid = self.laid.get(k).copied().flatten().ok_or(No::Another)?;
         let (n, bytes) = (mesh.positions.len(), size_of_val(moves) as u64);
         let l = d.limits();
         let fits = moves.len().div_ceil(GROUP) as u64 <= l.max_compute_workgroups_per_dimension.into() && bytes / size_of::<Moves>() as u64 * size_of::<Corner>() as u64 <= l.max_storage_buffer_binding_size.into();
         // (Were it another mesh than the one that stands there, its corners would be somebody else's.)
         let there = laid.corners as usize == n;
-        if moves.is_empty() || !fits || !there || moves.iter().any(|m| m.corner as usize >= n) {
-            return None;
+        if !there || moves.iter().any(|m| m.corner as usize >= n) {
+            return Err(No::Another);
+        }
+        if moves.is_empty() || !fits {
+            return Err(No::Card(if fits { "nothing of it moves" } else { "too many corners for this graphics card" }));
         }
         let sound = |v: Vec3| if v.is_finite() { v } else { Vec3::ZERO };
         let (mut reach, mut casts): (Boxes, Boxes) = (vec![None; self.bones], vec![None; self.bones]);
@@ -145,7 +166,7 @@ impl Bendable {
                 }
             }
         }
-        let bends = self.pipes.bends.get_or_init(|| watched(d, || Bends::new(d)).ok()).as_ref()?;
+        let bends = self.pipes.bends.get_or_init(|| watched(d, || Bends::new(d)).map_err(|_| "its program is refused")).as_ref().map_err(|e| No::Card(*e))?;
         let (weight, bind) = watched(d, || {
             let weight = buffer(d, "character bend", 16, U::UNIFORM);
             let all = buffer(d, "character bend corners", corners.len() * size_of::<Corner>(), U::STORAGE);
@@ -153,15 +174,15 @@ impl Bendable {
             let bind = bound(d, "character bend", &bends.layout, &[weight.as_entire_binding(), all.as_entire_binding(), self.vertices.as_entire_binding()]);
             (weight, bind)
         })
-        .ok()?;
-        Some(Bent { pipes: self.pipes.clone(), weight, bind, groups: moves.len().div_ceil(GROUP) as u32, reach, casts })
+        .map_err(|_| No::Card("its memory is refused"))?;
+        Ok(Bent { pipes: self.pipes.clone(), weight, bind, groups: moves.len().div_ceil(GROUP) as u32, reach, casts })
     }
 }
 
 impl Bent {
     /// So much of it is on the avatar from the next picture on. `false`: the graphics card has lost what it needs for that.
     pub fn to(&self, d: &wgpu::Device, q: &wgpu::Queue, weight: f32) -> bool {
-        let Some(bends) = self.pipes.bends.get().and_then(Option::as_ref) else { return false };
+        let Some(bends) = self.pipes.bends.get().and_then(|b| b.as_ref().ok()) else { return false };
         q.write_buffer(&self.weight, 0, bytemuck::cast_slice(&[weight, 0.0, 0.0, 0.0]));
         let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("character bend") });
         let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("character bend"), timestamp_writes: None });
@@ -226,6 +247,6 @@ mod tests {
         assert!(bent.to(&d, &q, 0.0));
         assert_eq!(other(&seen(&mut it), &plain), 0);
         // A mesh that is not this one is never written over another's corners.
-        assert!(bendable.bent(&d, &q, c.meshes.len(), mesh, &moves).is_none() && bendable.bent(&d, &q, k, mesh, &[]).is_none());
+        assert!(bendable.bent(&d, &q, c.meshes.len(), mesh, &moves).is_err() && bendable.bent(&d, &q, k, mesh, &[]).is_err());
     }
 }

@@ -52,8 +52,15 @@ fn in_sight(n: usize, top: f32, bottom: f32) -> std::ops::Range<usize> {
 }
 
 fn says(ui: &mut Ui, words: &str) {
-    let galley = ui.painter().layout_job(Txt::new(words, 12.5).color(theme::fg_3()).job(ui.available_width() - 4.0));
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y), Sense::hover());
+    says_one_of(ui, words, words);
+}
+
+/// The same, as tall as it would be with `other`: nothing below moves when that is said instead.
+fn says_one_of(ui: &mut Ui, words: &str, other: &str) {
+    let laid = |words: &str| ui.painter().layout_job(Txt::new(words, 12.5).color(theme::fg_3()).job(ui.available_width() - 4.0));
+    let galley = laid(words);
+    let tall = galley.size().y.max(laid(other).size().y);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
     ui.painter().galley(rect.min + vec2(2.0, 0.0), galley, theme::fg_3());
 }
 
@@ -83,7 +90,9 @@ impl State {
             Shown::There([]) => return says(ui, tr(NONE)),
             Shown::There(rows) => rows,
         };
-        says(ui, tr(if host.shapes_follow_later() { LATER } else { ONLY_HERE }));
+        // (Which of the two can change with the slider in the hand, which stays under it.)
+        let (words, other) = if host.shapes_follow_later() { (LATER, ONLY_HERE) } else { (ONLY_HERE, LATER) };
+        says_one_of(ui, tr(words), tr(other));
         ui.add_space(8.0);
         widgets::search_field_clearable(ui, "home-shapes-search", &mut self.find, tr(SEARCH), ui.available_width());
         ui.add_space(8.0);

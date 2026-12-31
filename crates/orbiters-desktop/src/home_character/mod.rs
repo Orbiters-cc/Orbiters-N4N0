@@ -1879,6 +1879,8 @@ mod tests {
         let shape = move |name: &str, own: f32| (character::Settable { part: "Body".into(), mesh: 0, name: name.into(), own }, BlendShape { name: name.into(), frames: vec![(100.0, belly.clone())], default_weight: 0.0 });
         let parts = move || vec![Part { name: "Body".into(), key: "Body".into(), worn: true, is: Is::Read(k) }, Part { name: "Hat".into(), key: "Hat".into(), worn: false, is: Is::Named }];
         let loads = Arc::new(Mutex::new(Vec::<Set>::new()));
+        // (As kept before the project had the mesh anew, with a corner more.)
+        let before = Arc::new(AtomicBool::new(false));
         let reader = Reader {
             projects: dir.join("projects.json"),
             own: dir.clone(),
@@ -1889,7 +1891,7 @@ mod tests {
             find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
             files: Arc::new(|_, _| Some(1)),
             load: {
-                let (loads, whole, shape) = (loads.clone(), whole.clone(), shape.clone());
+                let (loads, whole, shape, before) = (loads.clone(), whole.clone(), shape.clone(), before.clone());
                 Arc::new(move |_, wearing, _, _| {
                     loads.lock().unwrap().push(wearing.shapes.clone());
                     let mut c = whole.clone();
@@ -1899,6 +1901,14 @@ mod tests {
                         let moves = one.moves(0, &|_| 0.0, weight, &character::Limits::default())?;
                         let offsets = moves.iter().map(|m| (m.corner, m.by, m.turn)).collect();
                         c.meshes[k].shapes.push(Worn { name: "Belly".into(), weight, offsets });
+                    } else if before.load(Ordering::Relaxed) {
+                        let m = &mut c.meshes[k];
+                        m.positions.extend_from_within(..1);
+                        m.normals.extend_from_within(..1);
+                        m.uvs.extend_from_within(..1);
+                        m.joints.extend_from_within(..1);
+                        m.weights.extend_from_within(..1);
+                        m.tangents.extend_from_within(..m.tangents.len().min(1));
                     }
                     Ok(character::Loaded { character: Arc::new(c), parts: parts(), files: Some(1), keep: None })
                 })
@@ -1984,6 +1994,29 @@ mod tests {
         let read = until(&mut host, &|h| h.view.came() != came && h.working.is_none());
         assert!(other(&plain, &read) > 300 && matches!(host.shapes(), sliders::Shown::There(_)), "{}", other(&plain, &read));
         assert_eq!(loads.lock().unwrap().len(), 3);
+        // The one that stands there is of a mesh the project has another of by now: as good as refused, but for that one alone. Read anew
+        // it is dragged as any other.
+        snap_ctx(&mut host, false);
+        host.sliders = Default::default();
+        before.store(true, Ordering::Relaxed);
+        let came = host.view.came();
+        host.switch(None, true);
+        until(&mut host, &|h| h.view.came() != came && h.working.is_none());
+        snap_ctx(&mut host, true);
+        until(&mut host, &|h| matches!(h.shapes(), sliders::Shown::There(_)));
+        host.set_shape(0, Some(0.6), true);
+        let came = host.view.came();
+        until(&mut host, &|h| h.shapes_follow_later());
+        assert!(host.sliders.now.is_none() && host.view.came() == came);
+        host.let_go_of_shape();
+        until(&mut host, &|h| h.view.came() != came && h.working.is_none());
+        assert_eq!(loads.lock().unwrap().len(), 5);
+        assert!(!host.shapes_follow_later());
+        let there = until(&mut host, &|h| h.working.is_none());
+        host.set_shape(0, Some(0.1), true);
+        let dragged = until(&mut host, &|h| h.sliders.now.is_some());
+        assert!(!host.shapes_follow_later() && other(&there, &dragged) > 300, "{}", other(&there, &dragged));
+        assert_eq!(loads.lock().unwrap().len(), 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

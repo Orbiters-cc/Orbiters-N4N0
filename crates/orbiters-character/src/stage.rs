@@ -165,8 +165,8 @@ pub struct Pipes {
     /// Those refused that were made after all.
     later: [OnceLock<wgpu::RenderPipeline>; Pipe::COUNT],
     refused: Mutex<Refused>,
-    /// None: refused, or this graphics card has nothing like it.
-    bends: OnceLock<Option<bend::Bends>>,
+    /// Refused, or this graphics card has nothing like it: why.
+    bends: OnceLock<Result<bend::Bends, &'static str>>,
     /// For the test: whatever is made is refused.
     #[cfg(test)]
     short: std::sync::atomic::AtomicBool,

@@ -5232,7 +5232,7 @@ fn only_a_start_whose_vrchat_quit_everything_closed_is_no_failure() {
     let there: Arc<dyn Machine> = Arc::new(Pretend { installed: true, ..Default::default() });
     let told = |kind, closed: Vec<u32>| {
         c.anticheat_closed(closed);
-        c.anticheat_failed(&there, Errand::plain(LaunchMode::Desktop, None), &[7], Failure { kind, code: None, words: String::new() }, 0, true);
+        c.anticheat_failed(&there, Errand::plain(LaunchMode::Desktop, None), &[7], (Failure { kind, code: None, words: String::new() }, Default::default()), 0, true);
         c.view().launcher.start_held.as_ref().is_some_and(|h| h.why.as_ref().is_some_and(|why| why.kind == kind))
     };
     assert!(!told(Kind::Closed, vec![9]), "the one it brought");

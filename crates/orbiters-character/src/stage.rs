@@ -20,6 +20,7 @@ use crate::thing_stage::{MeshCorner, Meshes};
 use glam::camera::lh::proj::directx::{orthographic, perspective};
 use glam::camera::lh::view::look_to_mat4;
 use glam::{DMat3, DVec3, Mat4, Quat, Vec2, Vec3, Vec4};
+use std::future::Future as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -158,7 +159,35 @@ pub struct Pipes {
     clamp: wgpu::Sampler,
     pub(crate) repeat: wgpu::Sampler,
     compare: wgpu::Sampler,
-    made: [OnceLock<wgpu::RenderPipeline>; Pipe::COUNT],
+    /// None: the graphics card, or its shaders' compiler, refused it ([`Self::again`]).
+    made: [OnceLock<Option<wgpu::RenderPipeline>>; Pipe::COUNT],
+    /// Those refused that were made after all.
+    later: [OnceLock<wgpu::RenderPipeline>; Pipe::COUNT],
+    refused: Mutex<Refused>,
+    /// For the test: whatever is made is refused.
+    #[cfg(test)]
+    short: std::sync::atomic::AtomicBool,
+}
+
+/// What is not there yet, and why, until that was told.
+#[derive(Default)]
+struct Refused {
+    which: Vec<(Pipe, usize)>,
+    why: Option<wgpu::Error>,
+}
+
+/// What `make` makes, or why it was refused. wgpu notes an error in its scope as it happens: the answers are there at once.
+fn watched<T>(d: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, wgpu::Error> {
+    let scopes = [wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Internal].map(|f| d.push_error_scope(f));
+    let made = make();
+    let mut why = None;
+    for s in scopes.into_iter().rev() {
+        let answer = std::pin::pin!(s.pop()).poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+        if let std::task::Poll::Ready(Some(e)) = answer {
+            why = Some(e);
+        }
+    }
+    why.map_or(Ok(made), Err)
 }
 
 /// Those of the avatar come three in a row: culling its backs, its fronts, nothing. The whole ones are for pieces without holes while
@@ -265,11 +294,51 @@ impl Pipes {
             repeat: sampler(wgpu::AddressMode::Repeat, None, 8),
             compare: sampler(wgpu::AddressMode::ClampToEdge, Some(wgpu::CompareFunction::LessEqual), 1),
             made: std::array::from_fn(|_| OnceLock::new()),
+            later: std::array::from_fn(|_| OnceLock::new()),
+            refused: Mutex::default(),
+            #[cfg(test)]
+            short: Default::default(),
         }
     }
 
-    fn get(&self, d: &wgpu::Device, p: Pipe, cull: usize) -> &wgpu::RenderPipeline {
-        self.made[p as usize + cull].get_or_init(|| self.make(d, p, cull))
+    /// None where it was refused: what it draws is left out.
+    fn get(&self, d: &wgpu::Device, p: Pipe, cull: usize) -> Option<&wgpu::RenderPipeline> {
+        let i = p as usize + cull;
+        let made = self.made[i].get_or_init(|| {
+            watched(d, || self.make(d, p, cull))
+                .map_err(|why| {
+                    let mut r = self.lacking();
+                    r.which.push((p, cull));
+                    r.why.get_or_insert(why);
+                })
+                .ok()
+        });
+        made.as_ref().or_else(|| self.later[i].get())
+    }
+
+    fn lacking(&self) -> std::sync::MutexGuard<'_, Refused> {
+        self.refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Whether any was refused and is not there yet.
+    pub fn lacks(&self) -> bool {
+        !self.lacking().which.is_empty()
+    }
+
+    /// Why one was refused, told once.
+    pub fn why(&self) -> Option<wgpu::Error> {
+        self.lacking().why.take()
+    }
+
+    /// Makes what was refused once more. On a worker, after a while: memory was short.
+    pub fn again(&self, d: &wgpu::Device) -> Result<(), wgpu::Error> {
+        let which = self.lacking().which.clone();
+        for (p, cull) in which {
+            let made = watched(d, || self.make(d, p, cull))?;
+            let _ = self.later[p as usize + cull].set(made);
+            self.lacking().which.retain(|w| *w != (p, cull));
+        }
+        Ok(())
     }
 
     /// Makes every pipeline an avatar with these ways of culling needs, several at a time.
@@ -358,6 +427,8 @@ impl Pipes {
         let bare = flat || p == Pipe::Ground;
         let write_mask = if matches!(p, Pipe::First | Pipe::DepthOnly | Pipe::MeshDepth) { wgpu::ColorWrites::empty() } else { wgpu::ColorWrites::ALL };
         let target = [Some(wgpu::ColorTargetState { format: h.format, blend: h.blend, write_mask })];
+        #[cfg(test)]
+        let h = How { vs: if self.short.load(Ordering::Relaxed) { "none" } else { h.vs }, ..h };
         d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("character"),
             layout: Some(&layout),
@@ -1046,6 +1117,11 @@ impl Stage {
     pub fn picture(&self) -> Option<(&wgpu::TextureView, [u32; 2])> {
         self.out.as_ref().map(|t| (&t.shown, t.size))
     }
+    /// What it is drawn with, shared by all on its device.
+    pub fn pipes(&self) -> &Arc<Pipes> {
+        &self.pipes
+    }
+
     pub fn picture_texture(&self) -> Option<&wgpu::Texture> {
         self.out.as_ref().map(|t| &t.out)
     }
@@ -1244,6 +1320,10 @@ impl Stage {
         &mut self, d: &wgpu::Device, queue: &wgpu::Queue, enc: &mut wgpu::CommandEncoder,
         p: &Player, light: &Light, shot: &Shot, mut mark: impl FnMut(&mut wgpu::CommandEncoder, &'static str),
     ) -> Option<Area> {
+        // (Not half of it: one never seen is shown once all it takes is there.)
+        if self.out.is_none() && self.pipes.lacks() {
+            return None;
+        }
         let f = &p.frame;
         let u = p.rig.unit;
         let sight = Sight::new(p, shot);
@@ -1450,7 +1530,8 @@ impl Stage {
             for c in self.pieces.iter().filter(|c| which(c) && shown(c.piece.mesh)) {
                 let piece = &c.piece;
                 let (p, cull) = pipe_for(kind, c, entire);
-                pass.set_pipeline(pipe(p, cull));
+                let Some(with) = pipe(p, cull) else { continue };
+                pass.set_pipeline(with);
                 pass.set_bind_group(2, &self.materials[piece.material], &[]);
                 pass.draw_indexed(piece.first..piece.first + piece.count, 0, i..i + 1);
             }
@@ -1471,11 +1552,12 @@ impl Stage {
             pass.set_bind_group(1, &self.things_bind, &[]);
             for (k, q) in things.iter().enumerate().filter(|(_, q)| q.opacity >= 0.7) {
                 debug_assert!(q.opacity > 0.0);
-                pass.set_pipeline(pipe(Pipe::ThingShadow, 0));
+                let Some(with) = pipe(Pipe::ThingShadow, 0) else { continue };
+                pass.set_pipeline(with);
                 thing(&mut pass, k);
             }
-            if let Some(m) = &self.meshes {
-                m.draw(&mut pass, pipe(Pipe::MeshShadow, 0), |o| o >= 0.7);
+            if let (Some(m), Some(with)) = (&self.meshes, self.meshes.as_ref().and_then(|_| pipe(Pipe::MeshShadow, 0))) {
+                m.draw(&mut pass, with, |o| o >= 0.7);
             }
         }
         {
@@ -1494,7 +1576,8 @@ impl Stage {
             pass.set_bind_group(0, &self.bind, &[]);
             let effects = |pass: &mut wgpu::RenderPass, kind: Pipe, r: std::ops::Range<usize>| {
                 if let Some(x) = self.fx.as_ref().filter(|_| !r.is_empty()) {
-                    pass.set_pipeline(pipe(kind, 0));
+                    let Some(with) = pipe(kind, 0) else { return };
+                    pass.set_pipeline(with);
                     pass.set_vertex_buffer(0, x.0.slice(..));
                     pass.set_index_buffer(x.1.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(r.start as u32 * 6..r.end as u32 * 6, 0, 0..1);
@@ -1504,17 +1587,18 @@ impl Stage {
                 body(&mut pass, Some(Pipe::First), &|c| c.whole, 0);
             }
             effects(&mut pass, Pipe::Back, 0..behind);
-            if with_ground {
-                pass.set_pipeline(pipe(Pipe::Ground, 0));
+            if let Some(with) = with_ground.then(|| pipe(Pipe::Ground, 0)).flatten() {
+                pass.set_pipeline(with);
                 pass.draw(0..4, 0..1);
             }
             pass.set_bind_group(1, &self.things_bind, &[]);
             for (k, _) in things.iter().enumerate().filter(|(_, q)| q.opacity >= 0.999) {
-                pass.set_pipeline(pipe(Pipe::Thing, 0));
+                let Some(with) = pipe(Pipe::Thing, 0) else { continue };
+                pass.set_pipeline(with);
                 thing(&mut pass, k);
             }
-            if let Some(m) = &self.meshes {
-                m.draw(&mut pass, pipe(Pipe::Mesh, 0), |o| o >= 0.999);
+            if let (Some(m), Some(with)) = (&self.meshes, self.meshes.as_ref().and_then(|_| pipe(Pipe::Mesh, 0))) {
+                m.draw(&mut pass, with, |o| o >= 0.999);
             }
             // Echoes first, the oldest at the bottom; they hide nothing.
             let mut order: Vec<usize> = (0..echoes.len()).collect();
@@ -1535,12 +1619,14 @@ impl Stage {
             }
             pass.set_bind_group(1, &self.things_bind, &[]);
             for (k, _) in things.iter().enumerate().filter(|(_, q)| q.opacity < 0.999) {
-                pass.set_pipeline(pipe(Pipe::ThingGlass, 0));
+                let Some(with) = pipe(Pipe::ThingGlass, 0) else { continue };
+                pass.set_pipeline(with);
                 thing(&mut pass, k);
             }
             if let Some(m) = &self.meshes {
-                m.draw(&mut pass, pipe(Pipe::MeshDepth, 0), |o| o < 0.999);
-                m.draw(&mut pass, pipe(Pipe::MeshGlass, 0), |o| o < 0.999);
+                for with in [Pipe::MeshDepth, Pipe::MeshGlass].into_iter().filter_map(|p| pipe(p, 0)) {
+                    m.draw(&mut pass, with, |o| o < 0.999);
+                }
             }
             effects(&mut pass, Pipe::Fx, behind..quads.len());
         }
@@ -1563,7 +1649,8 @@ impl Stage {
                 })],
                 ..Default::default()
             });
-            pass.set_pipeline(pipe(kind, 0));
+            let Some(with) = pipe(kind, 0) else { return };
+            pass.set_pipeline(with);
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_bind_group(1, bind, &[]);
             pass.draw(0..3, 0..1);
@@ -1680,6 +1767,34 @@ fn torus(bend: f32) -> Solids {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Refused all it is drawn with, there is no picture and no error; asked again it is still refused or it is there.
+    #[test]
+    fn one_refused_its_pipelines_is_seen_once_they_are_made() {
+        let i = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: if cfg!(windows) { wgpu::Backends::DX12 } else if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN },
+            flags: wgpu::InstanceFlags::default().with_env(),
+            backend_options: wgpu::BackendOptions::default(),
+            memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+            display: None,
+        });
+        let Ok(a) = pollster::block_on(i.request_adapter(&wgpu::RequestAdapterOptions::default())) else { return };
+        let Ok((d, q)) = pollster::block_on(a.request_device(&wgpu::DeviceDescriptor { required_limits: a.limits(), ..Default::default() })) else { return };
+        let pipes = Arc::new(Pipes::new(&d));
+        pipes.short.store(true, Ordering::Relaxed);
+        let c = crate::made_up::character(crate::made_up::Build::DIGITIGRADE);
+        let (mut stage, mut player) = Stage::new(&d, &q, pipes.clone(), &c, &|| false).unwrap().unwrap();
+        player.advance(0.1);
+        let shot = Shot { page: [320.0, 320.0], x: 160.0, floor: 300.0, tall: 260.0 };
+        let mut seen = || stage.taken(&d, &q, &player, &Light::default(), &shot).unwrap().chunks_exact(4).filter(|p| p[3] > 0).count();
+        assert_eq!(seen(), 0);
+        assert!(pipes.why().is_some() && pipes.why().is_none(), "told once");
+        assert!(pipes.again(&d).is_err());
+        assert_eq!(seen(), 0);
+        pipes.short.store(false, Ordering::Relaxed);
+        pipes.again(&d).unwrap();
+        assert!(!pipes.lacks() && seen() > 1000);
+    }
 
     /// Halved until it is no longer than asked; one that is small enough stays as it is.
     #[test]

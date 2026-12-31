@@ -882,7 +882,8 @@ impl View {
                 made.when = when;
             }
             draw(made, &window.gpu, &light, &shot);
-            made.drawn = Some((shot, light));
+            // (One that lacks something is drawn anew when that has come.)
+            made.drawn = (!made.stage.pipes().lacks()).then_some((shot, light));
         }
         if let (Some((id, texture)), Some(at)) = (&made.shown, made.at) {
             let rect = Rect::from_min_size(origin + vec2(at.x as f32, at.y as f32) / ppp, vec2(at.width as f32, at.height as f32) / ppp);
@@ -983,6 +984,11 @@ fn draw(made: &mut Made, gpu: &Handles, light: &Light, shot: &Shot) {
     let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("home character") }); // i18n: not shown (a debug label of the graphics driver)
     made.at = made.stage.draw(&gpu.device, &gpu.queue, &mut encoder, &made.player, light, shot);
     gpu.queue.submit([encoder.finish()]);
+    let pipes = made.stage.pipes();
+    if pipes.lacks() {
+        let (again, device) = (pipes.clone(), gpu.device.clone());
+        orbiters_ui::tries::wait_for(&gpu.textures, "character", || pipes.why(), move || again.again(&device)); // i18n: not shown (the log)
+    }
     let (Some((view, _)), Some(texture)) = (made.stage.picture(), made.stage.picture_texture()) else { return };
     match &mut made.shown {
         Some((_, known)) if known == texture => {}

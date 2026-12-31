@@ -406,7 +406,7 @@ impl Service {
 mod tests {
     use super::*;
 
-    /// 60195, 60341, 60388: the second window was the first one again, and then there was nothing.
+    /// 60195, 60250, 60389: two windows did not come up, and then there was nothing, though a third way was left.
     #[test]
     fn each_window_that_did_not_come_up_is_followed_by_one_that_starts_differently() {
         let mut tried = Vec::new();

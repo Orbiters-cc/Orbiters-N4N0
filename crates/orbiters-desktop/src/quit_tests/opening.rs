@@ -178,7 +178,7 @@ fn a_window_whose_start_stands_still_is_replaced() {
     assert!(log(&run).contains("a notice says that it is being opened"), "{}", log(&run));
 }
 
-/// 60522, and the first report with addresses (0.3.20-nightly.3): minimized before its first frame, it is given none, turns no more, and
+/// 60522, the first report with addresses (0.3.20-nightly.3): minimized before its first frame, it is given none, turns no more, and
 /// rests between two frames that never come. It was ended after 45 s, and the one after it too.
 #[test]
 #[ignore = "runs the built programs on an idle computer: see the module's note"]
@@ -198,8 +198,8 @@ fn a_window_minimized_before_its_first_frame_is_brought_back() {
     assert!(!log(&run).contains("did not come up"), "{}", log(&run));
 }
 
-/// 60388 and 60389: the process of the window that was ended is there for seconds more (a graphics driver lets go of it), and no other
-/// window started meanwhile. A debugger that holds its last event keeps it there here.
+/// Found here, in no report: the process of the window that was ended is there for seconds more (a graphics driver lets go of it), was taken
+/// for the second window, and no other one started. A debugger that holds its last event keeps it there.
 #[test]
 #[ignore = "runs the built programs on an idle computer: see the module's note"]
 fn another_window_opens_though_the_process_of_the_first_is_not_gone() {

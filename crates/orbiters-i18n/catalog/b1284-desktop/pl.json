@@ -9,7 +9,10 @@
   "Jump for the pointer": "Skacz do kursora",
   "Push windows": "Przesuwaj okna",
   "Moves your windows a little now and then. They go back when it goes home.": "Od czasu do czasu lekko przesuwa okna. Wracają na miejsce, gdy awatar wraca do domu.",
-  "Put windows back": "Przywróć okna na miejsce",
+  "Annoying mode": "Tryb psotnika",
+  "Moves your windows and desktop icons around now and then. One press puts everything back.": "Od czasu do czasu przestawia okna i ikony na pulpicie. Jedno kliknięcie przywraca wszystko na miejsce.",
+  "Waits: you may be in a call, or your screen may be shared or recorded.": "Czeka: możesz być w trakcie rozmowy albo ekran może być udostępniany lub nagrywany.",
+  "Put everything back": "Przywróć wszystko",
   "Bring your avatar home to change this.": "Zawołaj awatara do domu, aby to zmienić.",
   "While a game runs, it stays on the taskbar and leaves your windows and mouse alone.": "Gdy działa gra, zostaje na pasku zadań i nie rusza twoich okien ani myszy."
 }

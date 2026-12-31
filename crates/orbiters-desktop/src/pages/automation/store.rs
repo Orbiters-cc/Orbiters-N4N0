@@ -121,6 +121,11 @@ pub struct Tab {
 }
 
 impl Tab {
+    /// The window is not seen: the cards' pictures go, and are read again where they are drawn next. Whether there were any.
+    pub fn let_go_of_pictures(&mut self) -> bool {
+        self.pictures.take().is_some()
+    }
+
     /// Whether this member sees the store: asked once a visit, and nothing of another member's stays.
     pub fn allowed(&mut self, ctx: &egui::Context, cx: &Cx, owner: &Owner) -> bool {
         if self.staged {

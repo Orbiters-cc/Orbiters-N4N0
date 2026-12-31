@@ -8,7 +8,7 @@ use egui::Rect;
 use orbiters_character::made_up::{character, dressed, Build};
 use std::sync::Arc;
 
-const SCENES: [&str; 13] = ["b1284-bar", "b1284-bar-on", "b1284-bar-hover", "b1284-bar-light", "b1284-bar-on-light", "b1284-bar-retro", "b1284-bar-own", "b1284-bar-on-game", "b1284-bar-fell", "b1284-bar-on-play", "b1284-bar-on-busy", "b1284-bar-on-busy-seen", "b1284-bar-waits-busy"];
+const SCENES: [&str; 20] = ["b1284-bar", "b1284-bar-on", "b1284-bar-hover", "b1284-bar-light", "b1284-bar-on-light", "b1284-bar-retro", "b1284-bar-own", "b1284-bar-on-game", "b1284-bar-fell", "b1284-bar-on-play", "b1284-bar-on-busy", "b1284-bar-on-busy-seen", "b1284-bar-waits-busy", "b1284-bar-waits-coming", "b1284-bar-waits-headset", "b1284-bar-waits-full", "b1284-bar-waits-full-play", "b1284-bar-waits-coming-light", "b1284-bar-stayed", "b1284-bar-on-headset"];
 
 /// Before frame `f` of a scene.
 pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
@@ -39,12 +39,16 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         let out = name.starts_with("b1284-bar-on");
         // (The computer is busy: out there, seen all the same, and not out yet.)
         snapshot.buddy.heavy = name.contains("busy");
-        snapshot.settings.home.force_show = name.ends_with("busy-seen");
-        snapshot.settings.home.on_desktop = out || snapshot.buddy.heavy;
-        snapshot.buddy.stage = if out { crate::state::BuddyStage::Out } else { crate::state::BuddyStage::In };
-        snapshot.buddy.fell = name.ends_with("fell");
+        snapshot.settings.home.force_show = name.ends_with("busy-seen") || name.ends_with("full-play");
+        // (And sent out, but not there yet: what of that Home says.)
+        let waits = name.starts_with("b1284-bar-waits");
+        snapshot.settings.home.on_desktop = out || waits;
+        snapshot.buddy.held = name.contains("waits-full").then_some(crate::state::BuddyHeld::Full);
+        snapshot.buddy.stage = if out && !name.ends_with("headset") { crate::state::BuddyStage::Out } else { crate::state::BuddyStage::In };
+        snapshot.buddy.stayed = name.ends_with("stayed");
+        snapshot.buddy.fell = name.ends_with("fell") || snapshot.buddy.stayed;
         // (In the headset; and beside a game on the display.)
-        snapshot.steamvr.running = name.ends_with("game");
+        snapshot.steamvr.running = name.ends_with("game") || name.ends_with("headset");
         snapshot.buddy.game = name.ends_with("game") || name.ends_with("play");
         snapshot.vrchat.running = snapshot.buddy.game;
         let look = if name.ends_with("light") { "b1252-figure-light" } else if name.ends_with("retro") { "b1252-figure-retro" } else { "b1252-figure-glass" };

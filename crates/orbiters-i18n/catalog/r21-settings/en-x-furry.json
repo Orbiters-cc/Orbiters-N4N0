@@ -94,5 +94,6 @@
   "voice wake word open": "voice wake word mic open",
   "wrist hand left right": "wrist hand paw left right",
   "wrist watch hand left right": "wrist watch hand paw left right",
-  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ to bound, Enter to open, Esc to clear"
+  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ to bound, Enter to open, Esc to clear",
+  "FPS limit cap frame rate 30 60 90 120 battery heat Mac": "FPS limit cap frame rate 30 60 90 120 battery heat Mac smooth"
 }

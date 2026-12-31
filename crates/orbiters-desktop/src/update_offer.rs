@@ -15,6 +15,8 @@ pub enum Kind {
     Waiting,
     /// Windows would not run its setup.
     SetupBlocked,
+    /// The app is where no update can replace it ([`crate::state::UpdateStatus::to_move`]).
+    ToMove,
     Ready,
     /// Nothing to install: Windows blocks a part of the app (the window alone says it).
     PartBlocked,
@@ -36,7 +38,7 @@ pub struct Offer {
 impl Offer {
     /// It leads to the trouble rather than to the update: the warning's tone.
     pub fn warns(&self) -> bool {
-        matches!(self.kind, Kind::PartBlocked | Kind::DownloadFailed)
+        matches!(self.kind, Kind::PartBlocked | Kind::DownloadFailed | Kind::ToMove)
     }
 }
 
@@ -45,6 +47,7 @@ pub fn now<'a>(update: &'a UpdateStatus, pending: Option<&'a PendingUpdate>) -> 
     Some(match (&update.state, pending) {
         (UpdateState::Restarting { version, .. }, _) | (_, Some(PendingUpdate::Restarting { version, .. })) => (Kind::Restarting, version),
         (UpdateState::Downloading { version, .. }, _) => (Kind::Downloading, version),
+        (UpdateState::Ready { version, .. }, _) if update.to_move => (Kind::ToMove, version),
         (UpdateState::Ready { version, .. }, _) if update.restart_when_idle => (Kind::Waiting, version),
         (_, Some(PendingUpdate::Deferring { version, .. })) => (Kind::Waiting, version),
         (UpdateState::Ready { version, blocked: true, .. }, _) => (Kind::SetupBlocked, version),
@@ -69,6 +72,7 @@ fn shared(snap: &Snapshot, kind: Kind, version: &str) -> (&'static str, String) 
             (tr("Waiting"), tr!("Version {version} installs once {work} ends (Settings, About)", version = version, work = work))
         }
         Kind::SetupBlocked => (tr("Update"), tr!("Windows blocked the setup of version {version}: Settings, About says what can be done", version = version)),
+        Kind::ToMove => (tr("Update"), crate::controller::update::to_move_notice(version)),
         Kind::Ready => {
             let first = notes(snap).lines().map(str::trim).find(|l| !l.is_empty()).map(|l| format!("\n{l}")).unwrap_or_default();
             (tr("Update"), match snap.busy_with() {
@@ -127,6 +131,7 @@ pub fn in_the_menus(snap: &Snapshot, pending: Option<&PendingUpdate>, armed: boo
             label = tr("Update blocked");
             tip = tr!("Windows blocked version {version}: see Settings, About", version = version);
         }
+        Kind::ToMove => tip = tr!("Version {version} is ready: see Settings, About", version = version),
         Kind::Waiting => tip = tr!("Version {version} installs once {work} ends", version = version, work = tr(snap.busy_with().unwrap_or(mark("the running work")))),
         Kind::Ready => {
             if armed {

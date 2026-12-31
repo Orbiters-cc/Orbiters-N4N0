@@ -153,7 +153,9 @@ fn kept(folders: &Folders, avatar: &str, shown: Option<Came>, cancel: &AtomicBoo
         return Ok(Look::Same);
     }
     let f = Mutex::new(f);
-    let c = open(&list, avatar, &|i| part_of(&f, &list, i), cancel)?;
+    let began = Instant::now();
+    // (One this computer had no time for is a good one all the same.)
+    let c = open(&list, avatar, &|i| part_of(&f, &list, i), cancel).map_err(|e| if began.elapsed() > OPENS_FOR { No::Gone } else { e })?;
     Ok(Look::Ready(Box::new(c), came))
 }
 
@@ -495,6 +497,21 @@ mod tests {
         t.host = t.home();
         assert!(t.until(|h| h.from.is_some()));
         assert!(t.host.has.is_none() && !path.exists());
+    }
+
+    /// The app learnt another form since it was kept, and the computer that has its project is off: it stands there as it did, and stays.
+    #[test]
+    fn a_copy_kept_by_the_app_before_this_one_is_still_shown() {
+        let mut t = Two::new("elsewhere-older");
+        let folders = Folders::at(t.dir.join("link"));
+        folders.keep(AVATAR, "other", &t.list.file(&t.parts).unwrap()).unwrap();
+        let path = file(&folders.elsewhere(), AVATAR).unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        // (Its number stands after the eight letters it begins with.)
+        bytes[8..12].copy_from_slice(&2u32.to_le_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        assert!(t.until(|h| h.from.is_some()));
+        assert!(t.host.has.is_some() && path.exists());
     }
 
     /// Nothing is asked with sharing off, in a game or with no other computer, and what came goes when sharing does.

@@ -64,6 +64,8 @@ pub struct Window {
     pub paused: bool,
     /// On a battery.
     pub sparing: bool,
+    /// The screen is locked or off ([`crate::screen_unseen`]): nothing of it is drawn, and it goes on from there afterwards.
+    pub unseen: bool,
 }
 
 fn window_id() -> Id {
@@ -803,7 +805,11 @@ impl View {
         let stands = window.still && !window.paused;
         let every = moves.or_else(|| (stands && made.player.touch.awake()).then_some(RATE));
         let beat = crate::screen_rate::beat(&ctx);
-        let step = every.and_then(|rate| turn(made.when, now, rate, beat));
+        // (Unseen it takes no turn, and its first one afterwards starts a new count: the time between moves nothing.)
+        let step = every.filter(|_| !window.unseen).and_then(|rate| turn(made.when, now, rate, beat));
+        if window.unseen {
+            made.when = f64::NEG_INFINITY;
+        }
         let (due, dt) = (step.is_some(), step.map_or(0.0, |s| s.0 as f32));
         if let Some(ready) = next {
             made.player.play_ready(self.act, ready);
@@ -891,7 +897,7 @@ impl View {
         } else if window.still {
             self.beside.straighten(&ctx);
         }
-        if let Some(rate) = every {
+        if let Some(rate) = every.filter(|_| !window.unseen) {
             // (From this moment: making the frame took a while already.)
             let wait = wakes(made.when, rate, beat) - crate::screen_rate::clock(&ctx);
             ctx.request_repaint_after(Duration::from_secs_f64(wait.clamp(0.0, 1.0)));
@@ -1109,6 +1115,7 @@ mod tests {
         t: f64,
         still: bool,
         paused: bool,
+        unseen: bool,
         /// A button of the page over it, and how often it was pressed.
         over: Option<Rect>,
         pressed: usize,
@@ -1118,7 +1125,7 @@ mod tests {
         fn on(gpu: Offscreen) -> Self {
             let ctx = Context::default();
             orbiters_ui::install(&ctx);
-            Self { gpu, ctx, view: View::default(), t: 0.0, still: false, paused: false, over: None, pressed: 0 }
+            Self { gpu, ctx, view: View::default(), t: 0.0, still: false, paused: false, unseen: false, over: None, pressed: 0 }
         }
 
         fn frame(&mut self, events: Vec<Event>) -> egui::ColorImage {
@@ -1126,7 +1133,7 @@ mod tests {
             let screen = Rect::from_min_size(egui::Pos2::ZERO, SIZE);
             let mut input = RawInput { screen_rect: Some(screen), time: Some(self.t), events, ..Default::default() };
             input.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(true);
-            let window = Window { gpu: Handles::of_offscreen(&self.gpu), still: self.still, paused: self.paused, sparing: false };
+            let window = Window { gpu: Handles::of_offscreen(&self.gpu), still: self.still, paused: self.paused, sparing: false, unseen: self.unseen };
             let (view, over, pressed) = (&mut self.view, self.over, &mut self.pressed);
             let draw = |ui: &mut Ui| {
                 ui.painter().rect_filled(screen, 0.0, Color32::from_rgb(14, 16, 22));
@@ -1453,10 +1460,32 @@ mod tests {
         assert_eq!([60.0, 90.0, 120.0, 144.0, 165.0].map(|hz| each(30.0, Beat { period: 1.0 / hz, shown: None })), [2.0, 3.0, 4.0, 4.0, 5.0]);
     }
 
+    /// Nothing of it is drawn while the screen is locked or off, however often the page is; afterwards it goes on from where it was.
+    #[test]
+    fn unseen_it_stops_and_goes_on_without_a_jump() {
+        let Ok(gpu) = Offscreen::new() else { return };
+        let mut page = Page::on(gpu);
+        page.frame(vec![]);
+        page.view.set_character(&page.ctx.clone(), Some(Arc::new(character(Build::DIGITIGRADE))));
+        (0..30).for_each(|_| drop(page.frame(vec![])));
+        let time = |page: &Page| page.view.made.as_ref().unwrap().player.time;
+        let was = time(&page);
+        page.unseen = true;
+        (0..60).for_each(|_| drop(page.frame(vec![])));
+        assert!(was > 0.0 && time(&page) == was, "{was} to {}", time(&page));
+        (page.unseen, page.t) = (false, page.t + 3600.0);
+        page.frame(vec![]);
+        assert_eq!(time(&page), was, "the hour is not made up for");
+        page.frame(vec![]);
+        page.frame(vec![]);
+        let on = time(&page) - was;
+        assert!(on > 0.0 && on < 0.05, "{on}");
+    }
+
     #[test]
     fn it_draws_no_more_than_it_has_to() {
         let Ok(gpu) = Offscreen::new() else { return };
-        let w = Window { gpu: Handles::of_offscreen(&gpu), still: false, paused: false, sparing: false };
+        let w = Window { gpu: Handles::of_offscreen(&gpu), still: false, paused: false, sparing: false, unseen: false };
         assert_eq!(pace(&w, true, true), Some(60.0));
         assert_eq!([pace(&w, false, true), pace(&w, true, false), pace(&Window { sparing: true, ..w.clone() }, true, true)], [Some(30.0); 3]);
         assert_eq!([pace(&Window { still: true, ..w.clone() }, true, true), pace(&Window { paused: true, ..w }, true, true)], [None, None]);

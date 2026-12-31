@@ -2,6 +2,7 @@ use super::cache::{Binds, One};
 use super::expressions::{binding, Binding};
 use super::listed::Listed;
 use super::*;
+use orbiters_character::skeleton::Skeleton;
 use orbiters_character::tracked;
 use prefab::{MatSource, MeshSource, Renderer};
 use scene::model::ModelMesh;
@@ -271,6 +272,12 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         parts.owners.push(k);
     }
     drop(kept);
+    // (For the log alone: where something should have held them, that is what to look for.)
+    let human: HashSet<usize> = c.humanoid.iter().map(|h| h.1).collect();
+    let loose = c.meshes.iter().filter(|m| m.skin_bones.iter().all(|&b| !held(&c.skeleton, &human, b))).count();
+    if loose > 0 {
+        c.left_out.push(format!("{loose} parts that hang from nothing are left where they rest"));
+    }
     let _t = takes("  expression normals");
     shape_normals(&mut c.meshes, &fresh, loader.limits)?;
     drop(_t);
@@ -415,6 +422,9 @@ fn hang(c: &mut Character, rig: &Rig, r: &Renderer, o: usize, binds: &Binds, m: 
     m.skin_bones.clear();
     m.bind_poses.clear();
     if binds.poses.is_empty() {
+        // (Unity draws a skinned one without bones where its root bone is.)
+        let root = rig.transforms.get(&r.root_bone).filter(|_| r.skinned && r.bones.iter().all(|b| *b == 0));
+        let o = root.copied().unwrap_or(o);
         m.skin_bones.push(rig.target[o]);
         m.bind_poses.push(bind(o, Mat4::IDENTITY));
         hold(c, rig.target[o], &HashSet::new(), binds, m);
@@ -440,7 +450,8 @@ fn hang(c: &mut Character, rig: &Rig, r: &Renderer, o: usize, binds: &Binds, m: 
         };
         if let Some(b) = bone {
             m.skin_bones.push(rig.target[b]);
-            m.bind_poses.push(bind(b, Mat4::from_cols_array(pose)));
+            let pose = Mat4::from_cols_array(pose);
+            m.bind_poses.push(bind(b, rig.grown.get(&b).map_or(pose, |g| Mat4::from_scale(*g) * pose)));
         } else {
             missing.insert(j);
             m.skin_bones.push(rig.target[o]);
@@ -454,23 +465,25 @@ fn hang(c: &mut Character, rig: &Rig, r: &Renderer, o: usize, binds: &Binds, m: 
     hold(c, rig.target[o], &missing, binds, m);
 }
 
+/// It hangs from the figure.
+fn held(s: &Skeleton, human: &HashSet<usize>, b: usize) -> bool {
+    std::iter::successors(Some(b), |&b| s.parent(b)).any(|b| human.contains(&b))
+}
+
+/// Where the avatar looks from, and how high that is.
+fn seen_from(c: &Character) -> (Vec3, f32) {
+    let eyes = c.skeleton.world[0].transform_point3(c.view_position);
+    (eyes, (eyes.y - c.skeleton.world_pos(0).y).abs())
+}
+
 /// What lies in the head, or on a bone that is not there, and hangs from nothing of the body goes with the head, or with the
 /// nearest part of the body: an eye held by something this cannot read must not stay in the air when the head moves.
 fn hold(c: &mut Character, object: usize, missing: &HashSet<usize>, binds: &Binds, m: &mut Mesh) {
     let s = &c.skeleton;
     let human: HashSet<usize> = c.humanoid.iter().map(|h| h.1).collect();
     let Some(head) = c.bone(HumanBone::Head) else { return };
-    let held = |mut b: usize| loop {
-        if human.contains(&b) {
-            break true;
-        }
-        match s.parent(b) {
-            Some(p) => b = p,
-            None => break false,
-        }
-    };
-    let eyes = s.world[0].transform_point3(c.view_position);
-    let tall = (eyes.y - s.world_pos(0).y).abs();
+    let held = |b: usize| held(s, &human, b);
+    let (eyes, tall) = seen_from(c);
     let mut parts = 0;
     for j in 0..m.skin_bones.len() {
         let b = m.skin_bones[j];

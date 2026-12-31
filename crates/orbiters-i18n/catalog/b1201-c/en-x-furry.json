@@ -128,6 +128,7 @@
   "Windows' graphics counters do not answer here: no GPU figures.": "Windows' graphics counters aren't answering here: no GPU figures.",
   "GPU figures are given on Windows only.": "GPU figures are available on Windows only.",
   "Measuring the graphics card…": "Checking the graphics card…",
+  "“—”: this graphics memory could not be measured.": "“—”: this graphics memory couldn't be measured.",
   "This computer: {figures}": "This rig: {figures}",
   "Their state, the day's graphs, incidents and maintenance.": "Their health, today's graphs, incidents and maintenance.",
   "No incident or maintenance.": "No incidents or maintenance at the moment :3",

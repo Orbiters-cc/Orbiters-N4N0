@@ -61,5 +61,7 @@
   "This place was made for another VRChat account: choose another one.": "This perch was made for another VRChat account: pick another one.",
   "VRChat closed a moment ago: it can be started again in {seconds} s.": "VRChat closed a moment ago: it can start again in {seconds} s.",
   "VRChat closed.": "VRChat tucked in.",
-  "VRChat closed shortly after it started.": "VRChat closed right after starting."
+  "VRChat closed shortly after it started.": "VRChat closed right after starting.",
+  "Highest frame rate": "Top FPS",
+  "The most frames VRChat makes a second on the desktop. Fewer keep the Mac cooler and its battery longer. In VR, the headset sets the pace. Applies at the next start.": "The most frames VRChat makes a second on desktop. Fewer keep the Mac cooler and its battery going longer. In VR, your headset sets the pace. Kicks in at the next start."
 }

@@ -140,15 +140,15 @@ fn left(s: Skin, p: vec3<f32>) -> f32 {
 fn color_at(uv: vec2<f32>) -> vec4<f32> {
     return material.color * select(vec4<f32>(1.0), textureSample(picture, picture_samp, uv), material.params.z > 0.5);
 }
-fn holes(a: f32, how: f32) -> bool {
-    return material.params.y > 0.5 && a < select(material.params.x, how, material.params.y > 1.5);
+fn holes(a: f32, least: f32) -> bool {
+    return material.params.y > 0.5 && a < least;
 }
 
 @fragment
 fn fs_shadow(v: V) {
     let a = color_at(v.uv).a;
     // (Light that lies over something throws none.)
-    if (material.params.y > 2.5 || left(skins[v.inst], v.rest) <= 0.0 || holes(a, 0.5)) {
+    if (material.params.y > 2.5 || left(skins[v.inst], v.rest) <= 0.0 || holes(a, select(material.params.x, 0.5, material.params.y > 1.5))) {
         discard;
     }
 }
@@ -228,7 +228,7 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let n0 = normalize(v.normal) * select(-1.0, 1.0, front);
     let flat = normalize(cross(dpdx(v.world), dpdy(v.world)) + vec3<f32>(0.0, 0.0, 1e-12));
     let by_uv = bumped(n0, v.world, v.uv, packed, material.look.z);
-    if (!whole && (l <= 0.0 || holes(base.a, 0.004))) {
+    if (!whole && (l <= 0.0 || holes(base.a, material.params.x))) {
         discard;
     }
     let view = normalize(g.cam.xyz - v.world);

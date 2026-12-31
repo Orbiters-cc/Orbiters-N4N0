@@ -9,7 +9,10 @@
   "Jump for the pointer": "Pular no ponteiro",
   "Push windows": "Empurrar janelas",
   "Moves your windows a little now and then. They go back when it goes home.": "Move um pouco suas janelas de vez em quando. Elas voltam ao lugar quando ele vai para casa.",
-  "Put windows back": "Devolver as janelas ao lugar",
+  "Annoying mode": "Modo travesso",
+  "Moves your windows and desktop icons around now and then. One press puts everything back.": "De vez em quando, muda de lugar suas janelas e os ícones da área de trabalho. Um clique devolve tudo ao lugar.",
+  "Waits: you may be in a call, or your screen may be shared or recorded.": "Esperando: você pode estar em uma chamada, ou sua tela pode estar sendo compartilhada ou gravada.",
+  "Put everything back": "Restaurar tudo",
   "Bring your avatar home to change this.": "Traga seu avatar para casa para mudar isto.",
   "While a game runs, it stays on the taskbar and leaves your windows and mouse alone.": "Enquanto um jogo está aberto, ele fica na barra de tarefas e deixa suas janelas e seu mouse em paz."
 }

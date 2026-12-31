@@ -426,6 +426,39 @@ fn what_is_counted_before_the_answer_waits_for_it() {
     }
 }
 
+/// What was counted since the last send goes as the app quits, not only ten minutes later.
+#[test]
+fn what_waits_is_sent_as_the_app_quits() {
+    use orbiters_core::settings::UsageSettings;
+    use std::time::{Duration, Instant};
+    let dir = temp_dir("quits");
+    filled(&dir);
+    let spool = Arc::new(Spool::default());
+    spool.open(dir.clone());
+    let (api, _) = crate::controller::shares::tests::stand_in(vec![("POST /n4n0/metrics", 200, "{}".into()), ("POST /n4n0/metrics", 200, "{}".into())]);
+    let looks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (sends, counts) = (spool.clone(), looks.clone());
+    let settings = move || {
+        counts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        UsageSettings::answer(true)
+    };
+    std::thread::spawn(move || sends.rounds(settings, || Some((false, None)), || api.clone()));
+    let comes_to = |n: usize| {
+        let until = Instant::now() + Duration::from_secs(10);
+        while (looks.load(std::sync::atomic::Ordering::SeqCst) < n || !spool.waiting().is_empty()) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        looks.load(std::sync::atomic::Ordering::SeqCst) >= n && spool.waiting().is_empty()
+    };
+    // (The second look of a round finds nothing left, and ends it.)
+    assert!(comes_to(2), "the first send");
+    spool.linked(9, Role::Window);
+    spool.steps(9, vec![step(Kind::Enter, "Home", None, None)], true);
+    spool.leaving();
+    assert!(comes_to(3), "sent as it quits");
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// The install's id is replaced after less than 13 months, and with no session of its own kept: a run that finds an old one makes a new one.
 #[test]
 fn an_install_keeps_its_id_for_less_than_thirteen_months() {

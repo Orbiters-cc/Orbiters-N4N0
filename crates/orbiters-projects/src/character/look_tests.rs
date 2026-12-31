@@ -567,3 +567,168 @@ fn light_laid_over_an_eye_does_not_cover_it() {
     assert_eq!(glint("    - _Mode: 2\n    - _SrcBlend: 5\n    - _DstBlend: 10"), Alpha::Blend);
     assert_eq!(glint("    - _Mode: 0\n    - _SrcBlend: 1\n    - _DstBlend: 0"), Alpha::Opaque);
 }
+
+/// A material whose picture has these two alphas, one on each half, and of whose shader's file `file` stands before its first program.
+fn laid(shader: &str, file: &str, queue: i64, floats: &str, alphas: [u8; 2]) -> Material {
+    let maps = "    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 2800000, guid: 44444444444444444444444444444444}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n";
+    let floats: String = floats.split(", ").map(|f| format!("    - {f}\n")).collect();
+    let (_d, s) = material_fixture(shader, &format!("{maps}    m_Floats:\n{floats}  m_CustomRenderQueue: {queue}"));
+    image::RgbaImage::from_fn(8, 8, |x, _| image::Rgba([0, 72, 255, alphas[x as usize / 4]])).save(s.project.join("Assets/Masks.png")).unwrap();
+    fs::write(s.project.join("Assets/Style.shader"), format!("Shader \"{shader}\"\n{{\nProperties {{\n    _MainTex (\"Picture\", 2D) = \"white\" {{}}\n}}\nSubShader {{\n{file}\nPass {{\nCGPROGRAM\nENDCG\n}}\nPass {{\nBlend One One\nCGPROGRAM\nENDCG\n}}\n}}\n}}\n")).unwrap();
+    load(&s, &Limits::default()).unwrap().materials[0].clone()
+}
+const LIL: &str = "_lilToonVersion: 44, _Cutoff: 0.001, _ZWrite: 1, _SrcBlend";
+
+/// What lies over an eye with its alpha is seen through, whatever queue it is drawn in: lilToon keeps its see-through mode among the
+/// cut-out ones, and taken for one of those its faint shine was a plain white eye.
+#[test]
+fn a_soft_layer_over_an_eye_does_not_cover_it() {
+    let alpha = |shader: &str, file: &str, queue: i64, floats: &str| laid(shader, file, queue, floats, [40, 190]).alpha;
+    assert_eq!(alpha("Hidden/lilToonTransparent", "", 2460, &format!("{LIL}: 1, _DstBlend: 10")), Alpha::Soft);
+    assert_eq!(alpha("Hidden/lilToonTransparent", "", 2460, &format!("{LIL}: 1, _DstBlend: 1")), Alpha::Add);
+    assert_eq!(alpha(POIYOMI, "", 2460, "_Mode: 9, _SrcBlend: 5, _DstBlend: 10, _ZWrite: 1"), Alpha::Soft);
+    assert_eq!(alpha("Standard", "", 2900, "_Mode: 2, _SrcBlend: 5, _DstBlend: 10, _ZWrite: 0\n  m_ShaderKeywords: _ALPHABLEND_ON"), Alpha::Blend);
+    // One this does not know, by what its file says before its first program.
+    let own = |file: &str| alpha("Unlit/Eye Shine", file, -1, "_SrcBlend: 5");
+    assert_eq!(own("Tags { \"RenderType\"=\"Transparent\" \"Queue\" = \"Transparent+1\" }\nCull Off ZWrite Off Blend [_SrcBlend] OneMinusSrcAlpha"), Alpha::Blend);
+    assert_eq!(own("Tags { \"Queue\" = \"Transparent\" }\nBlend One One"), Alpha::Add);
+    assert_eq!(own("Tags { \"Queue\" = \"Geometry\" }"), Alpha::Opaque);
+    // (Its shader leaves nothing out, whatever cut-off another left in the material.)
+    let lens = laid("Somebody/Lens", "Blend SrcAlpha OneMinusSrcAlpha", -1, "_Mode: 0", [40, 190]);
+    assert_eq!((lens.alpha, lens.cutoff), (Alpha::Soft, 0.));
+}
+
+/// The numbers of a see-through material stay in one that is opaque or cut out now, and its picture may have any alpha; and hair whose
+/// picture is all or nothing is cut out with its ends crisp, though its shader mixes them.
+#[test]
+fn what_is_solid_stays_solid() {
+    let left = format!("{LIL}: 1, _DstBlend: 10");
+    let mixed = "_SrcBlend: 5, _DstBlend: 10, _ZWrite: 1";
+    let faint = [40, 190];
+    let cases = [
+        ("lilToon", "", 2000, left.clone(), faint, Alpha::Opaque),
+        ("Hidden/lilToonCutout", "", 2450, left.clone(), faint, Alpha::Cutout),
+        ("Standard", "", 2450, mixed.into(), faint, Alpha::Cutout),
+        ("VRM/MToon", "", 2450, format!("_ShadeToony: 1, _ShadeColor: 1, {mixed}"), faint, Alpha::Cutout),
+        ("UnityChanToonShader/Toon_DoubleShadeWithFeather", "Blend [_SrcBlend] [_DstBlend]", 2000, format!("_1st_ShadeColor: 1, {mixed}"), faint, Alpha::Opaque),
+        ("Hidden/lilToonTransparent", "", 2460, left, [255, 0], Alpha::Cutout),
+        (POIYOMI, "", 2460, format!("_Mode: 9, {mixed}"), [255, 0], Alpha::Cutout),
+        ("Somebody/Fur", "Blend SrcAlpha OneMinusSrcAlpha", -1, "_Mode: 0".into(), [255, 255], Alpha::Opaque),
+    ];
+    let wrong: Vec<_> = cases.iter().map(|(shader, file, queue, floats, alphas, right)| (shader, laid(shader, file, *queue, floats, *alphas).alpha, right)).filter(|(_, is, right)| is != *right).collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The avatar of `fixture` with an ear (120, 220) on its head and a tuft of fur (121, 221) beside the armature, which `how` hangs. In
+/// `how`, TUFT at its start is what more the tuft's renderer says.
+fn with_tuft(at: Vec3, parent: i64, how: &str) -> Arc<Character> {
+    let (_d, s) = fixture();
+    let file = s.project.join("Assets/Model.prefab");
+    let mut text = fs::read_to_string(&file).unwrap();
+    let mut part = |k: i64, name: &str, father: i64, at: Vec3, size: f32, more: &str| {
+        text += &format!("--- !u!1 &{k}\nGameObject:\n  m_Name: {name}\n  m_IsActive: 1\n  m_TagString: Untagged\n--- !u!4 &{}\nTransform:\n  m_GameObject: {{fileID: {k}}}\n  m_Father: {{fileID: {father}}}\n  m_LocalPosition: {{x: {}, y: {}, z: {}}}\n  m_LocalScale: {{x: {size}, y: {size}, z: {size}}}\n--- !u!137 &{}\nSkinnedMeshRenderer:\n  m_GameObject: {{fileID: {k}}}\n  m_Enabled: 1\n{more}  m_Mesh: {{fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}}\n  m_Materials:\n  - {{fileID: 10303, guid: 0000000000000000f000000000000000, type: 0}}\n", k + 100, at.x, at.y, at.z, k + 200);
+    };
+    part(120, "Ear", 203, Vec3::new(0.1, 0.1, 0.), 0.1, "");
+    let (renderer, how) = how.strip_prefix("TUFT").map_or(("", how), |more| more.split_at(more.find("---").unwrap_or(more.len())));
+    part(121, "TuftEar", parent, at, 0.1, renderer);
+    fs::write(&file, text + how).unwrap();
+    // A triangle skinned to one bone.
+    let channels: String = (0..14).map(|k| (if k == 13 { 8 } else { 0 }, [3, 1, 0][if k == 0 { 0 } else { 1 + usize::from(k < 12) }])).map(|(at, n)| format!("    - {{stream: 0, offset: {at}, format: 0, dimension: {n}}}\n")).collect();
+    let skinned = format!("%YAML 1.1\n--- !u!43 &4300000\nMesh:\n  m_Name: Tri\n  m_SubMeshes:\n  - serializedVersion: 2\n    firstByte: 0\n    indexCount: 3\n    topology: 0\n    baseVertex: 0\n  m_IndexFormat: 0\n  m_IndexBuffer: 000001000200\n  m_BindPose:\n  - e00: 1\n    e11: 1\n    e22: 1\n    e33: 1\n  m_VertexData:\n    m_VertexCount: 3\n    m_Channels:\n{channels}    m_DataSize: 36\n    _typelessdata: 000000000000000000000000000080400000000000000000000000000000803f00000000\n");
+    fs::write(s.project.join("Assets/Tri.asset"), skinned).unwrap();
+    fs::write(s.project.join("Assets/Tri.asset.meta"), format!("guid: {}\n", "6".repeat(32))).unwrap();
+    load(&s, &Limits::default()).unwrap()
+}
+
+/// Where the tuft's middle is at rest, and how far it is from where the ear would take it once that has bent.
+fn bent(c: &Character) -> (Vec3, f32) {
+    let m = c.meshes.iter().find(|m| m.name == "TuftEar").unwrap();
+    let at = |s: &orbiters_character::skeleton::Skeleton| (s.world[m.skin_bones[0]] * m.bind_poses[0]).transform_point3(Vec3::ZERO);
+    let ear = c.skeleton.find("Ear").unwrap();
+    let mut moved = c.skeleton.clone();
+    moved.local_pos[ear] += Vec3::new(0.1, -0.2, 0.);
+    moved.local_rot[ear] = Quat::from_rotation_z(0.8);
+    moved.update_world();
+    let there = moved.world[ear] * c.skeleton.world[ear].inverse();
+    (at(&c.skeleton), at(&moved).distance(there.transform_point3(at(&c.skeleton))))
+}
+
+/// Whatever holds a tuft in an ear in the avatar's build holds it here too: a link of any version of VRCFury, on or off, or a renderer's
+/// root bone.
+#[test]
+fn a_tuft_goes_with_its_ear_however_it_is_held() {
+    let away = Vec3::new(0.3, 2.4, 0.);
+    let entry = |data: &str| format!("    RefIds:\n    - rid: 42\n      type: {{class: ArmatureLink, ns: VF.Model.Feature, asm: VRCFury}}\n      data:\n        propBone: {{fileID: 121}}\n        {}\n", data.replace(", ", "\n        "));
+    let word = format!("--- !u!1 &122\nGameObject:\n  m_Name: TuftHead\n  m_IsActive: 1\n  m_TagString: Untagged\n--- !u!4 &222\nTransform:\n  m_GameObject: {{fileID: 122}}\n  m_Father: {{fileID: 200}}\n--- !u!114 &520\nMonoBehaviour:\n  m_GameObject: {{fileID: 122}}\n  references:\n{}", entry("version: 7, recursive: 1, linkTo:, - useBone: 1,   bone: 10").replace("121", "122"));
+    let link = |object: i64, enabled: u8, data: &str| format!("--- !u!114 &520\nMonoBehaviour:\n  m_GameObject: {{fileID: {object}}}\n  m_Enabled: {enabled}\n  references:\n    version: 2\n{}", entry(data));
+    let old = "version: 5, boneOnAvatar: 10, bonePathOnAvatar: Hips/Spine/Head/Ear, fallbackBones: , keepBoneOffsets2: 1, linkMode: 3";
+    let now = "version: 7, recursive: 0, linkTo:, - useBone: 0,   useObj: 1,   obj: {fileID: 120},   offset: ";
+    let before = format!("--- !u!114 &520\nMonoBehaviour:\n  m_GameObject: {{fileID: 121}}\n  references:\n    version: 1\n    00000002:\n      type: {{class: ArmatureLink, ns: VF.Model.Feature, asm: VRCFury}}\n      data:\n        propBone: {{fileID: 121}}\n        {}\n", now.replace(", ", "\n        "));
+    let cases = [
+        ("an old link", away, 200, link(121, 1, old)),
+        ("a link as it is now", away, 200, link(121, 1, now)),
+        ("a link as Unity 2019 kept it", away, 200, before),
+        ("a link on what is off", away, 200, link(111, 1, now)),
+        ("a link that is off", away, 200, link(121, 0, now)),
+        ("clothing with a word more in its bones' names", away, 222, word),
+        ("a root bone", away, 200, "TUFT  m_RootBone: {fileID: 220}\n".into()),
+    ];
+    let wrong: Vec<_> = cases.iter().map(|(name, at, parent, how)| (name, bent(&with_tuft(*at, *parent, how)).1)).filter(|w| w.1 > 1e-4).collect();
+    assert!(wrong.is_empty(), "left in the air: {wrong:?}");
+}
+
+/// What a link puts on its bone is there, turned and as large as it, and one to a part of the body that is not there takes the nearest.
+#[test]
+fn a_link_is_built_as_vrcfury_builds_it() {
+    let link = |data: &str| format!("--- !u!114 &520\nMonoBehaviour:\n  m_GameObject: {{fileID: 121}}\n  m_Enabled: 1\n  references:\n    version: 2\n    RefIds:\n    - rid: 42\n      type: {{class: ArmatureLink, ns: VF.Model.Feature, asm: VRCFury}}\n      data:\n        propBone: {{fileID: 121}}\n        {}\n", data.replace(", ", "\n        "));
+    // An older one that keeps no offsets: it is put where the ear is, as the ear is turned and as large.
+    let c = with_tuft(Vec3::new(0.3, 2.4, 0.), 200, &link("version: 5, boneOnAvatar: 54, bonePathOnAvatar: Hips/Spine/Head/Ear, keepBoneOffsets2: 2, linkMode: 3, skinRewriteScalingFactor: 2"));
+    let (rest, off) = bent(&c);
+    assert!(rest.distance(Vec3::new(0.1, 1.85, 0.)) < 1e-4 && off < 1e-4, "{rest} {off}");
+    let wide = |c: &Character| {
+        let m = c.meshes.iter().find(|m| m.name == "TuftEar").unwrap();
+        (c.skeleton.world[m.skin_bones[0]] * m.bind_poses[0]).x_axis.length()
+    };
+    assert!((wide(&c) - 0.2).abs() < 1e-4, "{}", wide(&c));
+    // Modular Avatar's Scale Adjuster makes what is skinned to the ear three times as large, and leaves the ear's own size.
+    let skinned = "TUFT  m_Bones:\n  - {fileID: 220}\n  m_Mesh: {fileID: 4300000, guid: 66666666666666666666666666666666, type: 2}\n--- !u!114 &520\nMonoBehaviour:\n  m_GameObject: {fileID: 120}\n  m_Scale: {x: 3, y: 3, z: 3}\n  legacyScaleProxy: {fileID: 0}\n";
+    let c = with_tuft(Vec3::ZERO, 200, skinned);
+    assert!((wide(&c) - 0.3).abs() < 1e-4 && (c.skeleton.world[c.skeleton.find("Ear").unwrap()].x_axis.length() - 0.1).abs() < 1e-4, "{}", wide(&c));
+    // A part of the body it has not got: the nearest it has.
+    let c = with_tuft(Vec3::new(0.3, 2.4, 0.), 200, &link("version: 7, recursive: 0, linkTo:, - useBone: 1,   bone: 54"));
+    let tuft = c.meshes.iter().find(|m| m.name == "TuftEar").unwrap().skin_bones[0];
+    assert!(c.skeleton.under(tuft, c.bone(HumanBone::Spine).unwrap()));
+}
+
+/// What nothing holds stays where it is, however near it lies: a thing beside the body is meant to.
+#[test]
+fn what_is_free_stays_where_it_is() {
+    let c = with_tuft(Vec3::new(0.11, 1.86, 0.), 200, "");
+    let tuft = c.meshes.iter().find(|m| m.name == "TuftEar").unwrap().skin_bones[0];
+    let mut moved = c.skeleton.clone();
+    for b in [c.bone(HumanBone::Head).unwrap(), c.skeleton.find("Ear").unwrap()] {
+        moved.local_pos[b] += Vec3::new(0.1, -0.2, 0.);
+    }
+    moved.update_world();
+    assert_eq!(moved.world[tuft], c.skeleton.world[tuft]);
+}
+
+/// Links that name each other, close a ring or name one thing twice: the avatar is there, with the first of them.
+#[test]
+fn no_link_keeps_an_avatar_away() {
+    // (Each hangs one object on another, and puts it there if it is told to.)
+    let links = |all: &[(i64, i64, u8)]| -> String {
+        all.iter().enumerate().map(|(i, (from, to, put))| format!("--- !u!114 &{}\nMonoBehaviour:\n  m_GameObject: {{fileID: {from}}}\n  m_Enabled: 1\n  references:\n    version: 2\n    RefIds:\n    - rid: 42\n      type: {{class: ArmatureLink, ns: VF.Model.Feature, asm: VRCFury}}\n      data:\n        propBone: {{fileID: {from}}}\n        version: 7\n        recursive: 0\n        alignPosition: {put}\n        linkTo:\n        - useBone: 0\n          useObj: 1\n          obj: {{fileID: {to}}}\n          offset: \n", 520 + i)).collect()
+    };
+    let more = |k: i64| format!("--- !u!1 &{k}\nGameObject:\n  m_Name: More{k}\n  m_IsActive: 1\n  m_TagString: Untagged\n--- !u!4 &{}\nTransform:\n  m_GameObject: {{fileID: {k}}}\n  m_Father: {{fileID: 200}}\n", k + 100);
+    let away = Vec3::new(0.3, 2.4, 0.);
+    for all in [vec![(121, 122, 1), (122, 121, 1)], vec![(121, 122, 1), (122, 123, 1), (123, 121, 1)]] {
+        let c = with_tuft(away, 200, &(more(122) + &more(123) + &links(&all)));
+        assert!(c.meshes.iter().any(|m| m.name == "TuftEar"), "{all:?}");
+    }
+    // Of two for the tuft the first says both what it hangs from and where it is.
+    let c = with_tuft(away, 200, &(more(122) + &links(&[(121, 120, 1), (121, 122, 0)])));
+    let (rest, off) = bent(&c);
+    let ear = c.skeleton.world_pos(c.skeleton.find("Ear").unwrap());
+    assert!(off < 1e-4 && rest.distance(ear) < 1e-4, "{rest} {off}");
+}

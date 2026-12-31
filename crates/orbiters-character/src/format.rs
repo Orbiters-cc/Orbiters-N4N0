@@ -10,7 +10,7 @@ use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 /// Of the file: one more whenever a field changes. A file of another version is made again.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 const MAGIC: &[u8; 8] = b"ORBCHAR\0";
 /// The most a file may hold.
 pub const MOST_BYTES: usize = 512 << 20;
@@ -97,6 +97,8 @@ pub enum Alpha {
     /// What is behind times its colour, and twice that: white, or the middle grey, is nothing.
     Multiply,
     Twice,
+    /// Seen through like `Blend`, and what lies behind it is hidden from all that is drawn after: hair with soft ends, a glint over an eye.
+    Soft,
 }
 
 impl Alpha {

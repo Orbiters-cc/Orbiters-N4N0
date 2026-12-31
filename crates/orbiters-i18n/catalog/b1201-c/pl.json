@@ -171,6 +171,7 @@
   "Windows' graphics counters do not answer here: no GPU figures.": "Liczniki grafiki Windows tu nie odpowiadają: brak danych GPU.",
   "GPU figures are given on Windows only.": "Dane GPU są dostępne tylko w Windows.",
   "Measuring the graphics card…": "Mierzenie karty graficznej…",
+  "“—”: this graphics memory could not be measured.": "„—”: tej pamięci graficznej nie udało się zmierzyć.",
   "This computer: {figures}": "Ten komputer: {figures}",
   "RAM": "RAM",
   "CPU": "CPU",

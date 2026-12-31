@@ -137,6 +137,9 @@ pub struct Validators {
     pub etag: Option<String>,
     #[serde(default)]
     pub last_modified: Option<String>,
+    /// Of a light copy: who is named with it.
+    #[serde(default, skip_serializing_if = "super::light::Who::is_empty")]
+    pub who: super::light::Who,
 }
 
 impl Validators {
@@ -176,6 +179,21 @@ impl Disk {
         let validators: Validators = serde_json::from_slice(&std::fs::read(self.meta(name)).ok()?).ok()?;
         let bytes = std::fs::read(self.data(name)).ok()?;
         Some((bytes, validators))
+    }
+
+    /// What is said of the file kept under `name`, without reading it.
+    pub fn about(&self, name: &str) -> Option<Validators> {
+        serde_json::from_slice(&std::fs::read(self.meta(name)).ok()?).ok()
+    }
+
+    /// Says something else of a file kept already; the file and when it was used stay as they are.
+    pub fn say(&self, name: &str, about: &Validators) -> bool {
+        let tmp = self.dir.join(format!("{name}.about.tmp"));
+        let said = self.data(name).is_file() && serde_json::to_vec(about).is_ok_and(|v| std::fs::write(&tmp, v).is_ok()) && std::fs::rename(&tmp, self.meta(name)).is_ok();
+        if !said {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        said
     }
 
     /// Counts it as used now (the least lately used go first).
@@ -378,7 +396,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orbiters-3d-worlds-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let disk = Disk::new(dir.clone(), 2500, 0);
-        let v = |etag: Option<&str>| Validators { url: "https://files.orbiters.cc/x".into(), etag: etag.map(str::to_string), last_modified: None };
+        let v = |etag: Option<&str>| Validators { url: "https://files.orbiters.cc/x".into(), etag: etag.map(str::to_string), ..Default::default() };
         let used_ago = |name: &str, seconds: u64| {
             let file = std::fs::File::options().write(true).open(disk.data(name)).unwrap();
             file.set_modified(SystemTime::now() - std::time::Duration::from_secs(seconds)).unwrap();

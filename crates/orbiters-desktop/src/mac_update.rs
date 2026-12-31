@@ -193,6 +193,16 @@ fn tidy(bundle: &Path) {
     }
 }
 
+/// Whether `bundle` is on a disk that cannot be written: the disk image it came in, or the read-only copy macOS runs of an app that was
+/// never moved. An update cannot replace it there (production 60285).
+pub fn on_a_read_only_disk(bundle: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    let Ok(path) = std::ffi::CString::new(bundle.as_os_str().as_bytes()) else { return false };
+    let mut disk = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    // SAFETY: a path that ends in zero, and room for what the system writes about its disk; read only once it says it did.
+    unsafe { libc::statfs(path.as_ptr(), disk.as_mut_ptr()) == 0 && disk.assume_init().f_flags & libc::MNT_RDONLY as u32 != 0 }
+}
+
 fn apply(archive: &Path, bundle: &Path) -> anyhow::Result<()> {
     let parent = bundle.parent().with_context(|| tr("the application is in no folder"))?;
     // Beside the application: on its volume, so that the swap is a rename.

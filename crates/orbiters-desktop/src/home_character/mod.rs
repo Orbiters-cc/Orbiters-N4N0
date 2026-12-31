@@ -34,6 +34,7 @@ use orbiters_core::settings::HomeSettings;
 use orbiters_projects::character::{self, packed::Folders, Source, Wearing};
 use orbiters_character::parts::Is;
 pub use orbiters_character::parts::Part;
+pub use out::Waits;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -1699,7 +1700,7 @@ mod tests {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(480.0, 600.0));
             let mut input = egui::RawInput { screen_rect: Some(screen), time: Some(self.t), ..Default::default() };
             input.viewports.entry(egui::ViewportId::ROOT).or_default().focused = Some(true);
-            let window = view::Window { gpu: crate::gpu::Handles::of_offscreen(&self.gpu), still: false, paused: false, sparing: false };
+            let window = view::Window { gpu: crate::gpu::Handles::of_offscreen(&self.gpu), still: false, paused: false, sparing: false, unseen: false };
             let (host, points) = (&mut self.host, self.points.as_deref());
             let draw = |ui: &mut egui::Ui| {
                 ui.painter().rect_filled(screen, 0.0, egui::Color32::from_rgb(14, 16, 22));

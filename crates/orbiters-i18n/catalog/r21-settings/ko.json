@@ -173,5 +173,6 @@
   "wrist watch hand left right": "손목 시계 손 왼쪽 오른쪽",
   "{count} matching setting": "일치하는 설정 {count}개",
   "{count} matching settings": "일치하는 설정 {count}개",
-  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ 이동, Enter 열기, Esc 지우기"
+  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ 이동, Enter 열기, Esc 지우기",
+  "FPS limit cap frame rate 30 60 90 120 battery heat Mac": "FPS 제한 프레임 속도 30 60 90 120 배터리 발열 Mac"
 }

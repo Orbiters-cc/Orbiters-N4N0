@@ -52,7 +52,7 @@ thread_local! {
 }
 /// The one door for all of [`Call`]: shut while a game runs. (In this crate's tests it is never open: they are not to look at the
 /// desktop of whoever runs them.)
-fn may(call: Call) -> bool {
+pub(super) fn may(call: Call) -> bool {
     COUNT.set(COUNT.get() + 1);
     if cfg!(test) {
         MADE.with_borrow_mut(|m| m.push(call));
@@ -166,16 +166,25 @@ fn cloaked(w: HWND) -> bool {
     let mut c = 0u32;
     unsafe { DwmGetWindowAttribute(w, DWMWA_CLOAKED as u32, (&raw mut c).cast(), 4) >= 0 && c != 0 }
 }
-/// Whether a program has more rights than others: its windows are left alone. One that cannot be asked counts as such.
-fn mighty(process: u32) -> bool {
+/// What a program says of itself; none where it cannot be asked.
+fn opened<T>(process: u32, ask: impl FnOnce(HANDLE) -> T) -> Option<T> {
     if !may(Call::Program) {
-        return true;
+        return None;
     }
+    // SAFETY: opened for that one question, and closed again.
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process);
         if h.is_null() {
-            return true;
+            return None;
         }
+        let said = ask(h);
+        CloseHandle(h);
+        Some(said)
+    }
+}
+/// Whether a program has more rights than others: its windows are left alone. One that cannot be asked counts as such.
+fn mighty(process: u32) -> bool {
+    opened(process, |h| unsafe {
         let mut token = null_mut();
         let mut up = TOKEN_ELEVATION { TokenIsElevated: 1 };
         if OpenProcessToken(h, TOKEN_QUERY, &mut token) != 0 {
@@ -183,9 +192,23 @@ fn mighty(process: u32) -> bool {
             GetTokenInformation(token, TokenElevation, (&raw mut up).cast(), size_of::<TOKEN_ELEVATION>() as u32, &mut n);
             CloseHandle(token);
         }
-        CloseHandle(h);
         up.TokenIsElevated != 0
+    })
+    .unwrap_or(true)
+}
+/// Whose window it is, and since when that program runs: both together are nobody else's, also after the window is gone.
+pub(super) fn born(window: u64) -> Option<(u32, u64)> {
+    let mut process = 0;
+    unsafe { GetWindowThreadProcessId(window as HWND, &mut process) };
+    if process == 0 {
+        return None;
     }
+    opened(process, |h| unsafe {
+        let mut t = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
+        let [a, b, c, d] = &mut t;
+        (GetProcessTimes(h, a, b, c, d) != 0).then(|| (process, u64::from(t[0].dwHighDateTime) << 32 | u64::from(t[0].dwLowDateTime)))
+    })
+    .flatten()
 }
 
 /// Every window there is, from the front to the back.
@@ -195,6 +218,23 @@ fn windows() -> Vec<HWND> {
         unsafe { EnumWindows(Some(list), (&raw mut all) as LPARAM) };
     }
     all
+}
+/// The programs that have a window over all others now, but for this one and the taskbar's.
+pub(super) fn tops() -> Vec<u32> {
+    let (mut all, me) = (vec![], unsafe { GetCurrentProcessId() });
+    for w in windows() {
+        let mut process = 0;
+        let over = unsafe { IsWindowVisible(w) != 0 && IsIconic(w) == 0 && GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 && GetWindowThreadProcessId(w, &mut process) != 0 };
+        if over && process != me && !all.contains(&process) && seen_rect(w).is_some_and(|q| q.right - q.left > 40 && q.bottom - q.top > 16) && !cloaked(w) {
+            all.push(process);
+        }
+    }
+    all
+}
+/// Somebody is there: something was pressed or moved within some minutes.
+pub(super) fn present() -> bool {
+    let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
+    last_input().is_some_and(|last| now.wrapping_sub(last) < 180_000)
 }
 /// The window in front; none on a desktop that is not shown.
 fn front() -> HWND {
@@ -274,6 +314,8 @@ pub struct Desk {
     pub front: Option<HWND>,
     /// And what Windows would say of what fills the displays, beside a game.
     pub said: Option<i32>,
+    /// And whether it may put things elsewhere ([`super::alone`]).
+    pub lets: Option<bool>,
     /// How often it was read, for measuring.
     pub read: u32,
 }
@@ -355,7 +397,9 @@ impl Desk {
             let whole = self.screens.iter().any(|s| q.covers(&s.0.all));
             let zoomed = unsafe { IsZoomed(w) } != 0;
             let plain = style & WS_CAPTION == WS_CAPTION && style & WS_CHILD == 0 && ex & WS_EX_TOOLWINDOW == 0 && !name.starts_with("Windows.UI.Core") && !name.starts_with("XamlExplorerHost");
-            let moves = plain && !zoomed && !whole && unsafe { IsHungAppWindow(w) } == 0 && !*self.mighty.entry(process).or_insert_with(|| mighty(process));
+            // (Nor one that asks something, or that is asked something: a dialog, or what waits for one.)
+            let asks = name == "#32770" || ex & WS_EX_DLGMODALFRAME != 0 || unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled(w) == 0 || !GetWindow(w, GW_OWNER).is_null() };
+            let moves = plain && !asks && !zoomed && !whole && unsafe { IsHungAppWindow(w) } == 0 && !*self.mighty.entry(process).or_insert_with(|| mighty(process));
             world.panes.push(Pane { id: w as u64, r: q, moves });
         }
         self.mighty.retain(|id, _| of.contains(id));
@@ -389,6 +433,17 @@ impl Desk {
         let q = window_rect(w).map(area).unwrap_or_default();
         self.screens.iter().find(|s| !titled && q.covers(&s.0.all)).map_or(Full::No, |s| Full::On(s.0.id))
     }
+    /// The display with this place on it; nowhere: the first one, where it comes down from above.
+    pub fn display(&self, at: Option<P>) -> u64 {
+        let on = |at: P| self.screens.iter().find(|s| s.0.all.has(at));
+        at.and_then(on).or_else(|| on(p(1.0, 1.0))).or(self.screens.first()).map_or(0, |s| s.0.id)
+    }
+    /// The window in front is this program's.
+    pub fn front_is(&self, process: u32) -> bool {
+        let mut of = 0;
+        let w = self.front.unwrap_or_else(front);
+        !w.is_null() && unsafe { GetWindowThreadProcessId(w, &mut of) } != 0 && of == process
+    }
     /// The window somebody is busy with: it stays where it is.
     pub fn busy() -> Option<u64> {
         let now = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() };
@@ -403,52 +458,28 @@ fn fills(state: i32) -> bool {
     matches!(state, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE)
 }
 
-/// Windows it moved, and where they were: they can all be put back.
-#[derive(Default)]
-pub struct Moves {
-    /// Its window's left edge before, and where it was left last.
-    was: RefCell<HashMap<u64, (i32, i32)>>,
+/// A window's whole frame, its corner.
+pub(super) fn whole_rect(id: u64) -> Option<[i32; 2]> {
+    let w = id as HWND;
+    window_rect(w).filter(|_| !is_away(id)).map(|q| [q.left, q.top])
 }
-impl Moves {
-    pub fn any(&self) -> bool {
-        !self.was.borrow().is_empty()
-    }
-    /// Its seen left side goes to `x`. Nothing else of it changes.
-    pub fn go(&self, id: u64, x: i32) {
-        if !may(Call::Move) {
-            return;
-        }
-        let w = id as HWND;
-        let (Some(whole), Some(seen)) = (window_rect(w), seen_rect(w)) else { return };
-        // Never while a button is held: somebody may be moving it, or something in it.
-        if x == seen.left || held() || unsafe { IsZoomed(w) != 0 || IsIconic(w) != 0 } {
-            return;
-        }
-        let to = whole.left + x - seen.left;
-        self.was.borrow_mut().entry(id).or_insert((whole.left, to)).1 = to;
-        self.set(w, to, whole.top);
-    }
-    fn set(&self, w: HWND, x: i32, y: i32) {
-        unsafe { SetWindowPos(w, null_mut(), x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS) };
-    }
-    /// Each where it was, but for those somebody has moved since. Not while a game runs: they are kept in mind until then.
-    pub fn back(&self) -> u32 {
-        let mut n = 0;
-        if !self.any() || !may(Call::Move) {
-            return n;
-        }
-        for (id, (was, left)) in self.was.borrow_mut().drain() {
-            let w = id as HWND;
-            if let Some(q) = window_rect(w).filter(|q| (q.left - left).abs() <= 2 && unsafe { IsZoomed(w) == 0 && IsIconic(w) == 0 }) {
-                self.set(w, was, q.top);
-                n += 1;
-            }
-        }
-        n
+/// Made as large as the display, or down on the taskbar: it has no place now, and is where it was left once that is over.
+pub(super) fn is_away(id: u64) -> bool {
+    unsafe { IsZoomed(id as HWND) != 0 || IsIconic(id as HWND) != 0 }
+}
+/// Its corner goes there. Nothing else of it changes: not its size, not what it is before or behind, nor who has the keyboard.
+pub(super) fn set_window(id: u64, to: [i32; 2]) {
+    unsafe { SetWindowPos(id as HWND, null_mut(), to[0], to[1], 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS) };
+}
+/// Its seen left side goes to `x`.
+pub(super) fn slide(id: u64, x: i32) {
+    let (Some(whole), Some(seen)) = (whole_rect(id), seen_rect(id as HWND)) else { return };
+    if x != seen.left {
+        set_window(id, [whole[0] + x - seen.left, whole[1]]);
     }
 }
 /// A button of the mouse is down.
-fn held() -> bool {
+pub(super) fn held() -> bool {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
     may(Call::Keys) && [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|k| unsafe { GetAsyncKeyState(i32::from(*k)) } < 0)
 }
@@ -561,6 +592,19 @@ fn extent(c: HCURSOR) -> Option<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prank::Thing;
+    use crate::windows::places::Places;
+
+    /// It is looked for on the display with its place in the app's window: a film on another one is nothing to it.
+    #[test]
+    fn the_display_it_comes_out_on() {
+        let on = |id: u64, x: f32| (Screen { id, all: r(x, 0.0, x + 1920.0, 1080.0), scale: 1.0 }, r(x, 0.0, x + 1920.0, 1040.0));
+        let desk = Desk { screens: vec![on(7, -1920.0), on(3, 0.0)], ..Desk::default() };
+        assert_eq!(desk.display(Some(p(-600.0, 900.0))), 7);
+        assert_eq!(desk.display(Some(p(600.0, 900.0))), 3);
+        // From above, on the first; and where its place is on none any more.
+        assert_eq!([desk.display(None), desk.display(Some(p(9000.0, 0.0)))], [3; 2]);
+    }
 
     /// What was wanted of [`Call`] while `f` ran.
     fn made(f: impl FnOnce()) -> Vec<Call> {
@@ -569,7 +613,7 @@ mod tests {
         MADE.take()
     }
     /// All that is ever asked, as the overlay does it.
-    fn everything(desk: &mut Desk, moves: &Moves) {
+    fn everything(desk: &mut Desk, moves: &mut Places) {
         dirty();
         desk.read();
         desk.full();
@@ -579,18 +623,19 @@ mod tests {
         let mut hand = Hand::default();
         hand.calm(None);
         hand.arrow(1.0);
-        moves.go(0, 5);
-        moves.back();
+        moves.pane(5, 5);
+        moves.all_back();
         mighty(1);
+        assert!(!super::super::alone::lets(desk));
     }
     /// With no game all of it is asked, and each is known to the door; the moment one runs, what listens is let go of, and the desktop is
     /// read without any of it.
     #[test]
     fn a_game_shuts_the_door_on_everything_of_others() {
         use Call::*;
-        let (mut desk, moves) = (Desk::new(false), Moves::default());
-        moves.was.borrow_mut().insert(0, (0, 0));
-        let all = made(|| everything(&mut desk, &moves));
+        let (mut desk, mut moves) = (Desk::new(false), Places::default());
+        moves.begins(Thing::Icon(5), Some(p(0.0, 0.0)));
+        let all = made(|| everything(&mut desk, &mut moves));
         for call in [Windows, Program, Front, Under, Input, Keys, Pointer, Move] {
             assert!(all.contains(&call), "{call:?} of {all:?}");
         }
@@ -608,7 +653,7 @@ mod tests {
         assert_eq!(game, vec![]);
         assert!(moves.any(), "what was moved before is put back once the game is over");
         // Whatever still asks finds it shut.
-        everything(&mut desk, &moves);
+        everything(&mut desk, &mut moves);
         assert!(moves.any() && !may(Windows));
         assert_eq!(made(|| desk.game(false)), vec![Hook; 4], "over: it listens again");
         GAME.set(false);
@@ -616,7 +661,7 @@ mod tests {
     /// Each of these is called at one place, behind the door, and nowhere else of what is drawn and decided here.
     #[test]
     fn there_is_one_door() {
-        let (desk, all) = (include_str!("desk.rs"), concat!(include_str!("mod.rs"), include_str!("touch.rs")));
+        let (desk, all) = (include_str!("desk.rs"), concat!(include_str!("mod.rs"), include_str!("touch.rs"), include_str!("places.rs"), include_str!("alone.rs"), include_str!("icons.rs")));
         let desk = desk.split("mod tests {").next().unwrap();
         for name in ["EnumWindows", "OpenProcess", "SetWinEventHook", "GetForegroundWindow", "WindowFromPoint", "GetLastInputInfo", "GetAsyncKeyState", "GetCursorPos", "GetCursorInfo"] {
             let call = format!("{name}(");

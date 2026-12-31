@@ -9,7 +9,10 @@
   "Jump for the pointer": "Pounce on the pointer",
   "Push windows": "Nudge windows",
   "Moves your windows a little now and then. They go back when it goes home.": "Shoves your windows a little now and then. They go back when it heads home.",
-  "Put windows back": "Put windows back",
+  "Annoying mode": "Menace mode",
+  "Moves your windows and desktop icons around now and then. One press puts everything back.": "Scoots your windows and desktop icons around now and then. One press puts everything back.",
+  "Waits: you may be in a call, or your screen may be shared or recorded.": "Waits: you may be in a call, or your screen may be shared or recorded.",
+  "Put everything back": "Reset everything",
   "Bring your avatar home to change this.": "Call your sona home to change this.",
   "While a game runs, it stays on the taskbar and leaves your windows and mouse alone.": "While a game runs, it curls up on the taskbar and keeps its paws off your windows and mouse."
 }

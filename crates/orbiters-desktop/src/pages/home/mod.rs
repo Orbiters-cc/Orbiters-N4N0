@@ -11,7 +11,7 @@ use crate::ipc::N4n0Command;
 use crate::menu_host::MenuHost;
 use crate::drop_link::DropWhy;
 use crate::home_character::elsewhere::Line;
-use crate::home_character::Said;
+use crate::home_character::{Said, Waits};
 use crate::state::StateAction;
 use egui::epaint::RectShape;
 use egui::{pos2, vec2, Align, Align2, Color32, CursorIcon, Id, Key, Layout, Painter, Pos2, Rect, Sense, Stroke, TextureId, Ui, UiBuilder, Vec2};
@@ -293,11 +293,17 @@ impl State {
         let room = figure::place(page, self.launcher.shown());
         // (While a game runs and it is shown all the same, the switch for that stands under its buttons.)
         let forced = snap.settings.home.force_show;
+        let waits = self.character.waits(snap);
+        let says = waits.is_some();
+        // (What it waits for, or that it could not go, may take two lines: they end above the window's edge.)
+        let two = !self.character.is_out() && (matches!(waits, Some(Waits::Headset | Waits::Full)) || snap.buddy.fell && !snap.settings.home.on_desktop);
         let room = match self.character.may_be_forced(snap) {
             // (On its way out and the computer is busy: it stands here meanwhile, with why under its buttons too.)
-            true if !forced && !self.character.is_out() => room.map(|at| at.over_switch().raised(figure::WHY_ROW)),
+            true if !self.character.is_out() && (!forced || says) => room.map(|at| at.over_switch().raised(figure::WHY_ROW)),
             true => room.map(figure::Place::over_switch),
+            false if forced && self.character.plays() && says => room.map(|at| at.over_switch().raised(figure::WHY_ROW)),
             false if forced && self.character.plays() => room.map(figure::Place::over_switch),
+            false if two => room.map(|at| at.raised(figure::SECOND_LINE)),
             false => room,
         };
         // (And why it stands still, where it does: right under its feet.)
@@ -816,7 +822,8 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         if character.is_out() {
             // (Beside VRChat on this display it is on the taskbar; in the headset nobody would see it.)
             let rests = crate::controller::buddy::rests(cx.snap) && (cx.snap.vrchat.running || !cx.snap.steamvr.running);
-            let (words, more) = if rests { (figure::resting(cx.snap), "") } else { (figure::AWAY, tr(figure::BESIDE_A_GAME)) };
+            // (And not out yet, it says that.)
+            let (words, more) = if let Some(why) = character.waits(cx.snap) { (figure::waiting(cx.snap, why), "") } else if rests { (figure::resting(cx.snap), "") } else { (figure::AWAY, tr(figure::BESIDE_A_GAME)) };
             figure::away(ui, at.lane, wearing.name_worn(cx.snap), tr(words), more, moved);
         }
         if card.is_some() || character.stands_still() {
@@ -846,16 +853,19 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             still.show(ui, cx, at.lane, moved);
             let under = crate::home_character::view::Lane { floor: at.lane.floor + still.lift(), ..at.lane };
             let buttons = figure::controls(ui, cx, character, clothes, under, moved);
-            if character.may_be_forced(cx.snap) {
-                let end = match character.is_out() || cx.snap.settings.home.force_show {
-                    true => buttons.bottom,
-                    false => figure::waits(ui, at.lane, Some(buttons.bottom - 4.0), tr(figure::resting(cx.snap)), None, moved).1,
-                };
+            // (Sent out and still here: why. And what went wrong.)
+            let said = match character.waits(cx.snap).filter(|_| !character.is_out()) {
+                Some(why) => Some(figure::waiting(cx.snap, why)),
+                None if cx.snap.buddy.fell && !cx.snap.settings.home.on_desktop => Some(if cx.snap.buddy.stayed { figure::STAYED } else { figure::FELL }),
+                None => None,
+            };
+            let forced = character.may_be_forced(cx.snap) || character.plays() && !character.is_out();
+            let end = match said {
+                Some(words) => figure::waits(ui, at.lane, Some(buttons.bottom - 4.0), tr(words), None, moved).1,
+                None => buttons.bottom,
+            };
+            if forced {
                 figure::force(ui, cx, at.lane, end + 6.0, moved);
-            } else if character.plays() && !character.is_out() {
-                figure::force(ui, cx, at.lane, buttons.bottom + 6.0, moved);
-            } else if cx.snap.buddy.fell && !cx.snap.settings.home.on_desktop {
-                figure::waits(ui, at.lane, Some(buttons.bottom - 4.0), tr(figure::FELL), None, moved);
             }
             figure::gallery(ui, cx, character, full, at.lane, buttons.change);
             clothes::panel(ui, cx, character, clothes, full, at.lane, buttons.own, buttons.clothes);

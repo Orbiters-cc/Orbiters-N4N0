@@ -3,6 +3,8 @@
 #[cfg(windows)]
 mod film;
 #[cfg(windows)]
+mod icons;
+#[cfg(windows)]
 mod rehearse;
 
 #[cfg(not(windows))]
@@ -12,6 +14,7 @@ fn main() {}
 fn main() -> anyhow::Result<()> {
     use orbiters_buddy::windows::{How, Set, asker, run};
     use orbiters_buddy::{draw, world};
+    use orbiters_buddy::windows::places::{Means, put_back};
     use std::sync::Arc;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let value = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).cloned();
@@ -39,14 +42,37 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     let Some(script) = value("--rehearse") else { anyhow::bail!("--film <script> or --rehearse <script>") };
-    let watch = rehearse::Rehearsal::begin(&script, &value("--out").unwrap_or("renders".into()), &value("--with").unwrap_or_default());
-    let at = value("--door").map(|v| rehearse::door(&v.split(',').map(|n| n.parse().expect("a number")).collect::<Vec<f32>>()));
+    let mut watch = rehearse::Rehearsal::begin(&script, &value("--out").unwrap_or("renders".into()), &value("--with").unwrap_or_default());
+    // An icon list of its own ("free", "grid" or "auto"), some of the icons put elsewhere already ("k,x,y;..."); and where it writes down
+    // what it moved.
+    watch.icons = value("--icons").map(|how| icons::Stand::begin(&how, &value("--icons-at").unwrap_or_default()));
+    watch.size = num("--size", 1.0) as usize;
+    let means = Means { icons: watch.icons.as_ref().map(icons::Stand::view), file: value("--file").map(Into::into) };
+    // As the app does it after a crash.
+    if args.iter().any(|a| a == "--put-back") {
+        if let Some(to) = value("--moved") {
+            rehearse::moved(&to);
+        }
+        rehearse::tells();
+        println!("put back (all, left): {:?}", put_back(means));
+        watch.icons.as_ref().map(icons::Stand::tells);
+        rehearse::tells();
+        if args.iter().any(|a| a == "--closes") {
+            rehearse::closes();
+        }
+        return Ok(());
+    }
+    let mut at = value("--door").map(|v| rehearse::door(&v.split(',').map(|n| n.parse().expect("a number")).collect::<Vec<f32>>()));
+    if let Some(at) = at.as_mut().filter(|_| args.iter().any(|a| a == "--door-theirs")) {
+        at.process = watch.others();
+    }
     let how = How {
         load: Arc::new(move |_| Ok((Arc::new(character(body.as_deref())?), vec![]))),
-        set: Set { size: num("--size", 1.0) as usize, pushes: false, jumps: true },
+        set: Set { size: num("--size", 1.0) as usize, pushes: false, jumps: true, teases: args.iter().any(|a| a == "--teases") },
         rests: false,
         game: args.iter().any(|a| a == "--game"),
         ahead: args.iter().any(|a| a == "--ahead"),
+        means,
         door: Box::new(move || at),
         says: Box::new(|s| println!("        it says {s:?}")),
     };

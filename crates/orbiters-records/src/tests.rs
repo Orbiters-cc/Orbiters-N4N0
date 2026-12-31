@@ -350,7 +350,9 @@ fn refused_pages_are_never_success_and_status_resets_with_the_account() {
     service.report("me", "peer".into(), HistoryState::Synced(10));
     assert_eq!(service.state("peer"), HistoryState::Synced(10));
     assert_eq!(service.state("other"), HistoryState::Connecting);
+    *service.busy.lock().unwrap() = Some((std::time::Instant::now(), std::time::Instant::now()));
     service.stop();
+    assert!(service.busy.lock().unwrap().is_none(), "a stop starts the busy hour anew");
     service.report("me", "peer".into(), HistoryState::Synced(20));
     assert_eq!(service.state("peer"), HistoryState::Account);
 }
@@ -711,6 +713,17 @@ fn a_computer_that_goes_away_is_no_fault_to_report() {
     assert!(went_away(&Problem(HistoryState::Remote, "remote history unavailable").into()));
     assert!(!went_away(&Problem(HistoryState::Account, "x").into()));
     assert!(!went_away(&rusqlite::Error::InvalidQuery.into()));
+}
+
+/// Production 60291: a pull that found the database busy was reported at once, though the next one went through.
+#[test]
+fn a_busy_database_is_reported_after_an_hour_of_it_and_not_before() {
+    use std::time::{Duration, Instant};
+    let (began, mut busy) = (Instant::now(), None);
+    let mut at = |minutes: u64| super::busy_for_long(&mut busy, began + Duration::from_secs(60 * minutes));
+    let told: Vec<u64> = (0..=130).step_by(2).filter(|m| at(*m)).collect();
+    assert_eq!(told, [60, 120]);
+    assert!(!at(500), "nothing was asked for hours: no hour of it");
 }
 
 /// The same report said only "history pull interrupted (…)": the log masks a cause that is a text.

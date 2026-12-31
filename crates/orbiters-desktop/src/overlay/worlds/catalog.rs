@@ -630,7 +630,7 @@ impl Source {
             Ended::Stopped => progress.check().err().unwrap_or(Ended::Stopped.into()),
             e => e.into(),
         })?;
-        Ok((std::fs::read(&to.0)?, Validators { url: url.to_string(), etag, last_modified: None }))
+        Ok((std::fs::read(&to.0)?, Validators { url: url.to_string(), etag, ..Default::default() }))
     }
 }
 

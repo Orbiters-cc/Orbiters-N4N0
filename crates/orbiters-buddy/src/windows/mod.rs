@@ -3,17 +3,22 @@
 //!
 //! While a game runs ([`Ask::Game`]) it stays on the taskbar and knows nothing of the windows, the keys and the pointer ([`desk::Call`]).
 //! What is pressed on it still reaches it, through a window of its own that has the figure's shape ([`touch`]) and nothing to see.
+mod alone;
 pub mod desk;
+pub mod icons;
 mod lift;
+pub mod places;
 mod touch;
+pub mod unseen;
 
 use crate::SIZES;
 use crate::buddy::{Buddy, FADES};
 use crate::draw::{Blit, Card, Figure, LONGEST, Seen, extent, lit, shot};
 use crate::world::{P, Place, Size, p};
-use desk::{Desk, Full, Moves, wide};
+use desk::{Desk, Full, wide};
 use lift::Lift;
 use orbiters_character::format::Character;
+use places::{Means, Places};
 use std::cell::RefCell;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -47,6 +52,8 @@ const RESTS_IN: f32 = 0.45;
 const TRIES: u32 = 3;
 /// While a game runs, Windows is asked this often whether something fills a display.
 const ASKS_EVERY: Duration = Duration::from_secs(1);
+/// At something of the person's, it looks this often whether that is still a moment for it.
+const LETS_FOR: Duration = Duration::from_millis(1200);
 
 /// Its place in the app's window: its feet on the desktop, how tall it is there, both in pixels, and whose window that is (0: not to
 /// be looked at).
@@ -64,6 +71,8 @@ pub struct Set {
     pub size: usize,
     pub pushes: bool,
     pub jumps: bool,
+    /// It puts windows and icons elsewhere now and then ([`crate::prank`]).
+    pub teases: bool,
 }
 
 /// What it is told.
@@ -94,8 +103,10 @@ pub enum Ask {
 /// What it says.
 #[derive(Debug)]
 pub enum Says {
-    /// Everything of it is there: it can come out.
-    Ready,
+    /// Everything of it is there: it can come out. How long it was read, and then made on the graphics card.
+    Ready { read: Duration, made: Duration },
+    /// It has yet to come out, and this keeps it from that; or no more.
+    Held(Option<Held>),
     /// It is to be seen out here.
     Out,
     /// It stands in its place in the window ([`crate::moves::at_home`]), which may show it from here on.
@@ -104,10 +115,19 @@ pub enum Says {
     Home,
     /// It makes way ([`Ask::Rest`]) and was seen until now: its feet were there.
     Rests { at: [i32; 2] },
-    /// A right click on it, there.
-    Menu { at: [i32; 2], stays: bool, moved: bool },
+    /// A right click on it, there. `waits`: this is no moment to put anything elsewhere ([`alone`]).
+    Menu { at: [i32; 2], stays: bool, moved: bool, waits: bool },
     /// It cannot go on, and why, for the log.
     Failed(anyhow::Error),
+}
+
+/// Why nobody would see it come out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// Something fills the display it comes out on.
+    Full,
+    /// The computer is locked, or its displays are off.
+    Dark,
 }
 
 /// Reads the avatar, on a thread; told to stop by the flag. With which of its meshes are off.
@@ -121,6 +141,8 @@ pub struct How {
     pub game: bool,
     /// Only made ready, so that it is there at once when it is called ([`Ask::Called`]).
     pub ahead: bool,
+    /// Where it gets the desktop's icons from, and where it writes down what it put elsewhere.
+    pub means: Means,
     /// Its place in the app's window, for the way home.
     pub door: Box<dyn Fn() -> Option<Door>>,
     pub says: Box<dyn FnMut(Says)>,
@@ -164,6 +186,8 @@ enum Told {
     Lost,
     Displays,
     Locked(bool),
+    /// The session is on no screen: another person's is, or its connection from afar ended.
+    Away(bool),
     Dark(bool),
     Quit,
 }
@@ -191,8 +215,10 @@ unsafe extern "system" fn heard(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESUL
         // (A setting: the taskbar came, went or changed its side.)
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => tell(Told::Displays),
         WM_WTSSESSION_CHANGE => match a as u32 {
-            WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => tell(Told::Locked(true)),
-            WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => tell(Told::Locked(false)),
+            WTS_SESSION_LOCK => tell(Told::Locked(true)),
+            WTS_SESSION_UNLOCK => tell(Told::Locked(false)),
+            WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => tell(Told::Away(true)),
+            WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => tell(Told::Away(false)),
             _ => {}
         },
         WM_POWERBROADCAST if a as u32 == PBT_POWERSETTINGCHANGE && b != 0 => {
@@ -262,6 +288,10 @@ pub trait Watch {
     fn before(&mut self, app: &mut App, dt: f32);
     /// Where the pointer is for it; on a desktop that is not the one shown there is none.
     fn pointer(&self) -> Option<P>;
+    /// A button of it is down.
+    fn down(&self) -> bool {
+        false
+    }
 }
 
 pub struct App {
@@ -271,6 +301,9 @@ pub struct App {
     load: Load,
     /// Being read, and how to stop that.
     reading: Option<(Receiver<Read>, Arc<AtomicBool>)>,
+    /// Since when it is read, or was made ready last; and what was said last of what keeps it.
+    since: Instant,
+    held_back: Option<Held>,
     door: Box<dyn Fn() -> Option<Door>>,
     says: Box<dyn FnMut(Says)>,
     /// It has yet to be seen out here, and that is to be said.
@@ -292,7 +325,10 @@ pub struct App {
     /// Where it is to come out, as soon as it can.
     from: Option<(Option<Door>, Option<f32>)>,
     desk: Desk,
-    moves: Moves,
+    moves: Places,
+    /// When it was looked last whether this is a moment for it, and that it asked for the icons.
+    lets_at: Option<Instant>,
+    asked_icons: bool,
     /// What the person does with the mouse and the keys; none in a rehearsal.
     hand: Option<desk::Hand>,
     watch: Option<Box<dyn Watch>>,
@@ -345,14 +381,16 @@ impl App {
         // SAFETY: this thread's own window.
         unsafe {
             WTSRegisterSessionNotification(w, NOTIFY_FOR_THIS_SESSION);
-            RegisterPowerSettingNotification(w, &windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+            RegisterPowerSettingNotification(w, &windows_sys::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
         }
         let mut app = Self {
-            w, wakes, picture: None, load: how.load, reading: None, door: how.door, says: how.says, comes: false, landed: None, taken: false, there: 1.0, stands: 1.0, ahead: how.ahead, seen: Seen::default(), buddy: None, waits: None, from: None,
-            desk: Desk::new(how.game), moves: Moves::default(), hand: watch.is_none().then(desk::Hand::default), watch, set: how.set, stays: false, scale: 1.0, at: [i32::MIN; 2], through: true, shown: false, hidden_since: None,
+            w, wakes, picture: None, load: how.load, reading: None, since: Instant::now(), held_back: None, door: how.door, says: how.says, comes: false, landed: None, taken: false, there: 1.0, stands: 1.0, ahead: how.ahead, seen: Seen::default(), buddy: None, waits: None, from: None,
+            desk: Desk::new(how.game), moves: Places::new(how.means), lets_at: None, asked_icons: false, hand: watch.is_none().then(desk::Hand::default), watch, set: how.set, stays: false, scale: 1.0, at: [i32::MIN; 2], through: true, shown: false, hidden_since: None,
             rests: how.rests, game: how.game, touch: None, held: None, full_at: None, locked: false, dark: false, full: Full::No, beat: 60.0, screen: 0, last: Instant::now(), tries: 0, quit: false, frames: 0,
         };
         app.set.size = app.set.size.min(SIZES.len() - 1);
+        app.moves.game(how.game);
+        app.moves.recovers();
         if !app.hidden() {
             app.read();
         }
@@ -364,6 +402,7 @@ impl App {
         if let Some((_, stop)) = self.reading.take() {
             stop.store(true, Ordering::Relaxed);
         }
+        self.since = Instant::now();
         let ((tx, rx), stop) = (channel(), Arc::new(AtomicBool::new(false)));
         let (load, told, wakes) = (self.load.clone(), stop.clone(), self.wakes.clone());
         let begun = std::thread::Builder::new().name("buddy-reads".into()).spawn(move || {
@@ -383,6 +422,7 @@ impl App {
     fn take(&mut self) {
         let Some(read) = self.reading.as_ref().and_then(|(rx, _)| rx.try_recv().ok()) else { return };
         self.reading = None;
+        let (read_in, making) = (self.since.elapsed(), Instant::now());
         // (Until everything of it is there.)
         let _lift = Lift::new();
         let made = read.and_then(|(c, hidden)| Picture::new(self.w, &c, hidden));
@@ -398,7 +438,7 @@ impl App {
                         q.figure.gets_ready(&q.card, size);
                     }
                     self.waits = Some(Instant::now());
-                    (self.says)(Says::Ready);
+                    (self.says)(Says::Ready { read: read_in, made: making.elapsed() });
                 }
                 self.fit();
             }
@@ -455,14 +495,71 @@ impl App {
         };
         b.stays = self.stays;
         self.buddy = Some(b);
-        self.chosen();
+        self.chosen(true);
         (self.from, self.waits, self.last, self.comes) = (None, None, Instant::now(), true);
     }
 
-    /// What was chosen for it, as far as it goes now: beside a game it moves no window and jumps at no pointer.
-    fn chosen(&mut self) {
+    /// What was chosen for it, as far as it goes now: beside a game it moves no window and jumps at no pointer. `begun`: that is nothing
+    /// somebody switched on just now.
+    fn chosen(&mut self, begun: bool) {
         if let Some(b) = &mut self.buddy {
             (b.pushes, b.jumps) = (self.set.pushes && !self.game, self.set.jumps && !self.game);
+            b.may_tease(self.set.teases && !self.game, begun);
+        }
+        self.settles();
+    }
+    /// What it began, moved, let go of or lost since this was asked last goes to who does that.
+    fn settles(&mut self) {
+        let Some(b) = &mut self.buddy else { return };
+        for (t, at) in b.begins.drain(..) {
+            self.moves.begins(t, at);
+        }
+        for m in b.moved.drain(..) {
+            self.moves.pane(m.pane, m.x);
+        }
+        for (id, at) in b.put.drain(..) {
+            self.moves.icon(id, at);
+        }
+        for t in b.theirs.drain(..) {
+            self.moves.theirs(t);
+        }
+        for t in b.done.drain(..) {
+            self.moves.done(t);
+        }
+        self.moves.back(std::mem::take(&mut b.drops));
+    }
+    /// Whether this is a moment to put something elsewhere, and what there is; and that it is no more.
+    fn teases(&mut self) {
+        let (Some(b), Some(q)) = (&mut self.buddy, &self.picture) else { return };
+        if !b.teases {
+            // (Nothing is out of its place, and nothing will be: nobody has to wait for that.)
+            if !b.pushes {
+                self.moves.rests();
+            }
+            return;
+        }
+        b.kept = self.moves.is_kept();
+        b.down = b.pranks() && self.watch.as_ref().map_or_else(desk::held, |w| w.down());
+        if let Some(icons) = self.moves.found().filter(|_| self.asked_icons) {
+            self.asked_icons = false;
+            b.out = self.moves.out();
+            b.finds(&q.figure.player.ctx, &icons);
+            self.lets_at = None;
+        }
+        if b.looks && !self.asked_icons {
+            b.looks = false;
+            if alone::lets(&self.desk) {
+                self.asked_icons = true;
+                self.moves.look();
+            } else {
+                b.not_now();
+            }
+        }
+        if b.pranks() && self.lets_at.is_none_or(|l| l.elapsed() > LETS_FOR) {
+            self.lets_at = Some(Instant::now());
+            if !alone::lets(&self.desk) {
+                b.breaks_off();
+            }
         }
     }
     /// A game runs, or no more.
@@ -475,12 +572,15 @@ impl App {
             b.release(&mut q.figure.player);
             b.pointer(None, 1.0);
             (b.busy, b.calm) = (None, !game);
+            b.may_tease(false, true);
         }
+        self.settles();
         unsafe { ReleaseCapture() };
         self.desk.game(game);
+        self.moves.game(game);
         (self.touch, self.held, self.full_at) = (None, None, None);
         self.passes(true);
-        self.chosen();
+        self.chosen(true);
     }
     /// Clicks go through its picture, or are its.
     fn passes(&mut self, through: bool) {
@@ -528,7 +628,35 @@ impl App {
     }
     /// Whatever it did, nobody would see it.
     fn unseen(&self) -> bool {
-        self.locked || self.dark || self.full == Full::All || matches!(self.full, Full::On(s) if s == self.screen || self.screen == 0)
+        self.locked || self.dark || self.full == Full::All || matches!(self.full, Full::On(s) if s == self.screen)
+    }
+    /// What fills a display hides it only there: until it is out, on the one it would come out on. And the app's own window, with its place
+    /// in it to be seen, hides nothing of it.
+    fn covers(&mut self) {
+        if !matches!(self.full, Full::On(_)) {
+            return;
+        }
+        let door = (self.door)();
+        if self.buddy.is_none() {
+            let on = self.desk.display(door.map(|d| d.at));
+            if on != self.screen {
+                (self.screen, self.beat) = (on, desk::beat(on));
+            }
+        }
+        if door.is_some_and(|d| d.process != 0 && self.desk.front_is(d.process)) {
+            self.full = Full::No;
+        }
+    }
+    /// What keeps it from coming out, as soon as it is that or no more.
+    fn says_held(&mut self) {
+        let held = match self.buddy.is_none() && !self.rests && self.unseen() {
+            true if self.locked || self.dark => Some(Held::Dark),
+            true => Some(Held::Full),
+            false => None,
+        };
+        if std::mem::replace(&mut self.held_back, held) != held {
+            (self.says)(Says::Held(held));
+        }
     }
     fn look(&mut self) {
         if let Some(w) = self.desk.read() {
@@ -544,6 +672,7 @@ impl App {
             self.full_at = Some(Instant::now());
             self.full = self.desk.full();
         }
+        self.covers();
         if let Some(touch) = self.touch.as_ref().filter(|_| asks) {
             touch.rises();
         }
@@ -584,7 +713,8 @@ impl App {
                 Told::Lost => b.release(player),
                 Told::Menu(at) if b.touches(player, at) => {
                     let (stays, moved) = (self.stays, self.moves.any());
-                    (self.says)(Says::Menu { at: [at.x as i32, at.y as i32], stays, moved });
+                    let waits = self.set.teases && !self.game && !alone::lets(&self.desk);
+                    (self.says)(Says::Menu { at: [at.x as i32, at.y as i32], stays, moved, waits });
                 }
                 _ => {}
             }
@@ -594,7 +724,7 @@ impl App {
         }
         match t {
             Told::Displays => self.desk.displays_changed(),
-            Told::Locked(on) => self.locked = on,
+            Told::Locked(on) | Told::Away(on) => self.locked = on,
             Told::Dark(on) => self.dark = on,
             Told::Quit => self.quit = true,
             _ => {}
@@ -610,7 +740,9 @@ impl App {
                 self.waits = self.waits.map(|_| Instant::now());
             }
             Ask::Home => {
-                self.moves.back();
+                self.set.teases = false;
+                self.chosen(false);
+                self.moves.all_back();
                 // (Behind another window there is nothing to be seen of its place. Beside a game nobody can say whether it is: it goes
                 // where it stands.)
                 let to = (self.door)().filter(|_| !self.game).and_then(|d| Some((d, self.place(d)?))).filter(|(d, home)| d.process == 0 || desk::shows(home.at - p(0.0, 1.2 * home.hip), d.process));
@@ -635,8 +767,11 @@ impl App {
                 }
             }
             Ask::Set(set) => {
-                self.set = Set { size: set.size.min(SIZES.len() - 1), ..set };
-                self.chosen();
+                let before = std::mem::replace(&mut self.set, Set { size: set.size.min(SIZES.len() - 1), ..set });
+                self.chosen(false);
+                if before.teases && !set.teases {
+                    self.moves.all_back();
+                }
             }
             Ask::Stay(on) => {
                 self.stays = on;
@@ -645,7 +780,11 @@ impl App {
                 }
             }
             Ask::PutBack => {
-                self.moves.back();
+                if let Some(b) = &mut self.buddy {
+                    b.breaks_off();
+                }
+                self.settles();
+                self.moves.all_back();
             }
         }
         desk::dirty();
@@ -683,6 +822,7 @@ impl App {
             self.watch = Some(r);
         }
         self.look();
+        self.says_held();
         // (It does not vanish under somebody's eyes.)
         let fades = self.rests && self.shown && !self.unseen() && self.buddy.is_some() && self.picture.as_ref().is_some_and(|p| !p.lost.load(Ordering::Acquire));
         if let Some(b) = self.buddy.as_ref().filter(|_| fades && self.stands >= 1.0) {
@@ -696,7 +836,10 @@ impl App {
         if self.hidden() {
             return self.hide();
         }
-        self.hidden_since = None;
+        // (Kept from it until now: the window has yet to hear that, and lets it go then.)
+        if self.hidden_since.take().is_some() && self.buddy.is_none() {
+            self.waits = self.waits.map(|_| Instant::now());
+        }
         if self.picture.as_ref().is_some_and(|p| p.lost.load(Ordering::Acquire)) {
             // The graphics card went away under it (a driver's update): once more from the beginning.
             self.let_go();
@@ -727,6 +870,7 @@ impl App {
             }
         }
         self.fit();
+        self.teases();
         let at = self.pointer();
         let (Some(b), Some(q)) = (&mut self.buddy, &mut self.picture) else { return };
         let mut at = at;
@@ -744,9 +888,8 @@ impl App {
             b.home_moved(Place { at: d.at, hip: d.tall / q.figure.player.rig.body.height.max(0.1) });
         }
         b.tick(&mut q.figure.player, dt);
-        for m in std::mem::take(&mut b.moved) {
-            self.moves.go(m.pane, m.x);
-        }
+        self.settles();
+        let (Some(b), Some(q)) = (&mut self.buddy, &mut self.picture) else { return };
         if b.is_home() && self.landed.is_none() {
             self.landed = Some(Instant::now());
             (self.says)(Says::Landed);
@@ -817,9 +960,11 @@ impl App {
         (self.touch, self.held) = (None, None);
         if let (Some(b), Some(q)) = (&mut self.buddy, &mut self.picture) {
             b.release(&mut q.figure.player);
-            // It comes back softly.
+            // It comes back softly. (And has nothing in its hands: nobody saw it with that.)
             b.shown = 0.0;
+            b.breaks_off();
         }
+        self.settles();
         // (What it makes way for wants that memory now, and for a while.)
         if self.hidden_since.get_or_insert_with(Instant::now).elapsed() >= KEEPS_FOR || self.rests {
             self.let_go();
@@ -828,6 +973,10 @@ impl App {
 
     pub fn desk(&mut self) -> &mut Desk {
         &mut self.desk
+    }
+    /// What it has put elsewhere.
+    pub fn puts(&self) -> &Places {
+        &self.moves
     }
     pub fn window(&self) -> HWND {
         self.w
@@ -916,8 +1065,8 @@ pub fn run(how: How, asked: Asked, watch: Option<Box<dyn Watch>>) -> anyhow::Res
             MsgWaitForMultipleObjectsEx(n, &timer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
     }
-    // Windows it moved go back, whatever ends it.
-    app.moves.back();
+    // What it put elsewhere goes back, whatever ends it.
+    app.moves.ends();
     app.wakes.store(0, Ordering::Release);
     app.let_go();
     app.touch = None;

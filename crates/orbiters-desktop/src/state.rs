@@ -84,12 +84,28 @@ pub struct BuddyStatus {
     pub ahead: bool,
     /// It came home by itself, as something of its process went wrong: said on Home until it goes out again.
     pub fell: bool,
+    /// And it had not been out at all.
+    #[serde(default)]
+    pub stayed: bool,
+    /// It has yet to come out, and its process sees what keeps it.
+    #[serde(default)]
+    pub held: Option<BuddyHeld>,
     /// A game runs on this computer: it stays on the taskbar, and looks at no window and no pointer.
     #[serde(default)]
     pub game: bool,
     /// The computer has heavy work to do for others: it makes way, unless the person wants to see it all the same (`home.force_show`).
     #[serde(default)]
     pub heavy: bool,
+}
+
+/// Why the avatar does not come out though it could.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BuddyHeld {
+    /// Something fills the display.
+    Full,
+    /// Nobody sees the displays: locked, or off.
+    Dark,
 }
 
 /// What its process and Home say of it.
@@ -104,6 +120,8 @@ pub enum BuddyWord {
     /// It cannot go on; its log says why.
     Failed,
     Door { at: Option<BuddyDoor> },
+    /// This keeps it from coming out, or nothing does any more.
+    Held { by: Option<BuddyHeld> },
     /// The mouse is by what sends it out.
     Near,
     /// Home lets it go; with how long it waited, where it stands there, down in its crouch.
@@ -979,6 +997,10 @@ pub struct UpdateStatus {
     /// and in Settings, About, until one starts after all ([`crate::children::blocked`]).
     #[serde(default)]
     pub blocked_parts: Vec<BlockedPart>,
+    /// A Mac's app that runs from a disk that cannot be written (its disk image): no update can replace it there, so none is offered to
+    /// restart into; the person is told to move it (`controller::update::to_move_notice`).
+    #[serde(default)]
+    pub to_move: bool,
     /// The version whose download stopped on an error, until a download starts or a look ends otherwise: a look that merely failed is
     /// not said in a headset, this is.
     #[serde(default)]

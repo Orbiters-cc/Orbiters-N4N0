@@ -856,8 +856,12 @@ pub fn game_arguments(desktop: Vec<String>) -> Vec<String> {
 
 /// The same for a desktop start after one in the headset ([`crate::mac_vr`]): its tiny window is what VRChat saved, and Unity opens the whole screen at the saved size. So
 /// the size of the screen is said with it (`screen`, what the game draws there); nothing while the saved one is a window someone plays in.
-pub fn game_arguments_after(desktop: Vec<String>, saved: Option<crate::vrchat_launch::SavedWindow>, screen: Option<(u32, u32)>) -> Vec<String> {
+/// `fps`: the most frames a second the person chose (`LaunchSettings::mac_fps`), 0 for VRChat's own.
+pub fn game_arguments_after(desktop: Vec<String>, saved: Option<crate::vrchat_launch::SavedWindow>, screen: Option<(u32, u32)>, fps: u32) -> Vec<String> {
     let mut args = game_arguments(desktop);
+    if crate::vrchat_launch::MAC_FPS.iter().any(|(offered, _)| *offered == fps) {
+        args.insert(0, format!("--fps={fps}"));
+    }
     if saved.is_some_and(|window| !window.normal()) {
         let (width, height) = screen.unwrap_or((1280, 720));
         args.splice(..0, ["-screen-width".to_string(), width.to_string(), "-screen-height".to_string(), height.to_string()]);
@@ -941,6 +945,18 @@ mod tests {
         assert_eq!(effective_percent(25, (1920, 1080), (1920, 1080)), 44);
         assert_eq!(render_size(25, backing, panel), (738, 480));
         assert_eq!(render_size(58, (1920, 1080), (1920, 1080)), (1114, 626), "above the floor: as asked");
+    }
+
+    /// A chosen frame rate reaches VRChat with the rest of the start, and none is sent while none was chosen (a Mac's start drops a PC's performance options).
+    #[test]
+    fn a_mac_s_start_says_the_chosen_frame_rate_alone() {
+        let asked = || vec!["--fps=90".to_string(), "--profile=2".to_string(), "vrchat://launch?id=x".to_string()];
+        let rates = |fps| game_arguments_after(asked(), None, None, fps).into_iter().filter(|a| a.starts_with("--fps")).collect::<Vec<_>>();
+        assert_eq!(rates(0), [""; 0]);
+        assert_eq!(rates(30), ["--fps=30"]);
+        assert_eq!(rates(17), [""; 0], "not one that is offered");
+        assert_eq!(game_arguments_after(asked(), None, None, 30).last().unwrap(), "vrchat://launch?id=x");
+        assert_eq!(crate::vrchat_launch::mac_fps(60).map(|(fps, _)| fps).collect::<Vec<_>>(), [30, 60]);
     }
 
     /// The mouse and the camera are asked of an engine that says it takes it, each by itself: never by its version.

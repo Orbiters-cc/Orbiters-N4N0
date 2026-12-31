@@ -51,8 +51,8 @@ const STALE_M: f32 = 0.03;
 /// The capture appears from its start view outward over this long (the world viewer's revealSeconds), fading in over
 /// [`FADE_IN`]; it fades out over [`FADE_OUT`] when hidden.
 pub const REVEAL: Duration = Duration::from_millis(900);
-const FADE_IN: Duration = Duration::from_millis(450);
-const FADE_OUT: Duration = Duration::from_millis(350);
+pub(super) const FADE_IN: Duration = Duration::from_millis(450);
+pub(super) const FADE_OUT: Duration = Duration::from_millis(350);
 /// The overlays' alpha with "See VRChat" on.
 pub const SEE_THROUGH_ALPHA: f32 = 0.55;
 
@@ -808,6 +808,11 @@ impl View {
             change.since = Some(Instant::now());
         }
         ready
+    }
+
+    /// How far off its wave is now (metres from where it began), while one picture gives way to another.
+    pub fn change_reach(&self) -> Option<f32> {
+        self.change.filter(|c| c.since.is_some()).map(|c| c.wave().bright_at())
     }
 
     /// The change is over, and what is seen is the second picture alone.

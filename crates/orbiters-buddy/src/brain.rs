@@ -19,7 +19,7 @@ impl Dice {
         a + (b - a) * self.roll()
     }
     /// One of them, as likely as its weight says.
-    fn pick<T: Clone>(&mut self, of: &[(f32, T)]) -> Option<T> {
+    pub fn pick<T: Clone>(&mut self, of: &[(f32, T)]) -> Option<T> {
         let all: f32 = of.iter().map(|o| o.0.max(0.0)).sum();
         let mut at = self.roll() * all;
         of.iter().filter(|o| o.0 > 0.0).find(|o| {
@@ -45,6 +45,8 @@ pub enum Plan {
     Lean { side: Side, secs: f32 },
     /// A window some pixels on.
     Push { side: Side, by: f32 },
+    /// One of the person's windows or icons elsewhere: where it is switched on, and thought of by [`crate::prank`] alone.
+    Prank { jumps: Vec<Jump>, prank: crate::prank::Prank },
 }
 
 /// What it knows when it chooses.
@@ -253,6 +255,7 @@ mod tests {
                     x = beside(l, side, Z).unwrap();
                     t[4] += by / 20.0;
                 }
+                Plan::Prank { .. } => panic!("that is not the brain's to think of"),
             }
             all.push(p);
         }

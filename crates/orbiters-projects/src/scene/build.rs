@@ -833,8 +833,14 @@ fn mat_file(loader: &mut Loader, path: &Path, shader_names: &mut HashMap<String,
 
 fn look_of(loader: &Loader, name: &str, shader: &str, props: &material::Props) -> Look {
     let mut look = material::look(name, shader, props);
-    if loader.character && look.eye.is_none() && !material::is_known(shader, props) {
-        material::unknown_shader(&mut look, props, loader.declared.get(shader).unwrap_or(&vec![]));
+    if loader.character && look.eye.is_none() {
+        let laid = loader.laid.get(shader);
+        if !material::is_known(shader, props) {
+            material::unknown_shader(&mut look, props, loader.declared.get(shader).unwrap_or(&vec![]), laid);
+        } else if let Some(laid) = laid.filter(|_| look.blends.is_none() && shader.contains("unlit") && !shader.starts_with("universal render pipeline/")) {
+            // (One of somebody's own that is only called so.)
+            laid.lay(&mut look, props);
+        }
     }
     look
 }
@@ -877,6 +883,7 @@ fn shader_name_of(loader: &mut Loader, shader: Option<super::yaml::Ref>, shader_
                                         whole.push_str(&String::from_utf8_lossy(&more));
                                     }
                                     loader.declared.insert(name.clone(), material::declared(&whole));
+                                    loader.laid.extend(material::Laid::read(&whole).map(|l| (name.clone(), l)));
                                 }
                                 if loader.character && text.contains("_ScreenParams") && text.contains("ZTest Always") && text.contains("ZWrite Off") {
                                     if let Some(name) = &name { loader.screen_shaders.insert(name.clone()); }

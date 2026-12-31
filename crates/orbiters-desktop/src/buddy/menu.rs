@@ -26,7 +26,10 @@ const STAY: &str = mark("Stay here");
 const JUMP: &str = mark("Jump for the pointer");
 const PUSH: &str = mark("Push windows");
 const PUSH_SAYS: &str = mark("Moves your windows a little now and then. They go back when it goes home.");
-const PUT_BACK: &str = mark("Put windows back");
+const ANNOY: &str = mark("Annoying mode");
+const ANNOY_SAYS: &str = mark("Moves your windows and desktop icons around now and then. One press puts everything back.");
+const ANNOY_WAITS: &str = mark("Waits: you may be in a call, or your screen may be shared or recorded.");
+const PUT_BACK: &str = mark("Put everything back");
 const SIZE: &str = mark("Size");
 
 const WIDE: f32 = 272.0;
@@ -46,10 +49,21 @@ pub struct Shows {
     pub stays: bool,
     pub jumps: bool,
     pub pushes: bool,
-    /// Windows it moved are not where they were.
+    pub annoys: bool,
+    /// It would, and waits for a better moment.
+    pub waits: bool,
+    /// Something it put elsewhere is not where it was.
     pub moved: bool,
     /// A game runs: what would move windows or go after the pointer does nothing meanwhile.
     pub game: bool,
+}
+
+/// What the avatar knows of itself as it is opened.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Now {
+    pub stays: bool,
+    pub moved: bool,
+    pub waits: bool,
 }
 
 /// What was pressed in it.
@@ -59,6 +73,7 @@ pub enum Pressed {
     Stay(bool),
     Jump(bool),
     Push(bool),
+    Annoy(bool),
     PutBack,
     Home,
 }
@@ -111,11 +126,13 @@ fn small(ui: &Ui, says: &str) -> std::sync::Arc<egui::Galley> {
 
 /// The menu, its corner at `at`. Its size, and what was pressed.
 pub fn show(ui: &mut Ui, at: egui::Pos2, s: &Shows) -> (Vec2, Option<Pressed>) {
-    // (Why the two above it do nothing beside a game.)
-    let says = if s.game { tr(BESIDE_A_GAME) } else { tr(PUSH_SAYS) };
-    let more = small(ui, says).size().y + 6.0;
+    // (Why the three of them do nothing beside a game: said once, under the last.)
+    let says = (!s.game).then(|| tr(PUSH_SAYS));
+    let annoys = if s.game { tr(BESIDE_A_GAME) } else if s.annoys && s.waits { tr(ANNOY_WAITS) } else { tr(ANNOY_SAYS) };
+    let more = says.map_or(0.0, |says| small(ui, says).size().y + 6.0);
+    let more_annoys = small(ui, annoys).size().y + 6.0;
     let puts = s.moved && !s.game;
-    let tall = 2.0 * PAD + 5.0 * ROW + more + if puts { ROW } else { 0.0 } + 13.0;
+    let tall = 2.0 * PAD + 6.0 * ROW + more + more_annoys + if puts { ROW } else { 0.0 } + 13.0;
     let whole = Rect::from_min_size(at, vec2(WIDE, tall));
     widgets::panel(ui.painter(), whole, 18.0);
     let inner = whole.shrink(PAD);
@@ -151,8 +168,12 @@ pub fn show(ui: &mut Ui, at: egui::Pos2, s: &Shows) -> (Vec2, Option<Pressed>) {
         pressed = Some(Pressed::Jump(!s.jumps));
     }
     let rect = next(ROW + more);
-    if switch(ui, rect, "buddy-push", icons::ARROWS_OUT_CARDINAL, tr(PUSH), Some(says), s.pushes, !s.game) {
+    if switch(ui, rect, "buddy-push", icons::ARROWS_OUT_CARDINAL, tr(PUSH), says, s.pushes, !s.game) {
         pressed = Some(Pressed::Push(!s.pushes));
+    }
+    let rect = next(ROW + more_annoys);
+    if switch(ui, rect, "buddy-annoy", icons::SMILEY_WINK, tr(ANNOY), Some(annoys), s.annoys, !s.game) {
+        pressed = Some(Pressed::Annoy(!s.annoys));
     }
     if puts {
         let rect = next(ROW);
@@ -179,21 +200,21 @@ fn placed(at: [i32; 2], size: [i32; 2], area: RECT) -> [i32; 2] {
 static OPEN: AtomicBool = AtomicBool::new(false);
 
 /// Opens it for a right click at `at`, unless one is open.
-pub fn open(at: [i32; 2], stays: bool, moved: bool, ctl: Ctl, asker: Asker) {
+pub fn open(at: [i32; 2], now: Now, ctl: Ctl, asker: Asker) {
     if OPEN.swap(true, Ordering::AcqRel) {
         return;
     }
     super::aside("buddy-menu", move || {
-        run(at, stays, moved, &ctl, &asker).or_log("the avatar's menu ended"); // i18n: not shown (the log)
+        run(at, now, &ctl, &asker).or_log("the avatar's menu ended"); // i18n: not shown (the log)
         OPEN.store(false, Ordering::Release);
     });
 }
 
-fn run(at: [i32; 2], mut stays: bool, mut moved: bool, ctl: &Ctl, asker: &Asker) -> anyhow::Result<()> {
+fn run(at: [i32; 2], Now { mut stays, mut moved, waits }: Now, ctl: &Ctl, asker: &Asker) -> anyhow::Result<()> {
     let (area, scale) = display(at);
     let mut painter = Painter::new(&ctl.view().settings, scale);
     let begun = Instant::now();
-    let shows = |home: &HomeSettings, stays: bool, moved: bool, game: bool| Shows { size: home.desktop_size, stays, jumps: home.desktop_jumps, pushes: home.desktop_pushes, moved, game };
+    let shows = |home: &HomeSettings, stays: bool, moved: bool, game: bool| Shows { size: home.desktop_size, stays, jumps: home.desktop_jumps, pushes: home.desktop_pushes, annoys: home.desktop_annoys, waits, moved, game };
     // As large as its words need.
     let snap = ctl.view();
     let now = shows(&snap.settings.home, stays, moved, snap.buddy.game);
@@ -237,12 +258,16 @@ fn run(at: [i32; 2], mut stays: bool, mut moved: bool, ctl: &Ctl, asker: &Asker)
                 Some(Pressed::Size(k)) => patch("desktop_size", k.into()),
                 Some(Pressed::Jump(on)) => patch("desktop_jumps", on.into()),
                 Some(Pressed::Push(on)) => patch("desktop_pushes", on.into()),
+                Some(Pressed::Annoy(on)) => {
+                    patch("desktop_annoys", on.into());
+                    // (Off, it puts everything back by itself.)
+                    moved &= on;
+                }
                 Some(Pressed::Stay(on)) => {
                     stays = on;
                     asker.ask(Ask::Stay(on));
                 }
                 Some(Pressed::PutBack) => {
-                    moved = false;
                     asker.ask(Ask::PutBack);
                     return Ok(());
                 }
@@ -273,18 +298,18 @@ mod tests {
     fn a_look_at_it() {
         let folder = std::path::PathBuf::from(std::env::var_os("ORBITERS_MENU_LOOK").expect("a folder"));
         crate::language::follow(&Default::default());
-        for (name, dark, moved, game) in [("dark", true, false, false), ("light", false, true, false), ("game", true, false, true)] {
+        for (name, dark, moved, game, waits) in [("dark", true, false, false, false), ("light", false, true, false, false), ("waits", true, true, false, true), ("game", true, false, true, false)] {
             let ctx = egui::Context::default();
             orbiters_ui::install(&ctx);
-            let size = vec2(WIDE + 2.0 * AROUND, 380.0);
+            let size = vec2(WIDE + 2.0 * AROUND, 500.0);
             let scale = 2.0;
             let mut painter = Software::new((size.x * scale) as u32, (size.y * scale) as u32);
-            let shows = Shows { size: 1, stays: false, jumps: true, pushes: moved, moved, game };
+            let shows = Shows { size: 1, stays: false, jumps: true, pushes: moved, annoys: moved || waits, waits, moved, game };
             for k in 0..40 {
                 let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), time: Some(f64::from(k) * 0.05), ..Default::default() };
                 raw.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(scale), ..Default::default() });
                 raw.events = vec![egui::Event::PointerMoved(pos2(100.0, 170.0))];
-                let mut full = ctx.run_ui(raw, |ui| drop(show(ui, pos2(AROUND, AROUND), &shows)));
+                let mut full = ctx.run_ui(raw, |ui| { show(ui, pos2(AROUND, AROUND), &shows); });
                 painter.set_textures(&mut full.textures_delta);
                 let made = ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
                 painter.paint(&made, full.pixels_per_point, if dark { egui::Color32::from_rgb(40, 60, 80) } else { egui::Color32::from_rgb(232, 236, 242) });

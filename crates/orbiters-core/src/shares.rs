@@ -107,6 +107,8 @@ pub struct SharedStatus {
     pub vrchat_user_ids: Vec<String>,
     pub latest: Option<SharedLatest>,
     pub unseen: u32,
+    /// The same of the automations, where Orbiters answers both at once (`include=automation`); none from an older one.
+    pub automation: Option<crate::automations_shared::Status>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -396,6 +398,9 @@ pub enum Shared {
     },
     Request { request: ShareRequest },
 }
+/// The most items Orbiters gives in one page: it refuses a question for more (400), it does not give fewer.
+pub const PAGE: u8 = 48;
+
 #[derive(Clone, Debug, Default)]
 pub struct Query {
     pub filter: String,
@@ -581,7 +586,7 @@ impl Api {
             .header("Authorization", &format!("Bearer {token}"))
             .query("filter", &query.filter)
             .query("q", &query.q)
-            .query("limit", query.limit.clamp(1, 50).to_string());
+            .query("limit", query.limit.clamp(1, PAGE).to_string());
         if let Some(w) = &query.world_id {
             r = r.query("worldId", w);
         }
@@ -627,7 +632,7 @@ impl Api {
     /// A duplicate picture upload may be skipped without returning its id. Resolve its real identity, including
     /// older pages, instead of uploading again or matching dates/thumbnails.
     pub fn capture_by_source_key(&self, token: &str, world_id: &str, kind: Kind, source_key: &str) -> anyhow::Result<Option<Item>> {
-        let mut query = Query { filter: "mine".into(), world_id: Some(world_id.into()), kind: Some(kind), limit: 50, ..Default::default() };
+        let mut query = Query { filter: "mine".into(), world_id: Some(world_id.into()), kind: Some(kind), limit: PAGE, ..Default::default() };
         let mut seen = std::collections::HashSet::new();
         loop {
             let page = self.captures(token, &query)?;
@@ -741,8 +746,9 @@ impl Api {
         )
     }
     /// What is shared with the member ([`SharedStatus`]). Asking it tells Orbiters that their app knows of it (delivered).
+    /// The automations' come with it where Orbiters can ([`SharedStatus::automation`]); otherwise they are asked for ([`Api::automations_status`]).
     pub fn shared_status(&self, token: &str) -> anyhow::Result<SharedStatus> {
-        json(self.agent().get(&self.url("captures/shared/status")).header("Authorization", &format!("Bearer {token}")).call()?)
+        json(self.agent().get(&self.url("captures/shared/status")).query("include", "automation").header("Authorization", &format!("Bearer {token}")).call()?)
     }
     /// Where the member is in VRChat, as hashes ([`Place`]). An Orbiters older than 2026-12-30 wanted the ids and the name, and
     /// answers this with 400: they are never sent in its stead.
@@ -1134,6 +1140,10 @@ mod tests {
         assert!(line.contains("filter=shared"));
         assert!(!line.contains("a & b"));
         assert!(line.contains("cursor=opaque%2B%2F%3D%3F"));
+        // More than the server gives in a page is never asked for: it answers such a question with 400 and nothing.
+        let (api, request) = server(200, r#"{"items":[],"next":null}"#.into());
+        api.captures("fixture", &Query { filter: "shared".into(), limit: 50, ..Default::default() }).unwrap();
+        assert!(request.join().unwrap().lines().next().unwrap().contains("limit=48"));
     }
 
     #[test]

@@ -101,6 +101,13 @@ pub fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
         }
         return super::super::block(ui, cx, index, LINE_H, |ui, rect| engine_trouble(ui, cx, state, rect, &trouble));
     }
+    // A Mac that does not let N4N0 see VRChat's window: nothing of ours can show round its menus, and only Settings said why.
+    #[cfg(target_os = "macos")]
+    if matches!(play, PlayState::Ready | PlayState::Starting(_) | PlayState::Running(_)) && (cx.snap.settings.orbit.any() || crate::panels_wanted::desk_translate_reads(&cx.snap.settings.translate)) {
+        if let (_, Some(needs @ crate::state::OrbitNeeds::ScreenRecording)) = super::super::settings::orbit_now(cx.snap) {
+            return super::super::block(ui, cx, index, LINE_H, |ui, rect| screen_recording(ui, cx, rect, needs));
+        }
+    }
     // A Mac about to start VRChat in Low Power Mode while on power: said, with where to change it (never changed here).
     #[cfg(target_os = "macos")]
     if matches!(play, PlayState::Ready | PlayState::Starting(_)) && crate::mac_display::low_power_on_power() {
@@ -312,17 +319,30 @@ fn start_held(ui: &mut Ui, cx: &Cx, state: &mut State, rect: Rect, held: &orbite
 /// Low Power Mode is on while the Mac is on power: a neutral line and a button to Battery settings.
 #[cfg(target_os = "macos")]
 fn low_power(ui: &mut Ui, rect: Rect) {
-    let button = widgets::Button::new(tr("Battery settings")).variant(widgets::Variant::Secondary).id_salt("launcher-low-power");
+    if said(ui, rect, tr("Low Power Mode is on while this Mac is plugged in: VRChat may run slower."), tr("Battery settings"), "launcher-low-power") {
+        crate::mac_display::open_battery_settings();
+    }
+}
+
+/// macOS's Screen Recording is not given: what is missing for it, and the button that asks macOS.
+#[cfg(target_os = "macos")]
+fn screen_recording(ui: &mut Ui, cx: &Cx, rect: Rect, needs: crate::state::OrbitNeeds) {
+    if said(ui, rect, tr("Orbiters' buttons around VRChat's menus need screen recording."), tr("Allow"), "launcher-screen-recording") {
+        cx.ctl.orbit_allow(needs);
+    }
+}
+
+/// A neutral line with one button; whether it was pressed.
+#[cfg(target_os = "macos")]
+fn said(ui: &mut Ui, rect: Rect, line: &str, does: &str, id: &str) -> bool {
+    let button = widgets::Button::new(does).variant(widgets::Variant::Secondary).id_salt(id);
     let bw = button.desired_width(ui);
     let at = Rect::from_min_size(pos2(rect.right() - 12.0 - bw, rect.center().y - 16.0), vec2(bw, 32.0));
     let p = ui.painter().clone();
     widgets::frame(&p, rect, 16.0, theme::surface_soft());
     widgets::icon(&p, pos2(rect.left() + 26.0, rect.center().y), icons::INFO, 17.0, theme::fg_3());
-    let line = tr("Low Power Mode is on while this Mac is plugged in: VRChat may run slower.");
     widgets::text_truncated(&p, pos2(rect.left() + 46.0, rect.center().y), Align2::LEFT_CENTER, &Txt::new(line, 13.0).color(theme::fg_2()), at.left() - rect.left() - 58.0);
-    if button.show_at(ui, at).clicked() {
-        crate::mac_display::open_battery_settings();
-    }
+    button.show_at(ui, at).clicked()
 }
 
 /// A Mac where VRChat is not set up yet: one button does it all, for the profile chosen (`next`); while it runs, what it is

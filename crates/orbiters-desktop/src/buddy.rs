@@ -12,9 +12,10 @@ use crate::backend::Ctl;
 use crate::controller::buddy::{rests, wanted};
 use crate::ipc::{Client, Endpoint, Role};
 use crate::overlay_bell::BELL;
-use crate::state::{BuddyDoor, BuddyStage, BuddyWord, Snapshot};
+use crate::state::{BuddyDoor, BuddyHeld, BuddyStage, BuddyWord, Snapshot};
 use anyhow::Context as _;
-use orbiters_buddy::windows::{asker, Ask, Door, How, Says, Set};
+use orbiters_buddy::windows::places::Means;
+use orbiters_buddy::windows::{asker, icons, Ask, Door, Held, How, Says, Set};
 use orbiters_buddy::world::p;
 use orbiters_core::app_log::{OrLog as _, Word};
 use orbiters_core::{log_info, log_warn};
@@ -26,6 +27,8 @@ const NOBODY: Duration = Duration::from_secs(3);
 
 pub fn run(args: &[String]) -> anyhow::Result<()> {
     let began = Instant::now();
+    // (Windows takes its time to begin a program where the disk or the processor is busy: that is known apart from what is done here.)
+    let before = orbiters_core::start_trace::age().unwrap_or_default();
     let endpoint = Endpoint::from_args(args).context("--buddy needs --service <port> <token>")?;
     crate::gpu::for_the_buddy();
     let client = Client::connect(&endpoint, Role::Buddy)?;
@@ -34,11 +37,16 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     crate::language::follow(&snap.settings);
     let (asker, asked) = asker();
     let mut hears = Hears::new(&snap);
+    if hears.rests {
+        rests_said(true, &snap);
+    }
     let how = How {
         set: hears.set,
         rests: hears.rests,
         game: hears.game,
         ahead: hears.ahead,
+        // (The desktop's own icons only for the person's own app: whatever is tried out moves none of theirs.)
+        means: means(),
         load: {
             let ctl = ctl.clone();
             Arc::new(move |stop| {
@@ -54,18 +62,29 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         says: {
             let (ctl, asker) = (ctl.clone(), asker.clone());
             Box::new(move |s| match s {
-                Says::Ready => {
+                Says::Ready { read, made } => {
                     // (It has a device of its own now, the same one.)
                     eframe::wgpu::hal::dx12::let_go_early_device();
-                    log_info!("the avatar can go out on the desktop after {ms} ms", ms = began.elapsed().as_millis()); // i18n: not shown (the log)
+                    log_info!("the avatar can go out on the desktop after {ms} ms: begun in {before}, read in {read}, made in {made}", before = before.as_millis(), ms = (before + began.elapsed()).as_millis(), read = read.as_millis(), made = made.as_millis()); // i18n: not shown (the log)
                     ctl.buddy(BuddyWord::Ready);
                 }
-                Says::Out => ctl.buddy(BuddyWord::Out),
+                Says::Held(held) => {
+                    match held {
+                        Some(Held::Full) => log_info!("the avatar does not go out on the desktop yet: something fills the display"), // i18n: not shown (the log)
+                        Some(Held::Dark) => log_info!("the avatar does not go out on the desktop yet: the computer is locked or its displays are off"), // i18n: not shown (the log)
+                        None => log_info!("nothing keeps the avatar from the desktop any more"), // i18n: not shown (the log)
+                    }
+                    ctl.buddy(BuddyWord::Held { by: held.map(|h| if h == Held::Full { BuddyHeld::Full } else { BuddyHeld::Dark }) });
+                }
+                Says::Out => {
+                    log_info!("the avatar is out on the desktop"); // i18n: not shown (the log)
+                    ctl.buddy(BuddyWord::Out);
+                }
                 Says::Landed => ctl.buddy(BuddyWord::Landed),
                 Says::Home => ctl.buddy(BuddyWord::Home),
                 Says::Failed(e) => fell(&ctl, e),
                 Says::Rests { at } => makes_way::say(at, ctl.clone()),
-                Says::Menu { at, stays, moved } => menu::open(at, stays, moved, ctl.clone(), asker.clone()),
+                Says::Menu { at, stays, moved, waits } => menu::open(at, menu::Now { stays, moved, waits }, ctl.clone(), asker.clone()),
             })
         },
     };
@@ -80,11 +99,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             let rested = hears.rests;
             let news = hears.news(&snap, Instant::now());
             if hears.rests != rested {
-                match (hears.rests, snap.steamvr.running) {
-                    (true, true) => log_info!("the avatar on the desktop rests: SteamVR runs"), // i18n: not shown (the log)
-                    (true, false) => log_info!("the avatar on the desktop makes way: the computer is under heavy load"), // i18n: not shown (the log)
-                    (false, _) => log_info!("the avatar on the desktop is wanted again"), // i18n: not shown (the log)
-                }
+                rests_said(hears.rests, &snap);
             }
             news.into_iter().for_each(|a| asker.ask(a));
             BELL.wait_until(Instant::now() + if hears.nobody.is_some() { NOBODY } else { Duration::from_secs(3600) });
@@ -98,6 +113,20 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     crate::ipc::leave_now();
     #[cfg(test)]
     Ok(())
+}
+
+/// Where the desktop's icons are had from, and what it put elsewhere is written down.
+pub(crate) fn means() -> Means {
+    Means { icons: (!crate::children::sandboxed()).then(|| Arc::new(icons::desktop) as icons::View), file: Some(orbiters_core::paths::local_data_root().join("desktop-places")) } // i18n: not shown (a file)
+}
+
+/// Whether it rests, and why, in the log.
+fn rests_said(rests: bool, snap: &Snapshot) {
+    match (rests, snap.steamvr.running) {
+        (true, true) => log_info!("the avatar on the desktop rests: SteamVR runs"), // i18n: not shown (the log)
+        (true, false) => log_info!("the avatar on the desktop makes way: the computer is under heavy load"), // i18n: not shown (the log)
+        (false, _) => log_info!("the avatar on the desktop is wanted again"), // i18n: not shown (the log)
+    }
 }
 
 /// It cannot go on: why, in the log, and Home has the avatar back.
@@ -131,7 +160,7 @@ struct Hears {
 
 fn set(s: &Snapshot) -> Set {
     let h = &s.settings.home;
-    Set { size: h.desktop_size, pushes: h.desktop_pushes, jumps: h.desktop_jumps }
+    Set { size: h.desktop_size, pushes: h.desktop_pushes, jumps: h.desktop_jumps, teases: h.desktop_annoys }
 }
 
 impl Hears {
@@ -206,7 +235,7 @@ mod tests {
         s.vrchat.running = true;
         assert_eq!(h.news(&s, now), vec![], "the service says what a game is");
         (s.buddy.game, s.settings.home.desktop_size) = (true, 3);
-        assert_eq!(h.news(&s, now), vec![Ask::Game(true), Ask::Set(Set { size: 3, pushes: false, jumps: true })]);
+        assert_eq!(h.news(&s, now), vec![Ask::Game(true), Ask::Set(Set { size: 3, pushes: false, jumps: true, teases: false })]);
         assert!(Hears::new(&s).game, "started beside one, it knows from its first moment");
         s.buddy.game = false;
         assert_eq!(h.news(&s, now), vec![Ask::Game(false)]);
@@ -254,7 +283,7 @@ mod tests {
         assert_eq!(h.news(&s, now), vec![Ask::Rest(true)]);
         s.steamvr.running = false;
         s.settings.home.desktop_size = 3;
-        assert_eq!(h.news(&s, now), vec![Ask::Rest(false), Ask::Set(Set { size: 3, pushes: false, jumps: true })]);
+        assert_eq!(h.news(&s, now), vec![Ask::Rest(false), Ask::Set(Set { size: 3, pushes: false, jumps: true, teases: false })]);
         s.settings.home.on_desktop = false;
         assert_eq!(h.news(&s, now), vec![Ask::Home]);
         assert_eq!(h.news(&s, now), vec![]);

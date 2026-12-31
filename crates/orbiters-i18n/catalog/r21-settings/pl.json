@@ -174,5 +174,6 @@
   "{count} matching setting": "{count} pasujące ustawienie",
   "{count} matching settings": "{count} pasujących ustawień",
   "few\u0004{count} matching settings": "{count} pasujące ustawienia",
-  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ poruszanie, Enter otwiera, Esc czyści"
+  "↑ ↓ to move, Enter to open, Esc to clear": "↑ ↓ poruszanie, Enter otwiera, Esc czyści",
+  "FPS limit cap frame rate 30 60 90 120 battery heat Mac": "FPS limit klatki 30 60 90 120 bateria ciepło Mac"
 }

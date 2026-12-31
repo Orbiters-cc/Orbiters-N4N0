@@ -21,6 +21,9 @@ pub(super) const AT_LEAST: Duration = Duration::from_secs(5);
 const LOOKS: Duration = Duration::from_secs(1);
 /// Called home, it is there by then.
 const HOME_BY: Duration = Duration::from_secs(12);
+/// Windows has written of a process that fell over by then.
+#[cfg(windows)]
+const WRITTEN_BY: Duration = Duration::from_secs(15);
 /// Sent out, everything of it is ready by then, or it never will be: a process that hangs is not waited for for ever. And after so long
 /// the log has that it takes its time.
 const OUT_BY: Duration = Duration::from_secs(45);
@@ -322,6 +325,7 @@ impl Service {
                 End::Fell(fall) => {
                     // (What a report of it has to say: 60468 left open whether it was on its way, or the computer had slept.)
                     let late = (b.goes, b.called.map_or(0, |c| c.elapsed().as_secs()));
+                    let pid = b.child.as_ref().map_or(0, Child::id);
                     if let Some(child) = b.child.as_mut() {
                         let _ = child.kill();
                         let _ = child.wait();
@@ -335,7 +339,7 @@ impl Service {
                     } else if !self.quitting.load(Ordering::Relaxed) {
                         match fall {
                             Fall::Told => log_info!("the avatar on the desktop is home again: its process said why"), // i18n: not shown (the log)
-                            Fall::Ended(code) => log_warn!("the avatar on the desktop is home again: its process ended with {code}", code = code.unwrap_or(-1)),
+                            Fall::Ended(code) => self.says_what_ended_it(code.unwrap_or(-1), pid),
                             Fall::Late => log_warn!("the avatar on the desktop is home again: its process did not come when it was called ({at}, {beside}, {s} s)", at = Word(how_far(late.0, snap.buddy.stage)), beside = Word(beside(&snap)), s = late.1),
                             Fall::Stuck => log_warn!("the avatar did not go out on the desktop: its process was not ready after {s} s", s = OUT_BY.as_secs()),
                         }
@@ -374,6 +378,24 @@ impl Service {
                 false
             }
         }
+    }
+
+    /// Its process ended by itself with `code`. Of a fault Windows has more to say, a moment later: the line waits for that, on a thread of its own.
+    fn says_what_ended_it(&self, code: i32, pid: u32) {
+        #[cfg(windows)]
+        if orbiters_core::diagnostics::Recorded::is_of(code) {
+            let exe = self.exe.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let waits = std::thread::Builder::new().name("buddy-ended".into()).spawn(move || {
+                let windows = orbiters_core::diagnostics::Recorded::of(&exe, pid, WRITTEN_BY);
+                log_warn!("the avatar on the desktop is home again: its process ended with {code}{windows}", code = code, windows = windows); // i18n: not shown (the log)
+            });
+            if waits.is_ok() {
+                return;
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = pid;
+        log_warn!("the avatar on the desktop is home again: its process ended with {code}", code = code);
     }
 
     /// Its process fell over, or the computer did, with a window or an icon out of its place: back with it, once nobody else sees to

@@ -53,6 +53,53 @@ pub(crate) fn of(before: &super::Running, now: i64) -> Looked {
     Looked { entry: events.as_deref().and_then(|e| find(e, "orbiters-desktop.exe", before.pid)), read: events.is_some() }
 }
 
+/// What Windows wrote of a process of the app that ended by itself, for the line that says so: a fail-fast leaves nothing of the process's own
+/// (production 60432 said its code alone).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Recorded(Looked);
+
+impl Recorded {
+    /// Whether Windows writes of an end with this code: a fault, and not a code of the app's own.
+    pub fn is_of(code: i32) -> bool {
+        code as u32 >> 28 == 0xC
+    }
+
+    /// Of process `pid` of the program `exe` (its file's name), which ended just now. Windows writes it up to seconds later, in two parts: they are
+    /// waited for, at most so long.
+    #[cfg(windows)]
+    pub fn of(exe: &str, pid: u32, at_most: std::time::Duration) -> Self {
+        let since = std::time::Instant::now();
+        loop {
+            let events = recent(since.elapsed().as_secs() as i64 + 60);
+            let entry = events.as_deref().and_then(|e| find(e, exe, pid));
+            if entry.is_some_and(|e| e.kind.is_some()) || since.elapsed() >= at_most {
+                return Self(Looked { entry, read: events.is_some() });
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+}
+
+impl std::fmt::Display for Recorded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Looked { entry: Some(e), .. } => {
+                let record = super::ended::Record { generation: 0, session: [0; 16], code: e.code, module: e.module, refused: None, caller: None };
+                write!(f, ": {}{}", record.said(), e.said())
+            }
+            Looked { read: true, .. } => f.write_str("; Windows recorded nothing of it"), // i18n: not shown (a report)
+            Looked { .. } => f.write_str("; Windows' record of it could not be read"), // i18n: not shown (a report)
+        }
+    }
+}
+
+/// (Words of the app's own, a module of its list and numbers.)
+impl crate::app_log::Plain for Recorded {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
 /// An event's id and its values in order (`<Data Name='…'>…</Data>`; older Windows give no names).
 pub(super) fn values(xml: &str) -> Option<(u32, Vec<&str>)> {
     let id = xml.split_once("<EventID")?.1.split_once('>')?.1.split_once('<')?.0.trim().parse().ok()?;
@@ -186,6 +233,17 @@ mod tests {
         let gone = find(&[gone], "orbiters-desktop.exe", 0x4EF4).unwrap();
         assert_eq!((gone.module, gone.unloaded), (Module::Known(known_module("vrclient_x64.dll").unwrap(), 0x7F6FE), true));
         assert_eq!(gone.said(), "; as Windows recorded it, in a library unloaded before");
+    }
+
+    /// Production 60432: the avatar's process ended with 0xC0000409 and the line had that number alone.
+    #[test]
+    fn what_windows_wrote_goes_into_the_line_of_a_process_that_ended() {
+        let of = |events: &[String], read| Recorded(Looked { entry: find(events, "orbiters-desktop.exe", 0x4EF4), read }).to_string();
+        assert_eq!(of(&[REPORT.into(), CRASH.into()], true), ": exception 0xC0000409 in ucrtbase.dll at +0x7F6FE; as Windows recorded it (kind 7)");
+        assert_eq!(of(&[CRASH.replace("UCRTBASE.dll", "A Person's.dll")], true), ": exception 0xC0000409 in a module not of the app's list; as Windows recorded it");
+        assert_eq!((of(&[], true).as_str(), of(&[], false).as_str()), ("; Windows recorded nothing of it", "; Windows' record of it could not be read"));
+        assert!(Recorded::is_of(0xC000_0409_u32 as i32) && Recorded::is_of(0xC000_0005_u32 as i32));
+        assert!(![0, 1, 5, 101, -1, 0x4C56_0000].into_iter().any(Recorded::is_of));
     }
 
     /// A process that aborts on purpose, as Windows writes it: `cargo test -p orbiters-core windows_writes -- --ignored`.

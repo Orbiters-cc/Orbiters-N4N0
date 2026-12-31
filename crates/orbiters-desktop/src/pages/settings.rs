@@ -1529,7 +1529,7 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
         widgets::separator(ui);
         widgets::field(
             ui,
-            tr("Walk boost"),
+            tr("Fast walk"),
             Some(tr("In VR, your walking stick carries you further, so you walk faster in VRChat. Also in the SteamVR tab and N4N0's menu.")),
             48.0,
             |ui| {
@@ -1550,7 +1550,7 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
         }
         // Off in every new SteamVR session unless kept on (batch 1203): it is never found on by surprise.
         widgets::separator(ui);
-        widgets::field(ui, tr("Keep Walk boost on next time"), Some(tr("Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise.")), 48.0, |ui| {
+        widgets::field(ui, tr("Keep Fast walk on next time"), Some(tr("Off: Fast walk turns itself off each time SteamVR starts, so you never find it on by surprise.")), 48.0, |ui| {
             apply |= widgets::toggle(ui, "walk-keep-on", &mut draft.walk_boost.keep_on);
         });
         if draft.walk_boost.enabled {

@@ -466,6 +466,7 @@ pub fn import(conn: &mut Connection, account: &str, src: Source, path: &Path, no
         let end = (done + BATCH).min(got.rows.len());
         // Immediate: the writer's lock is taken first, so a batch never fails half way on another writer's commit.
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_| Failed::Store)?;
+        let _holds = crate::history_store::holds("an import"); // i18n: not shown (the log)
         for row in &got.rows[done..end] {
             put(&tx, row, src).map_err(|_| Failed::Store)?;
         }
@@ -488,6 +489,7 @@ pub fn import(conn: &mut Connection, account: &str, src: Source, path: &Path, no
         ..Imported::default()
     };
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|_| Failed::Store)?;
+    let _holds = crate::history_store::holds("the end of an import"); // i18n: not shown (the log)
     // Favourites are a list as it is now, not a history: what the recorder no longer lists goes (Astra #11).
     let listed: std::collections::HashSet<(&str, &str)> = got.rows.iter().filter_map(|r| match r { Row::Favorite(f) => Some((f.world_id.as_str(), f.list.as_str())), _ => None }).collect();
     let gone: Vec<(String, String)> = {

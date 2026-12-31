@@ -4479,6 +4479,35 @@ fn a_sleep_is_a_gap_far_past_the_looks_pace_by_either_clock() {
     assert!(slept(Duration::from_secs(2), 3600), "a Mac: only the wall clock went on");
 }
 
+/// The page's "Try again" opens the live updates again at once where they wait for this computer's network.
+#[test]
+fn trying_again_opens_the_live_updates_that_wait_for_the_network() {
+    use orbiters_core::pipeline::{run, NoToken};
+    let c = controller(Arc::new(Pretend::default()));
+    let waiting = c.launcher.lock().unwrap().pipeline_waiting.clone();
+    let (stop, tries) = (AtomicBool::new(false), std::sync::atomic::AtomicUsize::new(0));
+    let since = Instant::now();
+    let again = std::thread::scope(|s| {
+        s.spawn(|| {
+            let token = || {
+                tries.fetch_add(1, Ordering::AcqRel);
+                Err(NoToken::NoNetwork)
+            };
+            run(&stop, &waiting, token, |_| {}, |_| {})
+        });
+        // Its own shortest wait is 2.5 s.
+        while tries.load(Ordering::Acquire) < 2 && since.elapsed() < Duration::from_secs(2) {
+            if tries.load(Ordering::Acquire) == 1 {
+                c.launcher_do(Action::Refresh);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        stop.store(true, Ordering::Release);
+        tries.load(Ordering::Acquire) >= 2
+    });
+    assert!(again);
+}
+
 /// VRChat ends the session (it expired): the list read with it goes, and the sign-in says whose session ended, for the page
 /// to say "Your VRChat session ended" with the way to sign in again, not an old list.
 #[test]

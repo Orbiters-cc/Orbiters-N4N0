@@ -119,7 +119,7 @@ enum Found {
     /// The same, there sooner: with small pictures. The whole one follows.
     First(Dressed),
     /// Why it cannot be shown (the log's).
-    Failed(String),
+    Failed(anyhow::Error),
     /// Looked at again: as it was.
     Same,
 }
@@ -257,7 +257,7 @@ struct Reader {
     find: Arc<dyn Fn(&str) -> Option<Source> + Send + Sync>,
     files: Arc<dyn Fn(&Source, &Wearing) -> Option<u64> + Send + Sync>,
     #[allow(clippy::type_complexity)]
-    load: Arc<dyn Fn(&Source, &Wearing, Arc<AtomicBool>, character::First) -> Result<character::Loaded, String> + Send + Sync>,
+    load: Arc<dyn Fn(&Source, &Wearing, Arc<AtomicBool>, character::First) -> anyhow::Result<character::Loaded> + Send + Sync>,
 }
 
 impl Default for Reader {
@@ -273,7 +273,7 @@ impl Default for Reader {
             files: Arc::new(character::files_now),
             load: Arc::new(|source, wearing, cancel, first| {
                 let limits = character::Limits { cancel: Some(cancel), ..character::Limits::new(READS_FOR) };
-                character::load_first(source, wearing, &limits, first).map_err(|e| format!("{e:#}"))
+                character::load_first(source, wearing, &limits, first)
             }),
         }
     }
@@ -379,7 +379,8 @@ fn read_for_vr(avatar: String, user: Option<String>, heard: Option<Option<Parts>
                 let hidden = d.choice.hidden(&d.parts);
                 Ok((d.character, hidden))
             }
-            Found::Failed(why) => Err(fault("it could not be read", None, why)), // i18n: not shown (the log)
+            // (With its own reason: "it could not be read" was all three people's reports said, 60213.)
+            Found::Failed(why) => Err(orbiters_core::app_log::readable(why)),
             Found::Nowhere if stands_in => {
                 log_info!("the avatar in the headset has no files here: a plain figure stands in for it"); // i18n: not shown (the log)
                 Ok((stand_in::character(), vec![]))
@@ -738,7 +739,7 @@ impl Host {
                 // (The one before it stands on while it is not known whether another computer has this one: Home's columns stay.)
                 Found::Nowhere => self.leaves = self.has.is_some(),
                 Found::Failed(why) => {
-                    log_info!("home character: the avatar worn is not shown: {why}", why = why); // i18n: not shown (the log)
+                    log_info!("home character: the avatar worn is not shown: {why:#}", why = orbiters_core::app_log::readable(why)); // i18n: not shown (the log)
                     // Caught while Unity was writing it: the one shown stays, and it is looked at again.
                     if !looked_again {
                         self.unreadable = true;
@@ -1228,7 +1229,7 @@ impl Host {
             game: None,
             find: Arc::new(|_| None),
             files: Arc::new(|_, _| None),
-            load: Arc::new(|_, _, _, _| Err("no project".into())),
+            load: Arc::new(|_, _, _, _| Err(anyhow::anyhow!("no project"))),
         };
         Self { reader: Some(reader), ..Self::default() }
     }
@@ -1305,7 +1306,7 @@ mod tests {
                 let (broken, loads, files) = (broken.clone(), loads.clone(), files.clone());
                 Arc::new(move |s, _, _, _| {
                     loads.lock().unwrap().push(s.avatar_id.clone());
-                    if broken.load(Ordering::Relaxed) { Err("half written".into()) } else { Ok(character::Loaded { character: Arc::default(), parts: vec![], files: Some(files.load(Ordering::Relaxed)), keep: None }) }
+                    if broken.load(Ordering::Relaxed) { Err(anyhow::anyhow!("half written")) } else { Ok(character::Loaded { character: Arc::default(), parts: vec![], files: Some(files.load(Ordering::Relaxed)), keep: None }) }
                 })
             },
         };
@@ -1518,7 +1519,7 @@ mod tests {
             load: {
                 let files = files.clone();
                 Arc::new(move |_, _, _, first| {
-                    let wait = || goes.lock().unwrap().recv().map_err(|e| e.to_string());
+                    let wait = || goes.lock().unwrap().recv().map_err(anyhow::Error::from);
                     wait()?;
                     first(Arc::default(), vec![]);
                     wait()?;

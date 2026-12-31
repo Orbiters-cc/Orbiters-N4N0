@@ -696,7 +696,7 @@ impl ChatBar {
     }
 
     fn world_picture(&mut self, ctx: &egui::Context, world_id: &str) -> Option<Picture> {
-        let infos = self.infos.get_or_insert_with(|| crate::worlds::Infos::new(ctx));
+        let infos = self.infos.get_or_insert_with(|| crate::worlds::Infos::showing_old(ctx));
         match infos.get(world_id)? {
             Info::Listed(page) => {
                 let url = page.world.thumbnail_url.clone().or_else(|| page.world.image_url.clone())?;

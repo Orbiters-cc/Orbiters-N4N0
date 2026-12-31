@@ -20,9 +20,7 @@ const SERVER: &str = if cfg!(target_os = "linux") { "vrserver" } else { "vrserve
 
 /// PID plus creation time avoids treating a reused PID as the previous runtime.
 pub fn current_session() -> Option<Session> {
-    let mut system = sysinfo::System::new();
-    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().without_tasks());
-    system.processes().values().find(|p| p.name().eq_ignore_ascii_case(SERVER)).map(|p| (p.pid().as_u32(), p.start_time()))
+    crate::perf::running::programs().into_iter().find(|p| p.is_one_of(&[SERVER])).map(|p| (p.pid, p.started))
 }
 
 /// Calls `begins` as a SteamVR begins, from Windows' own word: its server writes `openvrpaths.vrpath` as the first thing it does (50 ms after the

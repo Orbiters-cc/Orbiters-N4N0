@@ -24,16 +24,18 @@ use crate::controller::friend_watch::{Alert, ALERT_MS};
 use crate::state::Snapshot;
 use orbiters_core::automation_store as store;
 use orbiters_core::launcher::{Action, InviteKind, Notice, Presence, ProfileEdit, Status as Dot, Whereabouts};
+use orbiters_core::app_log::Word;
+use orbiters_core::history_store::{held_by, is_busy};
 use orbiters_core::locks::*;
-use orbiters_core::log_warn;
+use orbiters_core::{log_info, log_warn};
 use orbiters_core::osc::OscValue;
 use orbiters_i18n::{tr, tr_ctx};
 use orbiters_n4n0_core::automations::{self, Person, SetBy, Verdict, FRESH_S, WAIT_UNKNOWN_S};
 use orbiters_n4n0_core::flows::{self, Admit, Around, Cause, Engine, Facts, Flow, Last, Made, Moment, Music, Ran, Run, Sound, Spot, Step, They, Turn, Went, Who};
 use orbiters_n4n0_core::flows::walk::{self, Next, Walk};
 use orbiters_n4n0_core::senses::Feel;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::sync::{Arc, TryLockError};
 use std::time::{Duration, Instant};
 
 /// The flows whose repeat is under way, in the account's store: a service that finds any was closed in the middle of it.
@@ -48,6 +50,88 @@ const AGAIN: Duration = Duration::from_secs(5);
 const ASKED_UNKNOWN_S: i64 = 8;
 /// How long the headset's band asks; the page asks as long as the question stands ([`flows::ASK_S`]).
 const ASK_BAND_MS: u64 = 30_000;
+
+/// What another write of the store kept from being written, each with its account: an edited flow as it is to be, and runs. It is shown as if
+/// it were written, and written by [`Controller::flows_write_again`] while its account's store is the open one; another account's leaves it be.
+#[derive(Default)]
+pub(super) struct Unwritten {
+    flows: BTreeMap<(String, u64), String>,
+    runs: Vec<(String, Ran)>,
+    /// How often it was tried again.
+    tries: u32,
+}
+
+impl Unwritten {
+    pub(super) fn of(&self, account: &str) -> bool {
+        self.flows.keys().any(|k| k.0 == account) || self.runs.iter().any(|r| r.0 == account)
+    }
+
+    fn forget(&mut self, account: &str) {
+        self.flows.retain(|k, _| k.0 != account);
+        self.runs.retain(|r| r.0 != account);
+        self.tries = 0;
+    }
+}
+
+/// Tried again this often (each [`AGAIN`] after the last: a minute), it is worth a report.
+const UNWRITTEN_LONG: u32 = 12;
+/// How long SQLite waits for another write (`history_store`), and how long a try of the task does.
+pub(super) const PATIENCE: Duration = Duration::from_secs(8);
+pub(super) const LITTLE: Duration = Duration::from_millis(250);
+
+/// The store is written to under this lock alone, so what waits and what is newer never pass each other.
+impl super::automations::Runtime {
+    /// Whether something waits for the open store.
+    fn waits(&self) -> bool {
+        self.conn.is_some() && self.account.as_deref().is_some_and(|a| self.unwritten.of(a))
+    }
+
+    /// `put` into `account`'s store, or kept by `keep` while another write holds it. False: that store is not the open one.
+    fn write(&mut self, account: &str, put: impl FnOnce(&store::Connection) -> Result<(), store::Error>, keep: impl FnOnce(&mut Unwritten)) -> Result<bool, store::Error> {
+        let Some(conn) = self.conn.as_ref().filter(|_| self.account.as_deref() == Some(account)) else { return Ok(false) };
+        // Behind one that waits: at once, not after eight seconds more.
+        if !self.unwritten.of(account) {
+            match put(conn) {
+                Err(e) if is_busy(&e) => log_info!("flows: kept to be written again, the store is busy: {work}", work = busy_with()), // i18n: not shown (the log)
+                done => return done.map(|()| true),
+            }
+        }
+        keep(&mut self.unwritten);
+        Ok(true)
+    }
+
+    /// What waits for the open store, written whole or not at all. Before anything else changes the flows there.
+    pub(super) fn write_waiting(&mut self, patience: Duration) -> Result<(), store::Error> {
+        let (Some(conn), Some(account)) = (self.conn.as_ref().filter(|_| self.waits()), self.account.clone()) else { return Ok(()) };
+        let _ = conn.busy_timeout(patience);
+        let done = (|| {
+            let all = conn.unchecked_transaction()?;
+            self.unwritten.flows.iter().filter(|(k, _)| k.0 == account).try_for_each(|(k, json)| store::put_flow(&all, k.1, json))?;
+            self.unwritten.runs.iter().filter(|r| r.0 == account).try_for_each(|r| written(&all, &r.1))?;
+            all.commit()
+        })();
+        let _ = conn.busy_timeout(PATIENCE);
+        if done.is_ok() {
+            log_info!("flows: what waited is written, after {n} more tries", n = self.unwritten.tries); // i18n: not shown (the log)
+            self.unwritten.forget(&account);
+        }
+        done
+    }
+
+    /// The open store's `rows` of flows, as they are to be.
+    pub(super) fn with_waiting(&self, rows: &mut Vec<(u64, String)>) {
+        for ((_, id), json) in self.unwritten.flows.iter().filter(|(k, _)| Some(&k.0) == self.account.as_ref()) {
+            rows.retain(|r| r.0 != *id);
+            rows.push((*id, json.clone()));
+        }
+        rows.sort_by_key(|r| r.0);
+    }
+}
+
+/// Which work of ours holds the store, for the log.
+fn busy_with() -> Word {
+    Word(held_by().map_or("no long write of this process", |h| h.0)) // i18n: not shown (the log)
+}
 
 /// A run that waits for a yes, until `until` (Unix seconds): it stands at `walk` in `steps`, those it was started with.
 struct Parked {
@@ -228,6 +312,11 @@ fn book<'s>(s: &'s Snapshot, st: &'s crate::automations_view::Status) -> Option<
     st.account.as_deref().filter(|book| signed_in(s).is_none_or(|a| a == *book))
 }
 
+/// `ran` in the store, once however often it is written.
+fn written(conn: &store::Connection, ran: &Ran) -> Result<(), store::Error> {
+    store::log_flow(conn, &ran.key, ran.at, ran.flow, &serde_json::to_string(ran).unwrap_or_default()).map(drop)
+}
+
 impl Controller {
     /// The task that runs them: asleep until something starts, a moment comes or the person answers.
     pub(super) fn start_flows(self: &Shared) {
@@ -268,10 +357,11 @@ impl Controller {
     pub(super) fn flows_read(&self) -> Read {
         let rt = self.automations.locked();
         let Some(conn) = rt.conn.as_ref() else { return Default::default() };
-        let rows = store::flows(conn).unwrap_or_else(|e| {
+        let mut rows = store::flows(conn).unwrap_or_else(|e| {
             log_warn!("flows: could not be read ({e})", e = e); // i18n: not shown (the log)
             Vec::new()
         });
+        rt.with_waiting(&mut rows);
         let (mut known, newer) = flows::read(&rows);
         let mine = super::flows_mine::mine(conn);
         known.iter_mut().for_each(|f| drop(flows::mine::agree(f, &mine)));
@@ -416,6 +506,7 @@ impl Controller {
     /// One turn of the task: everything that started, then how long until the next moment (none: until woken).
     pub(super) fn flows_turn(self: &Shared) -> Option<Duration> {
         self.automations_open(&self.view(), true);
+        self.flows_write_again();
         let s = self.view();
         let account = book(&s, &s.automations).map(str::to_string);
         let flows = if account.is_some() { s.automations.flows.clone() } else { Vec::new() };
@@ -480,6 +571,7 @@ impl Controller {
         self.flows_under_way();
         let now_ms = unix_ms() as i64;
         let flows = self.view().automations.flows.clone();
+        let unwritten = self.automations.locked().waits().then_some(AGAIN);
         let mut rt = self.flows.locked();
         let clock = rt.engine.next(&flows, now_ms / 1000, &offset);
         rt.reckoned = clock.map(|_| (Instant::now(), now_ms / 1000, offset(now_ms / 1000)));
@@ -488,7 +580,7 @@ impl Controller {
         let lets_go = flows.iter().filter(|f| f.live(now_ms / 1000) && flows::feels::feels_of(f).next().is_some()).filter_map(|f| f.until).min();
         let ask = rt.parked.iter().map(|p| p.until).chain(rt.later.iter().map(|l| l.at)).chain(rt.engine.next_left()).chain(lets_go).min();
         let again = (!rt.waiting.is_empty()).then_some(AGAIN);
-        clock.into_iter().chain(ask).map(until).chain(again).min()
+        clock.into_iter().chain(ask).map(until).chain(again).chain(unwritten).min()
     }
 
     /// Runs `run`: judged now, counted, then its steps.
@@ -1079,10 +1171,8 @@ impl Controller {
         if !mine(&self.automations.locked()) {
             return;
         }
-        if let Some(conn) = self.automations.locked().conn.as_ref() {
-            if let Err(e) = store::log_flow(conn, &ran.key, at, ran.flow, &serde_json::to_string(&ran).unwrap_or_default()) {
-                log_warn!("flows: a run was not written ({e})", e = e); // i18n: not shown (the log)
-            }
+        if let Err(e) = self.automations.locked().write(account, |c| written(c, &ran), |u| u.runs.push((account.to_string(), ran.clone()))) {
+            log_warn!("flows: a run was not written ({e})", e = e); // i18n: not shown (the log)
         }
         self.flows_change(account, run.flow, |f| {
             // One an older version of the app can run stays so: that it was stopped is in the history alone.
@@ -1123,9 +1213,13 @@ impl Controller {
         // What an older version of the app can still run stays so.
         flow.kind = flow.needs();
         let json = serde_json::to_string(&flow).unwrap_or_default();
-        let rt = self.automations.locked();
-        let conn = rt.conn.as_ref().filter(|_| rt.account.as_deref() == Some(flow.account.as_str()));
-        let kept = conn.is_some_and(|c| store::put_flow(c, flow.id, &json).map_err(|e| log_warn!("flows: not saved ({e})", e = e)).is_ok()); // i18n: not shown (the log)
+        let mut rt = self.automations.locked();
+        let later = |u: &mut Unwritten| drop(u.flows.insert((flow.account.clone(), flow.id), json.clone()));
+        let kept = rt.write(&flow.account, |c| store::put_flow(c, flow.id, &json), later).unwrap_or_else(|e| {
+            log_warn!("flows: not saved ({e})", e = e); // i18n: not shown (the log)
+            false
+        });
+        let waits = rt.waits();
         drop(rt);
         if kept {
             self.update(|s| {
@@ -1142,7 +1236,43 @@ impl Controller {
                 }
             });
         }
+        if waits {
+            self.flows_wake();
+        }
         kept
+    }
+
+    /// What waits for the open store is tried again, without waiting long for it.
+    fn flows_write_again(&self) {
+        let mut rt = self.automations.locked();
+        match rt.write_waiting(LITTLE) {
+            Ok(()) => {}
+            Err(e) if is_busy(&e) => {
+                rt.unwritten.tries += 1;
+                if rt.unwritten.tries == UNWRITTEN_LONG {
+                    log_warn!("flows: not written after {n} tries ({e}): {work}", n = UNWRITTEN_LONG, e = e, work = busy_with()); // i18n: not shown (the log)
+                }
+            }
+            Err(e) => {
+                log_warn!("flows: what waited was not saved ({e})", e = e); // i18n: not shown (the log)
+                let account = rt.account.clone().unwrap_or_default();
+                rt.unwritten.forget(&account);
+                drop(rt);
+                self.notify(NoticeKind::Error, Self::not_saved());
+            }
+        }
+    }
+
+    /// The app closes: what waits is tried a last time, for two seconds in all, whoever holds the store or the lock.
+    pub(super) fn flows_write_last(&self) {
+        let until = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < until {
+            match self.automations.try_lock() {
+                Ok(mut rt) => return drop(rt.write_waiting(until.saturating_duration_since(Instant::now()))),
+                Err(TryLockError::Poisoned(p)) => return drop(p.into_inner().write_waiting(LITTLE)),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
     }
 
     /// The page's playground as it is now, kept with the account's flows. It runs nothing.
@@ -1275,8 +1405,8 @@ impl Controller {
         let gone = self.flows.locked().gone.take_if(|g| g.0 == id && g.2 == account);
         let (id, json, _) = gone.ok_or_else(|| tr("That automation is gone").to_string())?;
         let kept = {
-            let rt = self.automations.locked();
-            rt.conn.as_ref().filter(|_| rt.account.as_deref() == Some(account.as_str())).is_some_and(|c| store::put_flow(c, id, &json).is_ok())
+            let mut rt = self.automations.locked();
+            rt.write_waiting(PATIENCE).is_ok() && rt.conn.as_ref().filter(|_| rt.account.as_deref() == Some(account.as_str())).is_some_and(|c| store::put_flow(c, id, &json).is_ok())
         };
         if !kept {
             self.flows.locked().gone = Some((id, json, account));
@@ -1300,7 +1430,9 @@ impl Controller {
         let one = self.flow_writes.locked();
         self.moves_free(id)?;
         let removed = {
-            let rt = self.automations.locked();
+            let mut rt = self.automations.locked();
+            // Undo brings back what the store has: an edit that waits goes there first.
+            rt.write_waiting(PATIENCE).map_err(|_| Self::not_saved())?;
             rt.conn.as_ref().and_then(|c| {
                 let row = store::flows(c).ok()?.into_iter().find(|(i, _)| *i == id).map(|(_, json)| json);
                 store::remove_flow(c, id).ok()?;

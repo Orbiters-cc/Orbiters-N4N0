@@ -87,6 +87,9 @@ pub struct BuddyStatus {
     /// A game runs on this computer: it stays on the taskbar, and looks at no window and no pointer.
     #[serde(default)]
     pub game: bool,
+    /// The computer has heavy work to do for others: it makes way, unless the person wants to see it all the same (`home.force_show`).
+    #[serde(default)]
+    pub heavy: bool,
 }
 
 /// What its process and Home say of it.

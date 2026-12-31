@@ -309,6 +309,8 @@ impl Controller {
                     rt.loaded_at = None;
                     rt.retry_at = None;
                     rt.notes.again();
+                    // Its live updates too, where they wait for this computer's network (a wait VRChat's answer began stands).
+                    rt.pipeline_waiting.try_now();
                 }
                 // A list that waits for Orbiters or for VRChat to answer the saved session: those are asked again now too.
                 self.vrchat_try_again();

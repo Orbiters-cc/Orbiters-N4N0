@@ -179,7 +179,18 @@ fn serve(mut s: std::net::TcpStream, log: &Log) {
                 _ => ("image/jpeg", f.photo.clone()),
             }
         } else if path.starts_with("/maps/worlds?") {
-            if new {
+            let copies = COPIES.locked().clone();
+            let first = copies.as_ref().map(|server| server.first).filter(|_| path.contains("known=1"));
+            if first == Some(First::TimesOut) {
+                log.0.locked().push((path, 0));
+                return;
+            }
+            if first == Some(First::Refused) {
+                status = "503 Service Unavailable";
+                ("application/json", br#"{"error":"Try again later."}"#.to_vec())
+            } else if let Some(server) = copies {
+                ("application/json", server.worlds(&path).to_string().into_bytes())
+            } else if new {
                 let ids = path.split("ids=").nth(1).unwrap_or("").split('&').next().unwrap_or("").replace("%2C", ",").replace("%2c", ",");
                 let worlds: Vec<_> = ids.split(',').filter(|id| !id.is_empty()).map(|id| serde_json::json!({"worldId": id, "page": world_page(id)})).collect();
                 ("application/json", serde_json::json!({ "worlds": worlds }).to_string().into_bytes())
@@ -205,6 +216,61 @@ fn serve(mut s: std::net::TcpStream, log: &Log) {
         if s.write_all(head.as_bytes()).and_then(|()| s.write_all(&body)).is_err() {
             return;
         }
+    }
+}
+
+/// Orbiters with copies of worlds from before today (`GET /maps/worlds?ids=...&known=1`).
+#[derive(Clone)]
+struct Copies {
+    /// Whether it knows `known=1`; one from before reads only `ids`.
+    knows: bool,
+    first: First,
+    /// How long VRChat's answers take it.
+    vrchat: Duration,
+    /// Held by a test while VRChat may not answer.
+    gate: Arc<Mutex<()>>,
+}
+
+/// What becomes of a request with `known=1`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum First {
+    Answered,
+    /// No answer comes, and the connection ends: what a time-out is to the app.
+    TimesOut,
+    Refused,
+    /// Answered once the gate opens.
+    Waits,
+}
+
+static COPIES: Mutex<Option<Copies>> = Mutex::new(None);
+
+/// What Orbiters has of a test's world, and what it answers in the end, by the last figure of the world's id.
+const READ_TODAY: u32 = 0;
+const STILL_PUBLIC: u32 = 1;
+const NOW_PRIVATE: u32 = 2;
+const THEN_FAILS: u32 = 3;
+const NEVER_SEEN: u32 = 4;
+const WITHDRAWN: u32 = 5;
+
+impl Copies {
+    fn worlds(&self, path: &str) -> serde_json::Value {
+        let ids = path.split("ids=").nth(1).unwrap_or("").split('&').next().unwrap_or("").replace("%2C", ",").replace("%2c", ",");
+        let at_once = self.knows && path.contains("known=1");
+        if !at_once {
+            std::thread::sleep(self.vrchat);
+        }
+        if !at_once || self.first == First::Waits {
+            drop(self.gate.locked());
+        }
+        let world = |id: &str| match (id[id.len() - 1..].parse::<u32>().unwrap(), at_once) {
+            (READ_TODAY, _) | (STILL_PUBLIC | NEVER_SEEN, false) => serde_json::json!({"worldId": id, "page": world_page(id)}),
+            (NOW_PRIVATE, false) => serde_json::json!({"worldId": id, "page": null}),
+            (WITHDRAWN, false) => serde_json::json!({"worldId": id, "error": true, "withdrawn": true}),
+            (THEN_FAILS, false) | (NEVER_SEEN, true) => serde_json::json!({"worldId": id, "error": true}),
+            _ => serde_json::json!({"worldId": id, "error": true, "old": world_page(id)}),
+        };
+        let worlds: Vec<_> = ids.split(',').map(world).collect();
+        if at_once { serde_json::json!({ "known": true, "worlds": worlds }) } else { serde_json::json!({ "worlds": worlds }) }
     }
 }
 
@@ -726,5 +792,192 @@ fn world_cards_are_one_request_or_one_by_one_from_a_server_from_before() {
     }
     *MODE.locked() = None;
     crate::worlds::forget_servers_for_test();
+    *crate::worlds::STAND_IN.locked() = None;
+}
+
+/// The cards of one frame, asked for at once.
+fn ask_in_one_frame(infos: &mut crate::worlds::Infos, ids: &[String]) {
+    let _frame = crate::worlds::ONE_FRAME.locked();
+    ids.iter().for_each(|id| drop(infos.get(id)));
+}
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let began = Instant::now();
+    while !done() {
+        assert!(began.elapsed() < Duration::from_secs(30), "{what}");
+        std::thread::sleep(Duration::from_millis(4));
+    }
+}
+
+/// A world of each kind ([`READ_TODAY`] and on).
+fn worlds_of(tag: u32) -> Vec<String> {
+    (0..6).map(|n| format!("wrld_{}", uuid(n, tag))).collect()
+}
+
+/// The requests for those (other tests may read through the stand-in meanwhile).
+fn asked_of(log: &Log, tag: u32) -> Vec<String> {
+    let tag = format!("wrld_{tag:08x}");
+    log.take().into_iter().map(|(u, _)| u.replace("%2C", ",")).filter(|u| u.contains(&tag)).collect()
+}
+
+/// Worlds Orbiters has a copy of show before VRChat has answered, whatever their age. Only its answer is kept on this
+/// computer; it takes the copy's place, or takes it away when the world is no longer public. When it cannot answer the
+/// copy stays on show, but is not held as an answer. A server from before the question is asked once.
+#[test]
+fn worlds_orbiters_has_show_at_once_and_only_its_answer_is_kept() {
+    use crate::worlds::{kept_name, Info, Infos};
+    let _turn = stand_in_turn();
+    let log = Arc::new(Log::default());
+    *crate::worlds::STAND_IN.locked() = Some(orbiters(log.clone()));
+    let gate = Arc::new(Mutex::new(()));
+    let run = orbiters_core::clock::now_ns() as u32;
+    let ctx = egui::Context::default();
+    let worlds = |tag: u32| worlds_of(run.wrapping_add(tag));
+    let asked = |tag: u32| asked_of(&log, run.wrapping_add(tag));
+    let listed = |info: Option<Info>| matches!(info, Some(Info::Listed(_)));
+    crate::worlds::forget_servers_for_test();
+
+    *COPIES.locked() = Some(Copies { knows: true, first: First::Answered, vrchat: Duration::ZERO, gate: gate.clone() });
+    let ids = worlds(0);
+    let id = |n: u32| ids[n as usize].as_str();
+    let held = gate.locked();
+    let mut infos = Infos::showing_old(&ctx);
+    ask_in_one_frame(&mut infos, &ids);
+    until("the copies show while VRChat does not answer", || [READ_TODAY, STILL_PUBLIC, NOW_PRIVATE, THEN_FAILS, WITHDRAWN].iter().all(|n| listed(infos.get(id(*n)))));
+    assert_eq!(infos.get(id(NEVER_SEEN)), None, "still being read");
+    let copy = infos.get(id(STILL_PUBLIC));
+    let kept = || (0..6).filter(|n| kept_name(id(*n)).is_some()).collect::<Vec<u32>>();
+    assert_eq!(kept(), [READ_TODAY], "an older copy is not kept on this computer");
+    drop(held);
+    until("Orbiters' answer", || {
+        assert_eq!(infos.get(id(STILL_PUBLIC)), copy, "the same card, at every look");
+        listed(infos.get(id(NEVER_SEEN)))
+    });
+    until("a world now private goes", || infos.get(id(NOW_PRIVATE)) == Some(Info::Unlisted));
+    until("what was answered is kept", || kept() == [READ_TODAY, STILL_PUBLIC, NEVER_SEEN]);
+    until("a world withdrawn goes, also while VRChat cannot be asked", || infos.get(id(WITHDRAWN)) == Some(Info::Unknown));
+    assert!(listed(infos.get(id(THEN_FAILS))), "what shows stays when Orbiters then cannot answer");
+    assert_eq!(infos.answered(id(THEN_FAILS)), Some(Info::Unknown), "a failure, as without the copy");
+    let requests = asked(0);
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(requests.iter().any(|u| u.ends_with("&known=1") && ids.iter().all(|id| u.contains(id))), "{requests:?}");
+    assert!(requests.iter().any(|u| !u.contains("known") && !u.contains(id(READ_TODAY)) && ids[1..].iter().all(|id| u.contains(id))), "{requests:?}");
+    // The page opened again: the world that could not be answered is asked for, as after any failure.
+    let mut again = Infos::showing_old(&ctx);
+    ask_in_one_frame(&mut again, &ids);
+    until("asked again", || again.get(id(THEN_FAILS)).is_some());
+    assert!(asked(0).iter().any(|u| u.contains(id(THEN_FAILS))));
+
+    // Who keeps the first page it gets is given no older copy.
+    let ids = worlds(1);
+    let held = gate.locked();
+    let mut infos = Infos::new(&ctx);
+    ask_in_one_frame(&mut infos, &ids);
+    std::thread::sleep(delay() * 3);
+    assert!(ids.iter().all(|id| infos.get(id).is_none()));
+    drop(held);
+    until("the answer", || ids.iter().all(|id| infos.get(id).is_some()));
+    assert_eq!(asked(1).iter().filter(|u| u.contains("known")).count(), 0);
+
+    // A server that does not know the question waits for VRChat and answers in full: it is not asked a second time.
+    *COPIES.locked() = Some(Copies { knows: false, first: First::Answered, vrchat: Duration::ZERO, gate });
+    let ids = worlds(2);
+    let mut infos = Infos::showing_old(&ctx);
+    ask_in_one_frame(&mut infos, &ids);
+    until("the answer", || ids.iter().all(|id| infos.get(id).is_some()));
+    std::thread::sleep(delay() * 3);
+    let requests = asked(2);
+    assert_eq!(requests.len(), 1, "{requests:?}");
+
+    *COPIES.locked() = None;
+    *crate::worlds::STAND_IN.locked() = None;
+}
+
+/// A list whose first request fails has failed, and one closed meanwhile is done with: no second request, whether the
+/// server knows `known=1` or takes it for the ordinary question.
+#[test]
+fn a_list_that_failed_or_closed_at_its_first_request_sends_no_second() {
+    use crate::worlds::{Info, Infos};
+    let _turn = stand_in_turn();
+    let log = Arc::new(Log::default());
+    *crate::worlds::STAND_IN.locked() = Some(orbiters(log.clone()));
+    crate::worlds::forget_servers_for_test();
+    let run = orbiters_core::clock::now_ns() as u32;
+    let ctx = egui::Context::default();
+    let firsts = [First::Answered, First::TimesOut, First::Refused, First::Waits];
+    for (n, (first, knows)) in [true, false].into_iter().flat_map(|knows| firsts.map(|f| (f, knows))).enumerate() {
+        let gate = Arc::new(Mutex::new(()));
+        let held = (first == First::Waits).then(|| gate.locked());
+        *COPIES.locked() = Some(Copies { knows, first, vrchat: Duration::ZERO, gate: gate.clone() });
+        let tag = run.wrapping_add(n as u32);
+        // Five requests' worth, for four readers.
+        let ids: Vec<String> = (0..100).map(|n| format!("wrld_{}", uuid(n * 16 + STILL_PUBLIC, tag))).collect();
+        let mut infos = Infos::showing_old(&ctx);
+        ask_in_one_frame(&mut infos, &ids);
+        let wanted = if first == First::Waits {
+            until("each reader waits for its answer", || Arc::strong_count(&gate) == 2 + 4);
+            drop(infos);
+            (4, 0)
+        } else {
+            until("each has its answer, or failed", || ids.iter().all(|id| infos.answered(id).is_some()));
+            assert_eq!(infos.get(&ids[0]) == Some(Info::Unknown), first != First::Answered);
+            (5, if first == First::Answered && knows { 5 } else { 0 })
+        };
+        drop(held);
+        std::thread::sleep(Duration::from_millis(300));
+        let asked = asked_of(&log, tag);
+        let copies = asked.iter().filter(|u| u.contains("known=1")).count();
+        assert_eq!((copies, asked.len() - copies), wanted, "{first:?}, a server that knows known=1: {knows}");
+    }
+    *COPIES.locked() = None;
+    *crate::worlds::STAND_IN.locked() = None;
+}
+
+/// Bench: 20 cards of worlds Orbiters read more than a day ago, five times side by side: when the first and the last show.
+/// `WORLDS_BENCH_MS`: how long the whole answer takes Orbiters (21100: 20 worlds at VRChat's pace; 50000: VRChat needs 5 s
+/// a world); `WORLDS_BENCH_SERVER=old`: one that does not know `known=1`; `WORLDS_BENCH_CARDS=200`: a long list;
+/// `WORLDS_BENCH_FIRST=no`: the copies are not asked for first.
+#[test]
+#[ignore]
+fn old_worlds_bench() {
+    let _turn = stand_in_turn();
+    let ms = std::env::var("WORLDS_BENCH_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(21_100);
+    let knows = std::env::var("WORLDS_BENCH_SERVER").map_or(true, |v| v != "old");
+    let cards = std::env::var("WORLDS_BENCH_CARDS").ok().and_then(|v| v.parse().ok()).unwrap_or(20u32);
+    let first = std::env::var("WORLDS_BENCH_FIRST").map_or(true, |v| v != "no");
+    // The stand-in's pictures are made before anything is timed.
+    files();
+    let log = Arc::new(Log::default());
+    *crate::worlds::STAND_IN.locked() = Some(orbiters(log.clone()));
+    *COPIES.locked() = Some(Copies { knows, first: First::Answered, vrchat: Duration::from_millis(ms), gate: Arc::default() });
+    let run = orbiters_core::clock::now_ns() as u32;
+    let mut runs: Vec<_> = (0..5u32)
+        .map(|r| {
+            let ids: Vec<String> = (0..cards).map(|n| format!("wrld_{}", uuid(n * 16 + STILL_PUBLIC, run.wrapping_add(r)))).collect();
+            let ctx = egui::Context::default();
+            let mut infos = if first { crate::worlds::Infos::showing_old(&ctx) } else { crate::worlds::Infos::new(&ctx) };
+            ask_in_one_frame(&mut infos, &ids);
+            (ids, infos, Instant::now(), None, None)
+        })
+        .collect();
+    while runs.iter().any(|r| r.4.is_none()) {
+        for (ids, infos, began, first, last) in &mut runs {
+            let shown = ids.iter().filter(|id| matches!(infos.get(id), Some(crate::worlds::Info::Listed(_)))).count();
+            if shown > 0 {
+                first.get_or_insert(began.elapsed());
+            }
+            if shown == ids.len() {
+                last.get_or_insert(began.elapsed());
+            }
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    let ms = |t: Option<Duration>| t.unwrap().as_millis();
+    println!("whole answer {ms_whole} ms, knows known=1: {knows} | first card {:?} ms | last card {:?} ms", runs.iter().map(|r| ms(r.3)).collect::<Vec<_>>(), runs.iter().map(|r| ms(r.4)).collect::<Vec<_>>(), ms_whole = COPIES.locked().as_ref().unwrap().vrchat.as_millis());
+    std::thread::sleep(Duration::from_millis(500));
+    let requests: Vec<String> = log.take().into_iter().map(|(u, _)| u).filter(|u| u.contains("/maps/worlds?") && u.contains(&format!("{run:08x}"))).collect();
+    let at_once = requests.iter().filter(|u| u.contains("known=1")).count();
+    println!("{cards} cards of one list: {} requests that wait for VRChat, {at_once} with known=1", requests.len() - at_once);
+    *COPIES.locked() = None;
     *crate::worlds::STAND_IN.locked() = None;
 }

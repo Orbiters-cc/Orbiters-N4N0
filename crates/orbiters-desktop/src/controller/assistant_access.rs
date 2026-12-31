@@ -110,6 +110,19 @@ impl Controller {
         }
     }
 
+    /// The computer woke: what waited for its network is asked again now, and soon again after that ([`Grant::woke`]).
+    pub(super) fn features_woke(&self) {
+        let assistant = self.assistant_access.locked().grant.woke();
+        let core = self.addon_host.locked().clone();
+        let addon = core.is_some_and(|core| core.woke());
+        let sign_in = self.vrchat_woke();
+        for (asked, worker) in [(assistant, "account"), (addon, "addon-host"), (sign_in, super::scheduler::FIRST)] {
+            if asked {
+                self.rests.wake(worker);
+            }
+        }
+    }
+
     /// Another credential was installed (a sign-in, the same member's again after a refused one included): what the last one was
     /// refused is asked again now. (Another member starts from nothing; the VRChat sign-in's answers are each credential's own.)
     pub(super) fn features_signed_in(&self) {

@@ -183,6 +183,8 @@ pub enum ToClient {
     Show,
     /// Say whether you are up ([`crate::window_up`]).
     AreYouUp,
+    /// You did not come up and are ended: say where your own thread stands ([`crate::window_up::given_up`]).
+    GivenUp,
     /// Come to the front on this page of the app's (`"projects"`, where My Avatar is), as the menus around VRChat ask.
     ShowPage {
         page: String,
@@ -276,6 +278,10 @@ impl<'de> Deserialize<'de> for ToClient {
                     "are_you_up" => {
                         while map.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
                         ToClient::AreYouUp
+                    }
+                    "given_up" => {
+                        while map.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
+                        ToClient::GivenUp
                     }
                     "show_page" => ToClient::ShowPage { page: field!("page") },
                     "close" => {
@@ -1397,7 +1403,7 @@ impl Client {
                         break;
                     }
                 };
-                let urgent = matches!(msg, ToClient::Show | ToClient::AreYouUp | ToClient::ShowPage { .. } | ToClient::Close | ToClient::Notice { .. });
+                let urgent = matches!(msg, ToClient::Show | ToClient::AreYouUp | ToClient::GivenUp | ToClient::ShowPage { .. } | ToClient::Close | ToClient::Notice { .. });
                 match msg {
                     ToClient::SmoothingAck { id, revision } => {
                         let mut held = c.state.locked();
@@ -1466,6 +1472,7 @@ impl Client {
                         let c = c.clone();
                         crate::window_up::asked(move |stands| c.send(&ToService::WindowStands { stands }));
                     }
+                    ToClient::GivenUp => crate::window_up::given_up(),
                     ToClient::ShowPage { page } => {
                         *c.show_page.locked() = Some(page);
                         c.show.store(true, Ordering::Relaxed);
@@ -2252,7 +2259,7 @@ pub(crate) mod tests {
             s.osc_routes_live = vec![Live { id: 3, count: 9, rate: 2, values: vec![Value { address: "/knob".into(), came: "0.5".into(), ..Default::default() }], more: 1, waits: false }];
         }
         s.new_year_trial = true;
-        s.buddy = crate::state::BuddyStatus { left: true, waited: Some(0.5), ahead: true, game: true, ..Default::default() };
+        s.buddy = crate::state::BuddyStatus { left: true, waited: Some(0.5), ahead: true, game: true, heavy: true, ..Default::default() };
         s.video_refused = crate::state::VideoRefused { n: 2, why: "x".into() };
         s.reconstruct_when = vec![(PathBuf::from("C:/Captures/sample"), crate::state::MakeWhen::AfterVr)].into();
         s

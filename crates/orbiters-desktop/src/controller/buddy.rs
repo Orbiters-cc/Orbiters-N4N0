@@ -12,10 +12,16 @@ pub fn wanted(snap: &Snapshot) -> Option<&str> {
     (snap.settings.home.on_desktop || snap.buddy.ahead).then(|| crate::parts::on_home::on_home(snap)).flatten()
 }
 
-/// The person is in their headset: nobody sees the desktop. (Beside a game it stays out, on the taskbar: [`BuddyStatus::game`]. And a
-/// game or a film that fills a display its process sees by itself.)
+/// The person is in their headset, where nobody sees the desktop; or the computer has enough to do without it. (Beside a game it stays out,
+/// on the taskbar: [`BuddyStatus::game`]. And a game or a film that fills a display its process sees by itself.)
 pub fn rests(s: &Snapshot) -> bool {
-    s.steamvr.running
+    s.steamvr.running || makes_way(s)
+}
+
+/// The processor or the graphics card is under heavy load, and the person did not ask to see it all the same: with the switch that shows
+/// the one on Home beside VRChat.
+pub fn makes_way(s: &Snapshot) -> bool {
+    s.buddy.heavy && !s.settings.home.force_show
 }
 
 /// Whether it can be made ready before it is sent out.
@@ -51,6 +57,11 @@ impl super::Controller {
         self.buddy(|b| b.game = on);
     }
 
+    /// The computer has heavy work to do for others, or no more.
+    pub(crate) fn buddy_heavy(self: &Shared, on: bool) {
+        self.buddy(|b| b.heavy = on);
+    }
+
     /// Where Home has its place for it; nowhere while Home is not to be seen.
     pub(crate) fn buddy_door(self: &Shared, at: Option<BuddyDoor>) {
         self.buddy(|b| b.door = at);
@@ -71,7 +82,7 @@ impl super::Controller {
 
     /// Its process could not go on: the avatar is back on Home, which says so until it goes out again.
     pub(crate) fn buddy_fell(self: &Shared) {
-        self.buddy(|b| *b = BuddyStatus { door: b.door, fell: true, game: b.game, ..BuddyStatus::default() });
+        self.buddy(|b| *b = BuddyStatus { door: b.door, fell: true, game: b.game, heavy: b.heavy, ..BuddyStatus::default() });
         self.patch_settings(&serde_json::json!({ "home": { "on_desktop": false } }));
     }
 }

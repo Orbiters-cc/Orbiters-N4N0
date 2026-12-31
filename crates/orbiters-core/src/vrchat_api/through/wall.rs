@@ -64,15 +64,23 @@ impl Client {
     /// The picture at `served`: each address it is sent on to is checked as the first was, and what comes must be a picture.
     pub(super) fn picture_for(&mut self, mut served: Served) -> Result<Vec<u8>> {
         self.authenticated()?;
+        // Whether VRChat's API gave this address, just now.
+        let mut given = false;
         for _ in 0..HOPS {
             self.bare = !served.signed;
+            self.sent_on = given && !served.signed;
+            given = served.signed;
             let answered = self.request("images", "GET", served.url, None, None);
             self.bare = false;
             let r = answered?;
             if (200..300).contains(&r.status) {
                 return if r.body.len() <= PICTURE_MOST && is_picture(&r.body) { Ok(r.body) } else { Err(Error::InvalidResponse) };
             }
-            served = r.location.as_deref().and_then(Served::of).ok_or(Error::UnsafeUrl)?;
+            let to = r.location.ok_or(Error::UnsafeUrl)?;
+            served = Served::of(&to).ok_or_else(|| {
+                crate::vrchat_api::elsewhere(&to);
+                Error::UnsafeUrl
+            })?;
         }
         Err(Error::InvalidResponse)
     }
@@ -203,6 +211,39 @@ mod tests {
             "https://vrchat.com/api/1/image/file_a/1/256", "https://api.vrchat.cloud", "",
         ] {
             assert_eq!(Served::of(no), None, "{no}");
+        }
+    }
+
+    /// For another computer as for this one: a picture takes one turn, and none of it goes while VRChat's pause lasts.
+    #[test]
+    fn a_picture_for_another_computer_takes_one_turn() {
+        use crate::locks::*;
+        const API: &str = "https://api.vrchat.cloud/api/1/image/file_a/1/256";
+        for pause in [false, true] {
+            let (mut c, turns) = crate::vrchat_api::tests::storing("https://files.vrchat.cloud/a.png", None, pause);
+            let got = c.picture_for(Served::of(API).unwrap());
+            let turns = turns.locked();
+            if pause {
+                assert!(matches!(got, Err(Error::RateLimited(_))) && turns.len() == 1);
+            } else {
+                assert!(turns.len() == 2 && turns[0].1.is_some() && turns[0].1 == turns[1].1);
+            }
+        }
+    }
+
+    /// Only what the API itself gave goes without a turn: a store that sends a picture on to another is no way around the pace,
+    /// for this computer's own pictures and for another's.
+    #[test]
+    fn a_store_that_sends_a_picture_on_takes_a_turn() {
+        use crate::locks::*;
+        const API: &str = "https://api.vrchat.cloud/api/1/image/file_a/1/256";
+        let asks: [fn(&mut Client); 2] = [|c| drop(c.image(API)), |c| drop(c.picture_for(Served::of(API).unwrap()))];
+        for ask in asks {
+            let (mut c, turns) = crate::vrchat_api::tests::storing("https://files.vrchat.cloud/a.png", Some("https://assets.vrchat.com/a.png"), false);
+            ask(&mut c);
+            let turns = turns.locked();
+            assert_eq!(turns.len(), 3);
+            assert!(turns[0].1 == turns[1].1 && turns[2].1 > turns[1].1);
         }
     }
 

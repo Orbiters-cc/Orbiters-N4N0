@@ -13,8 +13,14 @@ pub(super) const HEALTHY: Duration = Duration::from_secs(40);
 /// The pause before a stream is opened again, once one that lived `lived` ended, however it ended (Astra 1214 #4): whether it
 /// delivered (a comment, a line, an event, a clean end) says nothing of its health, and only says how it is logged. Ends in a
 /// row of connections shorter than [`HEALTHY`] (`short`, counted here) double the pause from `first` up to `most`; one that
-/// lived [`HEALTHY`] starts over at `first`. What a connection delivers is handed on at once all the same.
+/// lived [`HEALTHY`] starts over at `first`. What a connection delivers is handed on at once all the same. Spread by chance over
+/// half to one and a half of that: when Orbiters restarts every stream ends in the same second, and not all come back in one.
 pub(super) fn retry_pause(short: &mut u32, lived: Duration, first: Duration, most: Duration) -> Duration {
+    orbiters_core::pipeline::jittered(even_pause(short, lived, first, most), orbiters_core::pipeline::random())
+}
+
+/// [`retry_pause`] before it is spread.
+fn even_pause(short: &mut u32, lived: Duration, first: Duration, most: Duration) -> Duration {
     if lived >= HEALTHY {
         *short = 0;
         return first;
@@ -218,14 +224,26 @@ mod tests {
         let (first, most) = (Duration::from_secs(2), Duration::from_secs(60));
         let mut short = 0;
         // Comment-only cuts, one-event resets: each lived a second.
-        let pauses: Vec<u64> = (0..8).map(|_| retry_pause(&mut short, Duration::from_secs(1), first, most).as_secs()).collect();
+        let pauses: Vec<u64> = (0..8).map(|_| even_pause(&mut short, Duration::from_secs(1), first, most).as_secs()).collect();
         assert_eq!(pauses, [2, 4, 8, 16, 32, 60, 60, 60]);
         // A long healthy stream, then a cut: soon again, and the count starts over.
-        assert_eq!(retry_pause(&mut short, Duration::from_secs(3600), first, most), first);
+        assert_eq!(even_pause(&mut short, Duration::from_secs(3600), first, most), first);
         assert_eq!(short, 0);
-        assert_eq!(retry_pause(&mut short, Duration::from_secs(39), first, most), first);
-        assert_eq!(retry_pause(&mut short, Duration::from_secs(39), first, most), first * 2);
-        assert_eq!(retry_pause(&mut short, HEALTHY, first, most), first);
+        assert_eq!(even_pause(&mut short, Duration::from_secs(39), first, most), first);
+        assert_eq!(even_pause(&mut short, Duration::from_secs(39), first, most), first * 2);
+        assert_eq!(even_pause(&mut short, HEALTHY, first, most), first);
+    }
+
+    /// Two hundred apps whose streams ended in the same second come back spread over about as long as the wait is, which stays as
+    /// long as it was on average.
+    #[test]
+    fn the_streams_of_many_apps_do_not_come_back_together() {
+        let first = Duration::from_secs(5);
+        let pauses: Vec<f64> = (0..200).map(|_| retry_pause(&mut 0, HEALTHY, first, first).as_secs_f64()).collect();
+        let (low, high) = pauses.iter().fold((f64::MAX, 0f64), |(l, h), p| (l.min(*p), h.max(*p)));
+        assert!(low >= 2.5 && high <= 7.5 && high - low > 4.0, "{low} to {high}");
+        let mean = pauses.iter().sum::<f64>() / 200.0;
+        assert!((4.4..5.6).contains(&mean), "{mean}");
     }
 
     #[test]

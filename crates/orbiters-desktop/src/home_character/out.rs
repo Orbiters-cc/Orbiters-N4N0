@@ -82,6 +82,11 @@ impl Host {
         self.out.away
     }
 
+    /// It is out, or would be, but that the computer has enough to do without it: Home says so, with the switch to see it all the same.
+    pub fn may_be_forced(&self, snap: &Snapshot) -> bool {
+        snap.settings.home.on_desktop && snap.buddy.heavy && !snap.steamvr.running
+    }
+
     /// It is on its way home.
     pub fn comes_home(&self) -> bool {
         self.out.comes

@@ -581,6 +581,11 @@ impl Controller {
         if beside { BESIDE } else { AT_REST }
     }
 
+    /// Whether the computer has heavy work to do for others, by the last points of the recording ([`crate::perf::load`]).
+    pub(crate) fn heavy_load(&self) -> bool {
+        self.recorder.locked().load.heavy()
+    }
+
     /// A point of the recording when one is due at a cadence of `every`: the processes, the whole computer, the graphics card and the
     /// loops' frame times. What was read, for a page that shows it; none when none was due, or when this look is only the one to count
     /// the next from.
@@ -591,10 +596,18 @@ impl Controller {
             return None;
         }
         let first = recorder.stale(now, every);
+        let over = recorder.before.as_ref().map(|b| now.saturating_duration_since(b.at));
         let gpu = recorder.graphics(now);
         let missing = recorder.gpu_missing();
         let mut machine = machine_now(&mut recorder.times, gpu.as_ref(), missing);
         let read = self.read_processes(&mut recorder, first, gpu.as_ref())?;
+        // What others ask of the computer: the avatar out on the desktop makes way for it. (Whichever card it is on: the one shown changes as
+        // the avatar's own memory goes.)
+        if let Some(over) = over {
+            let avatar: Vec<u32> = crate::children::running().into_iter().filter(|(_, role)| *role == super::buddy::ROLE).map(|(pid, _)| pid).collect();
+            let its = read.rows.iter().filter(|r| r.part && r.role == super::buddy::ROLE).map(|r| r.cpu_percent).sum::<f32>() / crate::perf::cores();
+            recorder.load.point(machine.cpu_percent.map(|c| (c - its).max(0.0)), gpu.as_ref().map(|g| g.of_others(&avatar)), over);
+        }
         // The whole card is the one shown beside VRChat, named (two cards are never added together).
         if let Some(card) = &read.card {
             machine.gpu_percent = Some(card.whole);
@@ -814,7 +827,7 @@ impl Controller {
     fn read_processes(&self, recorder: &mut crate::perf::recorder::Recorder, _first: bool, _gpu: Option<&crate::perf::gpu::GpuNow>) -> Option<Footprint> {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
         let system = recorder.system.get_or_insert_with(sysinfo::System::new);
-        system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks().with_cpu().with_memory());
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().without_tasks().with_cpu().with_memory()); // not on Windows
         let processes: Vec<(String, u32, f32, f32)> =
             system.processes().iter().map(|(pid, p)| (p.name().to_string_lossy().into_owned(), pid.as_u32(), p.cpu_usage(), p.memory() as f32 / (1024.0 * 1024.0))).collect();
         Some(footprint(processes.iter().map(|(n, pid, c, m)| Seen { name: n, pid: *pid, cpu: *c, memory: *m, ..Default::default() }), std::process::id(), &crate::children::running(), None))

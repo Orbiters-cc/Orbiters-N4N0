@@ -8,7 +8,7 @@ use orbiters_core::vr_start::OwnTool;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const EXE: &str = "VRCVideoCacher.exe";
+pub(crate) const EXE: &str = "VRCVideoCacher.exe";
 /// Its number on Steam's store.
 const STEAM_APP: u32 = crate::vr_tool_uninstall::CACHER;
 /// How long a person may take to confirm in Steam's window (Steam itself may have to start first).
@@ -120,13 +120,7 @@ fn register(tools: &mut Vec<OwnTool>, path: &Path) {
 
 /// Checks whether a process matching `exe_name` is currently running.
 fn process_running(exe_name: &str) -> bool {
-    let mut system = sysinfo::System::new();
-    system.refresh_processes_specifics(
-        sysinfo::ProcessesToUpdate::All,
-        true,
-        sysinfo::ProcessRefreshKind::nothing(),
-    );
-    system.processes().values().any(|p| p.name().eq_ignore_ascii_case(exe_name))
+    crate::perf::running::runs(&[exe_name])
 }
 
 /// Launches `exe` detached in its own directory (matching `vr_start::start`) and verifies it stays alive

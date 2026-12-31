@@ -147,6 +147,9 @@ pub struct Targets {
     pub streamer: Vec<Proc>,
 }
 
+/// The programs [`targets`] looks for.
+const MEANT: [&str; 4] = ["VRChat.exe", "vrmonitor.exe", "vrserver.exe", "VirtualDesktop.Streamer.exe"];
+
 fn named(exe: &Path, file: &str) -> bool {
     exe.file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(file))
 }
@@ -160,10 +163,10 @@ fn under(exe: &Path, folder: &str) -> bool {
 pub fn targets(all: &[Proc]) -> Targets {
     let pick = |f: &dyn Fn(&Proc) -> bool| all.iter().filter(|p| f(p)).cloned().collect::<Vec<_>>();
     Targets {
-        vrchat: pick(&|p| named(&p.exe, "VRChat.exe") && p.exe.parent().and_then(|d| d.file_name()).is_some_and(|d| d.to_string_lossy().eq_ignore_ascii_case("VRChat"))),
-        monitor: pick(&|p| named(&p.exe, "vrmonitor.exe") && under(&p.exe, "SteamVR")),
-        server: pick(&|p| named(&p.exe, "vrserver.exe") && under(&p.exe, "SteamVR")),
-        streamer: pick(&|p| named(&p.exe, "VirtualDesktop.Streamer.exe") && under(&p.exe, "Virtual Desktop Streamer")), // i18n: not shown (installation folder)
+        vrchat: pick(&|p| named(&p.exe, MEANT[0]) && p.exe.parent().and_then(|d| d.file_name()).is_some_and(|d| d.to_string_lossy().eq_ignore_ascii_case("VRChat"))),
+        monitor: pick(&|p| named(&p.exe, MEANT[1]) && under(&p.exe, "SteamVR")),
+        server: pick(&|p| named(&p.exe, MEANT[2]) && under(&p.exe, "SteamVR")),
+        streamer: pick(&|p| named(&p.exe, MEANT[3]) && under(&p.exe, "Virtual Desktop Streamer")), // i18n: not shown (installation folder)
     }
 }
 
@@ -304,10 +307,8 @@ struct Here;
 
 impl Machine for Here {
     fn processes(&self) -> Vec<Proc> {
-        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-        let mut system = System::new();
-        system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_exe(UpdateKind::Always));
-        system.processes().values().filter_map(|p| Some(Proc { pid: p.pid().as_u32(), started: p.start_time(), exe: p.exe()?.to_path_buf() })).collect()
+        // (No other program is asked anything: this is looked at four times a second while they close.)
+        crate::perf::running::programs_at(&MEANT).into_iter().map(|(p, exe)| Proc { pid: p.pid, started: p.started, exe }).collect()
     }
 
     fn ask_to_close(&self, p: &Proc) -> bool {

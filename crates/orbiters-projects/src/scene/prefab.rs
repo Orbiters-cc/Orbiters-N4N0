@@ -21,6 +21,7 @@ use super::model::{self, ImportSettings, Model};
 use super::yaml::{self, Ref, Value};
 use super::Limits;
 use anyhow::{bail, Context as _};
+use orbiters_core::app_log::fault;
 use orbiters_i18n::tr;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -418,12 +419,16 @@ impl<'a> Loader<'a> {
 
     fn read_text(&mut self, path: &Path) -> anyhow::Result<String> {
         let size = std::fs::metadata(path).with_context(|| tr!("{name} is missing", name = rel(self.assets, path)))?.len();
-        anyhow::ensure!(size <= self.limits.max_yaml_bytes, "{}", tr!("{name} is {size} MB, more than a preview reads", name = rel(self.assets, path), size = size >> 20));
+        anyhow::ensure!(
+            size <= self.limits.max_yaml_bytes,
+            fault("a file larger than is read, MB", Some((size >> 20) as i64), tr!("{name} is {size} MB, more than a preview reads", name = rel(self.assets, path), size = size >> 20)) // i18n: not shown (the log)
+        );
         let bytes = std::fs::read(path).with_context(|| tr!("reading {name}", name = rel(self.assets, path)))?;
         self.files.push(path.to_path_buf());
         let text = String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
         if !yaml::is_text(&text) {
-            bail!("{}", tr!("{name} is saved in Unity's binary format (Asset Serialization is not Force Text)", name = rel(self.assets, path)));
+            let binary = "a file in Unity's binary format"; // i18n: not shown (the log)
+            return Err(fault(binary, None, tr!("{name} is saved in Unity's binary format (Asset Serialization is not Force Text)", name = rel(self.assets, path))));
         }
         Ok(text)
     }

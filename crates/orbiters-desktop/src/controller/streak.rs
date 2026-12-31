@@ -105,14 +105,16 @@ pub(crate) fn passing_ureq(e: &ureq::Error) -> bool {
         // said too, once it lasted.
         #[cfg(not(any(target_os = "android", target_os = "linux")))]
         ureq::Error::NativeTls(_) => true,
+        // An answer cut in the middle of what was packed (60221: the first request after the computer woke).
+        ureq::Error::Decompress(..) => true,
         _ => false,
     }
 }
 
 /// An HTTP status that says no answer came from Orbiters itself: 0 (none at all, as the messages' requests say it), 502 to
-/// 504 from its proxy, 520 to 524 or 530 from Cloudflare's (production 12-12 and 12-13: "HTTP 522" while the server restarted).
+/// 504 from its proxy, 520 to 527 (525: no TLS with Orbiters' server, 60177) or 530 from Cloudflare's (production 12-12 and 12-13: "HTTP 522" while the server restarted).
 pub(crate) fn passing_status(status: u16) -> bool {
-    matches!(status, 0 | 502..=504 | 520..=524 | 530)
+    matches!(status, 0 | 502..=504 | 520..=527 | 530)
 }
 
 /// Whether a failure is this computer having no network at all (no name resolved, no route): never a problem of Orbiters'
@@ -156,6 +158,11 @@ pub(crate) fn unreached(e: &ureq::Error) -> bool {
     matches!(e, ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::ConnectionFailed | ureq::Error::HostNotFound | ureq::Error::BodyStalled)
 }
 
+/// [`unreached`] of any error.
+fn no_answer(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.downcast_ref::<ureq::Error>().is_some_and(unreached))
+}
+
 /// A request nobody waits for (Orbiters told something on the way out): a failure that is [`passing_ureq`] is a line of
 /// the log, any other a warning as [`OrLog::or_log`] says it (production 12-12..12-14: "Orbiters could not be told: HTTP:
 /// timed out" from computers going offline).
@@ -177,6 +184,8 @@ pub(crate) struct Quiet {
     outage: &'static std::sync::Mutex<Option<Instant>>,
     what: &'static str,
     streak: std::sync::Mutex<Streak>,
+    /// [`Quiet::warns_late`]: since when nothing answers, the last try, and whether it was said.
+    unanswered: std::sync::Mutex<Option<(Instant, Instant, bool)>>,
 }
 
 impl Quiet {
@@ -188,7 +197,7 @@ impl Quiet {
     }
 
     const fn with_outage(what: &'static str, outage: &'static std::sync::Mutex<Option<Instant>>) -> Self {
-        Self { what, outage, streak: std::sync::Mutex::new(Streak::new(LIVE_SAID_AFTER)) }
+        Self { what, outage, streak: std::sync::Mutex::new(Streak::new(LIVE_SAID_AFTER)), unanswered: std::sync::Mutex::new(None) }
     }
 
     #[cfg(test)]
@@ -223,6 +232,25 @@ impl Quiet {
     /// failure to today's.
     pub(crate) fn warns(&self, e: &anyhow::Error) -> bool {
         self.warns_at(Instant::now(), offline(e), passing(e))
+    }
+
+    /// [`Self::warns`] of a read that [`no_answer`] came to: once, after an hour of it, and only while VRChat answers (`others`), as the fault is
+    /// not this computer's connection then. (60276, 60277: a computer without one for an hour, which no error of its own calls offline.)
+    pub(crate) fn warns_late(&self, e: &anyhow::Error) -> bool {
+        self.warns_late_at(Instant::now(), e, orbiters_core::vrchat_api::answered_within(Duration::from_secs(5 * 60)))
+    }
+
+    fn warns_late_at(&self, now: Instant, e: &anyhow::Error, others: bool) -> bool {
+        use orbiters_core::locks::*;
+        if !no_answer(e) {
+            return self.warns(e);
+        }
+        let mut unanswered = self.unanswered.locked();
+        // (a computer that slept in between asked nothing)
+        let (since, _, said) = unanswered.filter(|u| now.saturating_duration_since(u.1) < STALE).unwrap_or((now, now, false));
+        let says = !said && others && !offline(e) && now.saturating_duration_since(since) >= Duration::from_secs(60 * 60);
+        *unanswered = Some((since, now, said || says));
+        says
     }
 
     /// [`Self::warns`] of a request's own error.
@@ -277,6 +305,7 @@ impl Quiet {
     /// Orbiters answered at `now`: true when the end of a streak that had been said was told.
     pub(crate) fn answered_at(&self, now: Instant) -> bool {
         use orbiters_core::locks::*;
+        *self.unanswered.locked() = None;
         let say = self.streak.locked().ended(now);
         let Say::Recovered { count, lasted } = say else { return false };
         orbiters_core::log_info!("{what}: working again after {count} failed tries over {lasted:?}", what = orbiters_core::app_log::Word(self.what), count = count, lasted = lasted);
@@ -369,18 +398,25 @@ mod tests {
     }
 
     /// Production 12-12..12-14 (issues cycle 2): 78 reports from 15 accounts were a computer offline, a timeout or Orbiters
-    /// restarting behind Cloudflare (522). Cloudflare's 520-524 and "no answer" (0) pass; this computer without a network is
+    /// restarting behind Cloudflare (522). Cloudflare's 520-527 and "no answer" (0) pass; this computer without a network is
     /// its own state.
     #[test]
     fn cloudflare_answers_and_no_answer_pass_and_an_offline_computer_is_its_own_state() {
-        for status in [0, 502, 503, 504, 520, 521, 522, 523, 524] {
+        for status in [0, 502, 503, 504, 520, 521, 522, 523, 524, 525, 526, 527] {
             assert!(passing_status(status), "{status}");
             assert!(passing(&api(status)) || status == 0, "{status}");
         }
-        for status in [400, 401, 403, 404, 409, 429, 500, 501, 505, 525, 526] {
+        for status in [400, 401, 403, 404, 409, 429, 500, 501, 505, 528] {
             assert!(!passing_status(status), "{status}");
         }
         assert!(passing(&ureq::Error::StatusCode(522).into()));
+        assert!(passing(&ureq::Error::Decompress("gzip", std::io::ErrorKind::UnexpectedEof.into()).into()), "60221");
+        let (timed_out, start) = (anyhow::Error::from(ureq::Error::Timeout(ureq::Timeout::Connect)).context("whoami"), Instant::now());
+        let said = |others| {
+            let quiet = isolated("whoami");
+            (0..=24).filter(|i| quiet.warns_late_at(start + Duration::from_secs(i * 300), &timed_out, others)).collect::<Vec<_>>()
+        };
+        assert_eq!((said(true), said(false)), (vec![12], vec![]), "60276: after an hour, once, and not of a computer without a connection");
         let no_host = || anyhow::Error::from(ureq::Error::Io(std::io::Error::from_raw_os_error(11001)));
         assert!(offline(&no_host()) && passing(&no_host()));
         assert!(offline(&ureq::Error::HostNotFound.into()));

@@ -87,17 +87,33 @@ fn put_back_player(tools: &Path) {
     }
 }
 
+/// Ends the programs that run from the file `exe`; whether there was one. (Only those of its name are asked where they are.)
+#[cfg(windows)]
+fn end_copies(exe: &Path) -> bool {
+    use orbiters_core::win_process;
+    let Some(name) = exe.file_name().map(|n| n.to_string_lossy()) else { return false };
+    let copies: Vec<_> = win_process::named(&[&name]).into_iter().filter(|p| win_process::file_of(p.pid).is_some_and(|file| from::same(&file, exe))).collect();
+    copies.iter().for_each(|p| _ = win_process::end(p.pid, p.created));
+    !copies.is_empty()
+}
+
+#[cfg(not(windows))]
+fn end_copies(exe: &Path) -> bool {
+    let mut system = sysinfo::System::new();
+    system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::Always)); // not on Windows
+    let mut any = false;
+    for p in system.processes().values().filter(|p| p.exe().is_some_and(|e| from::same(e, exe))) {
+        any = true;
+        p.kill();
+    }
+    any
+}
+
 /// Closes the copies of the program at `exe` that run (that file's alone). Whether none runs any more.
 fn stop(exe: &Path) -> bool {
     let until = Instant::now() + Duration::from_secs(8);
     loop {
-        let mut system = sysinfo::System::new();
-        system.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::Always));
-        let mut any = false;
-        for p in system.processes().values().filter(|p| p.exe().is_some_and(|e| from::same(e, exe))) {
-            any = true;
-            p.kill();
-        }
+        let any = end_copies(exe);
         if !any {
             return true;
         }

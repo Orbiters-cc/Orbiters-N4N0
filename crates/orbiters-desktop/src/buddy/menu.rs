@@ -5,34 +5,21 @@
 //! While a game runs it looks at no key, and not where the pointer is: its own window tells it what happens over it, and it closes by
 //! itself once the pointer has left it.
 
+use super::popup::{display, Heard, Painter, Popup, AROUND};
 use crate::backend::Ctl;
 use crate::pages::home::figure::BESIDE_A_GAME;
-use egui::{pos2, vec2, Align2, CursorIcon, Id, PointerButton, Rect, Sense, Ui, Vec2};
+use egui::{pos2, vec2, Align2, CursorIcon, Id, Rect, Sense, Ui, Vec2};
 use orbiters_buddy::windows::{Ask, Asker};
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::settings::HomeSettings;
 use orbiters_i18n::{mark, tr};
 use orbiters_ui::anim::{self, Spring};
-use orbiters_ui::software::Software;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, widgets};
-use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use windows::core::w;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, GetMonitorInfoW, MonitorFromPoint, ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST,
-};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, LoadCursorW, PeekMessageW, RegisterClassW, SetCursor, ShowWindow, UpdateLayeredWindow,
-    IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, PM_REMOVE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_SETCURSOR, WNDCLASSW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-};
+use windows::Win32::Foundation::RECT;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE, VK_LBUTTON, VK_RBUTTON};
 
 const GO_HOME: &str = mark("Go home");
 const STAY: &str = mark("Stay here");
@@ -51,10 +38,6 @@ const FAINT: f32 = 0.42;
 /// Beside a game: how long it stays after the pointer left it, and where none ever came.
 const LEFT_FOR: Duration = Duration::from_millis(1200);
 const WAITS_FOR: Duration = Duration::from_secs(8);
-/// (Windows' own number for it: its crate has it among the controls.)
-const WM_MOUSELEAVE: u32 = 0x02A3;
-/// Round the panel, for its shadow.
-const AROUND: f32 = 26.0;
 
 /// What it shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -207,37 +190,18 @@ pub fn open(at: [i32; 2], stays: bool, moved: bool, ctl: Ctl, asker: Asker) {
 }
 
 fn run(at: [i32; 2], mut stays: bool, mut moved: bool, ctl: &Ctl, asker: &Asker) -> anyhow::Result<()> {
-    let ctx = egui::Context::default();
-    crate::appearance::follow_in_plain_window(&ctl.view().settings, || {});
-    orbiters_ui::install(&ctx);
     let (area, scale) = display(at);
+    let mut painter = Painter::new(&ctl.view().settings, scale);
     let begun = Instant::now();
     let shows = |home: &HomeSettings, stays: bool, moved: bool, game: bool| Shows { size: home.desktop_size, stays, jumps: home.desktop_jumps, pushes: home.desktop_pushes, moved, game };
-    let mut frame = |painter: &mut Software, input: Heard, s: &Shows| {
-        let (w, h) = painter.size();
-        let size = vec2(w as f32, h as f32) / scale;
-        let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), size)), time: Some(begun.elapsed().as_secs_f64()), ..Default::default() };
-        raw.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(scale), ..Default::default() });
-        raw.events = input.events(scale);
-        orbiters_ui::follow(&ctx);
-        let (mut said, mut wide) = (None, Vec2::ZERO);
-        let mut full = ctx.run_ui(raw, |ui| (wide, said) = show(ui, pos2(AROUND, AROUND), s));
-        painter.set_textures(&mut full.textures_delta);
-        let made = ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
-        painter.paint(&made, full.pixels_per_point, egui::Color32::TRANSPARENT);
-        painter.free_textures(&mut full.textures_delta);
-        let hand = full.platform_output.cursor_icon == CursorIcon::PointingHand;
-        (wide, said, hand, full.viewport_output.get(&egui::ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay))
-    };
     // As large as its words need.
-    let mut painter = Software::new(8, 8);
     let snap = ctl.view();
     let now = shows(&snap.settings.home, stays, moved, snap.buddy.game);
-    let (size, ..) = frame(&mut painter, Heard::default(), &now);
+    let (size, _) = painter.frame(Heard::default(), |ui| show(ui, pos2(AROUND, AROUND), &now)).said;
     let px = [size.x + 2.0 * AROUND, size.y + 2.0 * AROUND].map(|n| (n * scale).ceil() as i32);
     let around = (AROUND * scale) as i32;
     let corner = placed(at, [px[0] - 2 * around, px[1] - 2 * around], area).map(|n| n - around);
-    painter.resize(px[0] as u32, px[1] as u32);
+    painter.resize(px);
     let mut popup = Popup::open(px, corner)?;
     let (mut next, mut last) = (Instant::now(), None);
     // (The click that opened it may be down still.)
@@ -245,11 +209,11 @@ fn run(at: [i32; 2], mut stays: bool, mut moved: bool, ctl: &Ctl, asker: &Asker)
     let mut over = None::<Instant>;
     loop {
         popup.pump();
-        let heard = HEARD.take();
+        let heard = Heard::take();
         let snap = ctl.view();
         // Beside it, or Escape: gone. It has no keyboard: it looks at the keys, and takes none. (Beside a game not even that.)
         let game = snap.buddy.game;
-        let at = if game { HOVER.get() } else { popup.cursor() };
+        let at = if game { Popup::hover() } else { popup.cursor() };
         if at.is_some() {
             over = Some(Instant::now());
         }
@@ -257,18 +221,18 @@ fn run(at: [i32; 2], mut stays: bool, mut moved: bool, ctl: &Ctl, asker: &Asker)
         let down = !game && [VK_LBUTTON, VK_RBUTTON].iter().any(|k| key(k.0));
         let beside = down && !was_down && at.is_none_or(|q| !Rect::from_min_size(pos2(AROUND, AROUND) * scale, size * scale).contains(q));
         was_down = down;
-        if left || beside || !game && key(VK_ESCAPE.0) || !snap.settings.home.on_desktop {
+        if left || beside || !game && key(VK_ESCAPE.0) || !snap.settings.home.on_desktop || crate::controller::buddy::rests(&snap) {
             return Ok(());
         }
         let now = shows(&snap.settings.home, stays, moved, game);
         let heard = Heard { at, ..heard };
         if heard.any() || last != Some((now, heard.at)) || Instant::now() >= next {
             last = Some((now, heard.at));
-            let (_, said, hand, again) = frame(&mut painter, heard, &now);
-            popup.show(painter.pixels(), hand);
-            next = Instant::now() + again.min(Duration::from_secs(60));
+            let made = painter.frame(heard, |ui| show(ui, pos2(AROUND, AROUND), &now).1);
+            popup.show(painter.pixels(), made.hand, 1.0);
+            next = Instant::now() + made.again.min(Duration::from_secs(60));
             let patch = |key: &str, to: serde_json::Value| ctl.patch_settings(serde_json::json!({ "home": { key: to } }));
-            match said {
+            match made.said {
                 None => {}
                 Some(Pressed::Size(k)) => patch("desktop_size", k.into()),
                 Some(Pressed::Jump(on)) => patch("desktop_jumps", on.into()),
@@ -297,177 +261,10 @@ fn key(k: u16) -> bool {
     unsafe { GetAsyncKeyState(i32::from(k)) < 0 }
 }
 
-/// The display `at` is on, without its taskbar, and its scale.
-fn display(at: [i32; 2]) -> (RECT, f32) {
-    // SAFETY: questions about a display.
-    unsafe {
-        let m = MonitorFromPoint(POINT { x: at[0], y: at[1] }, MONITOR_DEFAULTTONEAREST);
-        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let area = if GetMonitorInfoW(m, &mut info).as_bool() { info.rcWork } else { RECT { left: 0, top: 0, right: 1920, bottom: 1040 } };
-        let (mut x, mut y) = (96, 96);
-        let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut x, &mut y);
-        (area, (x as f32 / 96.0).clamp(1.0, 4.0))
-    }
-}
-
-/// What its window heard since the last look.
-#[derive(Clone, Copy, Debug, Default)]
-struct Heard {
-    at: Option<egui::Pos2>,
-    down: Option<egui::Pos2>,
-    up: Option<egui::Pos2>,
-}
-
-impl Heard {
-    fn any(&self) -> bool {
-        self.down.is_some() || self.up.is_some()
-    }
-    fn events(&self, scale: f32) -> Vec<egui::Event> {
-        let on = |q: egui::Pos2| (q.to_vec2() / scale).to_pos2();
-        let button = |q: egui::Pos2, pressed: bool| egui::Event::PointerButton { pos: on(q), button: PointerButton::Primary, pressed, modifiers: Default::default() };
-        let mut all = vec![self.at.map_or(egui::Event::PointerGone, |q| egui::Event::PointerMoved(on(q)))];
-        all.extend(self.down.map(|q| button(q, true)));
-        all.extend(self.up.map(|q| button(q, false)));
-        all
-    }
-}
-
-thread_local! {
-    static HEARD: RefCell<Heard> = const { RefCell::new(Heard { at: None, down: None, up: None }) };
-    static HAND: Cell<bool> = const { Cell::new(false) };
-    /// Where the pointer is over it, as its own window is told.
-    static HOVER: Cell<Option<egui::Pos2>> = const { Cell::new(None) };
-}
-
-unsafe extern "system" fn heard(h: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESULT {
-    let at = pos2(f32::from(b.0 as i16), f32::from((b.0 >> 16) as i16));
-    match m {
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_MOUSEMOVE => {
-            if HOVER.replace(Some(at)).is_none() {
-                let mut leaves = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
-                // SAFETY: this window is to be told when the pointer leaves it.
-                let _ = unsafe { TrackMouseEvent(&mut leaves) };
-            }
-            LRESULT(0)
-        }
-        WM_MOUSELEAVE => {
-            HOVER.set(None);
-            LRESULT(0)
-        }
-        WM_LBUTTONDOWN => {
-            HEARD.with_borrow_mut(|h| h.down = Some(at));
-            LRESULT(0)
-        }
-        WM_LBUTTONUP => {
-            HEARD.with_borrow_mut(|h| h.up = Some(at));
-            LRESULT(0)
-        }
-        WM_SETCURSOR => {
-            // SAFETY: Windows' own arrow and hand.
-            unsafe {
-                if let Ok(c) = LoadCursorW(None, if HAND.get() { IDC_HAND } else { IDC_ARROW }) {
-                    SetCursor(Some(c));
-                }
-            }
-            LRESULT(1)
-        }
-        // SAFETY: passed on as it came.
-        _ => unsafe { DefWindowProcW(h, m, a, b) },
-    }
-}
-
-/// Its window, with a picture of its own.
-struct Popup {
-    w: HWND,
-    dc: HDC,
-    map: HBITMAP,
-    bits: *mut u8,
-    size: [i32; 2],
-    at: [i32; 2],
-}
-
-impl Popup {
-    fn open(size: [i32; 2], at: [i32; 2]) -> anyhow::Result<Self> {
-        // SAFETY: this thread's own window and picture, let go of in `drop`.
-        unsafe {
-            let me = GetModuleHandleW(None)?;
-            // (A second time it is known already.)
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(heard), hInstance: me.into(), lpszClassName: w!("OrbitersBuddyMenu"), ..Default::default() }); // i18n: not shown (Win32 class)
-            let ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-            let h = CreateWindowExW(ex, w!("OrbitersBuddyMenu"), w!("Orbiters - N4N0"), WS_POPUP, at[0], at[1], size[0], size[1], None, None, Some(me.into()), None)?; // i18n: not shown
-            let screen = GetDC(None);
-            let dc = CreateCompatibleDC(Some(screen));
-            ReleaseDC(None, screen);
-            let head = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: size[0], biHeight: -size[1], biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() };
-            let mut bits = std::ptr::null_mut();
-            let map = match CreateDIBSection(Some(dc), &BITMAPINFO { bmiHeader: head, ..Default::default() }, DIB_RGB_COLORS, &mut bits, None, 0) {
-                Ok(map) => map,
-                Err(e) => {
-                    let _ = DeleteDC(dc);
-                    let _ = DestroyWindow(h);
-                    return Err(e.into());
-                }
-            };
-            SelectObject(dc, map.into());
-            Ok(Self { w: h, dc, map, bits: bits.cast(), size, at })
-        }
-    }
-
-    fn show(&mut self, rgba: &[u8], hand: bool) {
-        HAND.set(hand);
-        let n = (self.size[0] * self.size[1]) as usize * 4;
-        if rgba.len() < n {
-            return;
-        }
-        // SAFETY: `n` bytes were made in `open`, and are this window's alone.
-        let to = unsafe { std::slice::from_raw_parts_mut(self.bits, n) };
-        for (o, i) in to.as_chunks_mut::<4>().0.iter_mut().zip(rgba.as_chunks::<4>().0) {
-            *o = [i[2], i[1], i[0], i[3]];
-        }
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-        let (at, size, from) = (POINT { x: self.at[0], y: self.at[1] }, SIZE { cx: self.size[0], cy: self.size[1] }, POINT::default());
-        // SAFETY: as in `open`.
-        unsafe {
-            let _ = UpdateLayeredWindow(self.w, None, Some(&at), Some(&size), Some(self.dc), Some(&from), COLORREF(0), Some(&blend), ULW_ALPHA);
-            let _ = ShowWindow(self.w, SW_SHOWNOACTIVATE);
-        }
-    }
-
-    /// The pointer in its picture, where it is over it.
-    fn cursor(&self) -> Option<egui::Pos2> {
-        let mut q = POINT::default();
-        // SAFETY: a question.
-        unsafe { GetCursorPos(&mut q) }.ok()?;
-        let (x, y) = (q.x - self.at[0], q.y - self.at[1]);
-        ((0..self.size[0]).contains(&x) && (0..self.size[1]).contains(&y)).then(|| pos2(x as f32, y as f32))
-    }
-
-    fn pump(&self) {
-        let mut m = MSG::default();
-        // SAFETY: this thread's own messages.
-        unsafe {
-            while PeekMessageW(&mut m, Some(self.w), 0, 0, PM_REMOVE).as_bool() {
-                DispatchMessageW(&m);
-            }
-        }
-    }
-}
-
-impl Drop for Popup {
-    fn drop(&mut self) {
-        // SAFETY: made in `open`, on this thread.
-        unsafe {
-            let _ = DeleteDC(self.dc);
-            let _ = DeleteObject(self.map.into());
-            let _ = DestroyWindow(self.w);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbiters_ui::software::Software;
 
     /// The menu as its window shows it, over a plain ground, for whoever looks at it: `ORBITERS_MENU_LOOK` names a folder
     /// (`ORBITERS_LANGUAGE` the language). Opens nothing.

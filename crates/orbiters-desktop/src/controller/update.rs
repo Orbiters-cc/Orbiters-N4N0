@@ -442,6 +442,24 @@ fn download_failure_is_new(said: &mut std::collections::BTreeSet<(String, String
     said.insert((version.to_string(), format!("{step}: {cause}")))
 }
 
+/// Which addresses a download was asked of and what answered there, for the log: only the source's words and numbers.
+struct AskedOf<'a>(&'a [orbiters_update::net::Asked]);
+
+impl std::fmt::Display for AskedOf<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (i, a) in self.0.iter().enumerate() {
+            write!(f, "{}{} ({}, {}) brought {} bytes", if i == 0 { "" } else { ", then " }, a.from, a.server, if a.ray { "cf-ray" } else { "no cf-ray" }, a.brought)?; // i18n: not shown (the log)
+        }
+        Ok(())
+    }
+}
+
+impl orbiters_core::app_log::Plain for AskedOf<'_> {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
 /// The one writer of a version's setup, while it lives.
 struct Writer(String);
 
@@ -991,7 +1009,7 @@ impl Controller {
                 Err(e) => {
                     // Offline, a timeout, a restart (production 12-12..12-14: "updates: …: HTTP 503", "os 11001"): a line of
                     // the log; a warning once that lasted, or for anything else (a signature that does not check out).
-                    if UPDATES_FEED.warns(&e) {
+                    if UPDATES_FEED.warns_late(&e) {
                         log_warn!("updates: {file}: {e:#}", file = file, e = e);
                     } else {
                         log_info!("updates: {file}: {e:#}", file = file, e = e);
@@ -1206,10 +1224,11 @@ impl Controller {
                     return;
                 }
                 // Where it failed, and what (production 574: "updates: NotFound (os 2)" said no step).
-                if download_failure_is_new(&mut DOWNLOADS_SAID.locked(), &version, step.0, &orbiters_core::app_log::Plain::plain(&e)) {
-                    log_warn!("updates: {step}, HTTP {status}, {have}/{size} bytes, partial {partial}, resumed {resumed}, {ms} ms: {e:#}",
+                // (A computer without a network goes on from the part at the next look: 60222, 60246.)
+                if !super::streak::offline(&e) && download_failure_is_new(&mut DOWNLOADS_SAID.locked(), &version, step.0, &orbiters_core::app_log::Plain::plain(&e)) {
+                    log_warn!("updates: {step}, HTTP {status}, {have}/{size} bytes, partial {partial}, resumed {resumed}, {asked}, {ms} ms: {e:#}",
                         step = orbiters_core::app_log::Word(step.0), status = transfer.status.unwrap_or(0), have = transfer.received, size = release.installer.size,
-                        partial = transfer.partial, resumed = transfer.resumed, ms = started.elapsed().as_millis(), e = e);
+                        partial = transfer.partial, resumed = transfer.resumed, asked = AskedOf(&transfer.asked), ms = started.elapsed().as_millis(), e = e);
                 } else {
                     log_info!("updates: {step} again, HTTP {status}, {have}/{size} bytes, {ms} ms", // i18n: not shown (a log's line)
                         step = orbiters_core::app_log::Word(step.0), status = transfer.status.unwrap_or(0), have = transfer.received, size = release.installer.size, ms = started.elapsed().as_millis());
@@ -1225,6 +1244,9 @@ impl Controller {
                     mine
                 });
                 return;
+            }
+            if transfer.asked.len() > 1 {
+                log_info!("updates: {version} came from elsewhere: {asked}", version = version, asked = AskedOf(&transfer.asked)); // i18n: not shown (a log's line)
             }
         }
         // Its note and the cleanup, one download at a time, with the note as it is now.

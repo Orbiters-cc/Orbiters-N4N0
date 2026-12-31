@@ -17,9 +17,11 @@ mod facts;
 pub mod gpu;
 pub mod held;
 pub mod live;
+pub mod load;
 pub mod own;
 pub mod recorder;
 pub mod report;
+pub mod running;
 #[cfg(test)]
 mod tests;
 
@@ -378,89 +380,14 @@ pub struct Raw {
     pub priority: i32,
 }
 
-/// Every Windows process now. The buffer Windows fills is made for the call and given back after it (batch 1237: kept, it was
-/// 1 MB of the service at rest): never zeroed, only what Windows writes of it is ever memory. Its size is kept, so that one call does.
+/// Every Windows process now; none of them is opened for it.
 #[cfg(windows)]
 fn scan_raw() -> Vec<Raw> {
-    use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
-    // SYSTEM_PROCESS_INFORMATION, 64-bit Windows, as far as the I/O counters.
-    #[repr(C)]
-    struct Info {
-        next: u32,
-        threads: u32,
-        private_working: i64,
-        _hard_faults: u32,
-        _threads_peak: u32,
-        _cycles: u64,
-        created: i64,
-        user: i64,
-        kernel: i64,
-        name_bytes: u16,
-        _name_max: u16,
-        name: *const u16,
-        priority: i32,
-        pid: usize,
-        _parent: usize,
-        _handles: u32,
-        _session: u32,
-        _key: usize,
-        _peak_virtual: usize,
-        _virtual: usize,
-        _page_faults: u32,
-        _peak_working: usize,
-        working: usize,
-        _quota: [usize; 4],
-        _pagefile: usize,
-        _peak_pagefile: usize,
-        private: usize,
-        _read_ops: i64,
-        _write_ops: i64,
-        _other_ops: i64,
-        read: i64,
-        write: i64,
-    }
-    static WORDS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(128 * 1024);
-    for _ in 0..4 {
-        let mut needed = 0u32;
-        let words = WORDS.load(std::sync::atomic::Ordering::Relaxed);
-        let mut buffer = Vec::<u64>::with_capacity(words);
-        // SAFETY: the buffer has room for as much as said, and is aligned for the system's own structures.
-        let status = unsafe { NtQuerySystemInformation(SystemProcessInformation, buffer.as_mut_ptr().cast(), (words * 8) as u32, &mut needed) };
-        if status.is_ok() {
-            let mut out = Vec::with_capacity(512);
-            let base = buffer.as_ptr().cast::<u8>();
-            let mut at = 0usize;
-            loop {
-                // SAFETY: each entry's offset comes from the one before, within what the system filled.
-                let info = unsafe { &*base.add(at).cast::<Info>() };
-                let name = if info.name.is_null() || info.name_bytes == 0 {
-                    String::new()
-                } else {
-                    // SAFETY: the system's own text, of the length it says, inside the buffer.
-                    String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(info.name, info.name_bytes as usize / 2) })
-                };
-                out.push(Raw {
-                    pid: info.pid as u32,
-                    name,
-                    created: info.created,
-                    cpu: (info.user + info.kernel).max(0) as u64,
-                    working: info.working as u64,
-                    private_working: info.private_working.max(0) as u64,
-                    private: info.private as u64,
-                    read: info.read.max(0) as u64,
-                    write: info.write.max(0) as u64,
-                    threads: info.threads,
-                    priority: info.priority,
-                });
-                if info.next == 0 {
-                    return out;
-                }
-                at += info.next as usize;
-            }
-        }
-        WORDS.store((needed as usize / 8).max(words) + 16 * 1024, std::sync::atomic::Ordering::Relaxed);
-    }
-    Vec::new()
+    let raw = |p: orbiters_core::win_process::Process| Raw {
+        pid: p.pid, name: p.name, created: p.created, cpu: p.cpu, working: p.working, private_working: p.private_working,
+        private: p.private, read: p.read, write: p.write, threads: p.threads, priority: p.priority,
+    };
+    orbiters_core::win_process::all().into_iter().map(raw).collect()
 }
 
 /// Activity Monitor's Memory is physical footprint, including compressed pages and

@@ -171,7 +171,7 @@ struct Current {
     /// The file shown or loading, and when it was written.
     file: Option<(PathBuf, SystemTime)>,
     /// A file loading, and the scene (GUID) it shows.
-    loading: Job<Result<(Scene, String), String>>,
+    loading: Job<anyhow::Result<(Scene, String)>>,
     scene: Option<Scene>,
     /// The file `scene` is of while it rests ([`Current::rest`]).
     rested: Option<(PathBuf, SystemTime)>,
@@ -518,7 +518,7 @@ impl Previews {
                     if built {
                         native::touch(&owner, &guid);
                     }
-                    preview_gpu::load(&device, &queue, pipelines, &path).map(|s| (s, guid)).map_err(|e| format!("{e:#}"))
+                    preview_gpu::load(&device, &queue, pipelines, &path).map(|s| (s, guid))
                 };
                 if fixture.is_some() {
                     // Screenshots wait for it.
@@ -561,11 +561,14 @@ impl Previews {
                     c.error = None;
                 }
                 Err(e) => {
-                    log_warn!("project preview: {e}", e = e);
+                    // (a kind is the log's: its words are in the text already)
+                    let shown: Vec<String> = e.chain().filter(|c| !c.is::<orbiters_core::app_log::Fault>()).map(ToString::to_string).collect();
+                    let e = orbiters_core::app_log::readable(e);
+                    log_warn!("project preview: {e:#}", e = e);
                     if c.scene.as_ref().is_some_and(Scene::resting) {
                         c.scene = None;
                     }
-                    c.error = Some(e);
+                    c.error = Some(shown.join(": "));
                 }
             }
         }

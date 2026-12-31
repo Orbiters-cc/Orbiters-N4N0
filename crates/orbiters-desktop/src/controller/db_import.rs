@@ -9,7 +9,7 @@
 
 use super::{Controller, Shared};
 use crate::parts::db_import::{Ask, Card, CardState, FileState, Imported, No, Once, Removing, Status, Tool, Why};
-use orbiters_core::app_log::OrLog as _;
+use orbiters_core::app_log::{OrLog as _, Word};
 use orbiters_core::foreign;
 use orbiters_core::history_import as hi;
 use orbiters_core::history_store as hs;
@@ -520,11 +520,11 @@ impl Controller {
                 let why = match failed {
                     hi::Failed::NoRoom(needed) => Why::NoRoom(needed),
                     hi::Failed::Unreadable(why) => {
-                        orbiters_core::log_warn!("history: {tool} could not be read ({why})", tool = of, why = why); // i18n: not shown (the log)
+                        orbiters_core::log_warn!("history: {tool} could not be read ({why})", tool = Word(of), why = Word(why)); // i18n: not shown (the log)
                         Why::Unreadable
                     }
                     hi::Failed::Refused(no) => {
-                        orbiters_core::log_warn!("history: {tool} was not imported ({why})", tool = of, why = no.word()); // i18n: not shown (the log)
+                        orbiters_core::log_warn!("history: {tool} was not imported ({why})", tool = Word(of), why = Word(no.word())); // i18n: not shown (the log)
                         if no == No::Unreadable { Why::Unreadable } else { Why::Refused(no) }
                     }
                     hi::Failed::Store | hi::Failed::Stopped => Why::Store,

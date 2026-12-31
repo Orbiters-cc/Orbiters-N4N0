@@ -18,7 +18,7 @@ fn lounge() -> Place {
 
 /// The sample's friends, and VRChat not running.
 fn snap() -> Snapshot {
-    let mut s = Snapshot::default();
+    let mut s = Snapshot::new(Default::default());
     s.launcher = orbiters_core::launcher::sample().into();
     s
 }

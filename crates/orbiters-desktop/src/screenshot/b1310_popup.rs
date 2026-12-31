@@ -35,7 +35,7 @@ fn id(n: u32) -> String {
 
 /// The sample's friends, the account in a world of its own, two social cards up.
 fn snap() -> Snapshot {
-    let mut s = Snapshot::default();
+    let mut s = Snapshot::new(Default::default());
     let mut list = orbiters_core::launcher::sample();
     list.game = Game::Running(LaunchMode::Desktop);
     let place = list.friends[0].whereabouts.clone();
@@ -96,7 +96,7 @@ fn cases(s: &Snapshot) -> Vec<DesktopNotice> {
 fn put(ui: &Ui, n: usize, deck: &mut Deck, i: usize, d: &Dress, behind: Option<Color32>, at: Pos2) {
     let layer = LayerId::new(Order::Tooltip, Id::unique(("b1310-card", n)));
     ui.ctx().set_transform_layer(layer, TSTransform::from_translation(at - CANVAS.to_pos2()));
-    let p = ui.ctx().layer_painter(layer).with_clip_rect(Rect::from_min_size(Pos2::ZERO, CANVAS));
+    let p = orbiters_ui::front::painter(ui.ctx(), layer).with_clip_rect(Rect::from_min_size(Pos2::ZERO, CANVAS));
     let card: &mut Card = &mut deck.cards[i];
     if let (Some(tone), Some(behind)) = (&d.tone, behind) {
         // What Windows draws there.
@@ -132,7 +132,7 @@ fn after(ui: &Ui, all: Vec<DesktopNotice>, s: &Snapshot, d: &Dress, pointed: boo
 /// Over the page, once it is drawn.
 pub(super) fn paint_overlay(ui: &mut Ui, name: &str) {
     let screen = ui.ctx().content_rect();
-    let ground = ui.ctx().layer_painter(LayerId::new(Order::Foreground, Id::unique("b1310-ground")));
+    let ground = orbiters_ui::front::painter(ui.ctx(), LayerId::new(Order::Foreground, Id::unique("b1310-ground")));
     let s = snap();
     let look = orbiters_core::appearance::AppearanceSettings::default();
     if name == "b1222-desktop-notify" {

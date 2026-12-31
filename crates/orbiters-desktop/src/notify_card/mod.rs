@@ -14,14 +14,15 @@ mod blur;
 #[cfg(windows)]
 mod host;
 #[cfg(all(test, windows))]
-mod look;
+mod over_windows;
 #[cfg(windows)]
 pub use host::{start, Door};
 
 use crate::desktop_notify::{joins, says_of, DesktopNotice, Face, Faces, Handle, Says, MAX_CARDS};
 use crate::shared_marks;
 use crate::state::Snapshot;
-use egui::{pos2, vec2, Align, Color32, ColorImage, Galley, Painter, Pos2, Rect, TextureHandle, Vec2};
+use egui::epaint::Primitive;
+use egui::{pos2, vec2, Align, ClippedPrimitive, Color32, ColorImage, Galley, Painter, Pos2, Rect, TextureHandle, TextureId, Vec2};
 use orbiters_core::appearance::AppearanceSettings;
 use orbiters_ui::anim::Spring;
 use orbiters_ui::glass::Tuning;
@@ -110,6 +111,22 @@ impl Dress {
 
     fn wear<R>(&self, f: impl FnOnce() -> R) -> R {
         theme::in_tokens(&self.tokens, || looks::with(self.looks, f))
+    }
+
+    /// `drawn` in the one colour of a theme that has only one, as a page's own colours are when it is drawn; pictures keep theirs.
+    pub fn in_theme(&self, drawn: &mut [ClippedPrimitive]) {
+        if !matches!(self.looks.theme, looks::Theme::Retro { .. }) {
+            return;
+        }
+        looks::with(self.looks, || {
+            for one in drawn {
+                if let Primitive::Mesh(mesh) = &mut one.primitive {
+                    if mesh.texture_id == TextureId::default() {
+                        mesh.vertices.iter_mut().for_each(|v| v.color = orbiters_ui::retro::mapped(v.color));
+                    }
+                }
+            }
+        });
     }
 
     /// The outline of a piece whose corners are as round as `r` says (a circle's radius each, from the top left on).
@@ -526,14 +543,13 @@ fn block(p: &Painter, d: &Dress, says: &Says) -> Block {
 
 fn label(p: &Painter, handle: &Handle) -> Arc<Galley> {
     let mut job = Txt::new(handle.label, WORDS).weight(weight::SEMIBOLD).line_height(15.0).color(theme::on_accent()).job(HANDLE_W.1 - 20.0);
-    // (As short as two lines let it be: the wide one is for a long word.)
-    let whole = p.layout_job(job.clone()).size().x;
-    if whole > 78.0 && handle.label.contains(' ') {
-        job.wrap.max_width = 78.0;
-    }
     job.wrap.max_rows = 2;
     job.halign = Align::Center;
-    p.layout_job(job)
+    // (Narrow where two lines let it be: the wide one is for a long word.)
+    let mut narrow = job.clone();
+    narrow.wrap.max_width = 78.0;
+    let narrow = p.layout_job(narrow);
+    if narrow.elided || narrow.rows.iter().take(narrow.rows.len() - 1).any(|r| !r.text().ends_with(' ')) { p.layout_job(job) } else { narrow }
 }
 
 /// How wide a label is, laid around a middle of nought.
@@ -582,10 +598,17 @@ impl Card {
 
         let plate_line = d.outline(plate, corners);
         let handle_line = handle.map(|r| d.outline(r, [INNER, CORNER, CORNER, INNER]));
-        shade(p, &plate_line);
-        if let Some(line) = &handle_line {
-            // (Not on the plate, which is seen through.)
-            shade(&p.with_clip_rect(Rect::everything_right_of(plate.right())), line);
+        // One shadow for the two once they stand together: where theirs met there was an edge.
+        let together = handle.map_or(0.0, |r| 1.0 - part_of(r.left() - plate.right(), SLIT, 20.0));
+        if together < 1.0 {
+            shade(p, &plate_line, 1.0 - together);
+            if let Some(line) = &handle_line {
+                // (Not on the plate, which is seen through.)
+                shade(&p.with_clip_rect(Rect::everything_right_of(plate.right())), line, 1.0 - together);
+            }
+        }
+        if let Some(r) = handle.filter(|_| together > 0.0) {
+            shade(p, &d.outline(plate.union(r), [CORNER; 4]), together);
         }
         self.plate(p, d, &plate_line);
         let beside = pos2(plate.left() + LEFT + faces, plate.top() + closed * 0.5);
@@ -742,14 +765,14 @@ fn rim(p: &Painter, line: &[Pos2], wide: f32, strength: impl Fn(Vec2) -> f32) {
 }
 
 /// The shadow a piece throws, around it alone: under a plate that is seen through it would only make it darker.
-fn shade(p: &Painter, line: &[Pos2]) {
+fn shade(p: &Painter, line: &[Pos2], strength: f32) {
     const SPREAD: f32 = 18.0;
     const LOW: f32 = 4.0;
     // Out from the edge, where there is `share` of it.
     let steps: Vec<(f32, f32)> = (0..=9).map(|i| i as f32 * SPREAD / 9.0).map(|x| (x, x)).collect();
     bands(p, line, &steps, |n, x| {
         let from = (x - n.y * LOW + 1.0) / SPREAD;
-        theme::black(0.24 * (1.0 - from.clamp(0.0, 1.0)).powi(2) * if x >= SPREAD { 0.0 } else { 1.0 })
+        theme::black(0.24 * strength * (1.0 - from.clamp(0.0, 1.0)).powi(2) * if x >= SPREAD { 0.0 } else { 1.0 })
     });
 }
 

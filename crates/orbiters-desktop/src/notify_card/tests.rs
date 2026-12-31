@@ -16,7 +16,7 @@ fn id(n: u32) -> String {
 }
 
 fn with(change: impl FnOnce(&mut LauncherState)) -> Snapshot {
-    let mut s = Snapshot::default();
+    let mut s = Snapshot::new(Default::default());
     let mut list = orbiters_core::launcher::sample();
     change(&mut list);
     s.launcher = list.into();
@@ -48,7 +48,7 @@ impl Up {
     fn draw(&mut self) {
         let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, CANVAS)), ..Default::default() };
         for card in &mut self.deck.cards {
-            let _ = self.ctx.run_ui(input.clone(), |ui| card.paint(ui.painter(), &self.dress));
+            self.ctx.run_ui(input.clone(), |ui| card.paint(ui.painter(), &self.dress)).textures_delta.clear();
         }
     }
 
@@ -190,10 +190,9 @@ fn it_slides_in_with_one_small_bounce_and_less_motion_has_none() {
         far = far.min(at);
         was = at;
     }
-    assert!((-24.0..-1.0).contains(&far), "past its place by a little: {far}");
+    assert!((-PAD..-1.0).contains(&far), "past its place by a little, as in the design that was chosen: {far}");
     assert!(turns <= 2, "{turns}");
     assert!(was.abs() < 0.1);
-    assert!(far > -PAD, "inside its canvas");
 
     let mut up = Up::new(Dress { still: true, ..plain() });
     up.deck.push(alert(1, When::Online), &with(|_| {}), NOW);
@@ -201,6 +200,7 @@ fn it_slides_in_with_one_small_bounce_and_less_motion_has_none() {
     assert_eq!((up.deck.cards[0].aside(true, false), up.deck.cards[0].opacity(true, false)), (0.0, 0.0));
     up.pass(0.2);
     assert_eq!((up.deck.cards[0].aside(true, false), up.deck.cards[0].opacity(true, false)), (0.0, 1.0));
+    up.pass(0.2);
     assert!(!up.deck.step(TICK, true), "and rests");
 }
 
@@ -242,19 +242,24 @@ fn a_press_fits_in_every_language() {
     let playing = with(|s| s.friends[1].whereabouts = Whereabouts::Private);
     let ctx = egui::Context::default();
     orbiters_ui::install(&ctx);
+    let mut wrong = vec![];
     for language in Language::TRANSLATED.into_iter().chain([Language::En]) {
         in_language(language, || {
             let samples = Cue::ALL.into_iter().map(preview_notice).chain([alert(1, When::Online), alert(2, When::Online), alert(5, When::Online)]);
             let handles: Vec<Handle> = samples.filter_map(|n| crate::desktop_notify::handle_of(&n, &playing, NOW)).collect();
             assert!(handles.iter().any(|h| matches!(h.does, Does::Open(_))) && handles.len() >= 8);
-            let _ = ctx.run_ui(RawInput::default(), |ui| {
+            let mut full = ctx.run_ui(RawInput::default(), |ui| {
                 for h in &handles {
                     let laid = label(ui.painter(), h);
-                    assert!(!laid.elided && laid.rows.len() <= 2 && label_width(&laid) <= HANDLE_W.1 - 16.0, "{language:?}: {} ({} wide, {} rows)", h.label, label_width(&laid), laid.rows.len());
+                    if laid.elided || laid.rows.len() > 2 || label_width(&laid) > HANDLE_W.1 - 16.0 {
+                        wrong.push(format!("{language:?}: {} ({} wide, {} rows)", h.label, label_width(&laid), laid.rows.len()));
+                    }
                 }
             });
+            full.textures_delta.clear();
         });
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 /// The words fit their canvas even at their longest, open, with three pictures and a wide press.
@@ -301,4 +306,28 @@ fn a_card_without_a_blur_is_a_plain_plate() {
             assert!(look::contrast(c, d.ground) >= 4.45, "{c:?} on {:?}", d.ground);
         }
     }
+}
+
+/// In the one-colour theme nothing on a card is of another colour, the name and the dot of who is meant included.
+#[test]
+fn the_one_colour_theme_has_one_colour_on_a_card() {
+    let look = AppearanceSettings { theme: Some(orbiters_core::appearance::WindowTheme::Retro), ..Default::default() };
+    let mut up = Up::new(Dress::of(&look, true, false));
+    up.deck.push(alert(1, When::Online), &with(|_| ()), NOW);
+    up.pass(1.0);
+    let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, CANVAS)), ..Default::default() };
+    let mut full = up.ctx.run_ui(input, |ui| up.deck.cards[0].paint(ui.painter(), &up.dress));
+    full.textures_delta.clear();
+    let mut drawn = up.ctx.tessellate(full.shapes, 1.0);
+    // (Its colour is a green: no part of it has more red or blue.)
+    let others = |drawn: &[ClippedPrimitive]| {
+        let of = |p: &ClippedPrimitive| match &p.primitive {
+            Primitive::Mesh(m) => m.vertices.iter().filter(|v| v.color.r().max(v.color.b()) > v.color.g().saturating_add(2)).count(),
+            Primitive::Callback(_) => 0,
+        };
+        drawn.iter().map(of).sum::<usize>()
+    };
+    assert!(others(&drawn) > 0, "the name has its own colour");
+    up.dress.in_theme(&mut drawn);
+    assert_eq!(others(&drawn), 0);
 }

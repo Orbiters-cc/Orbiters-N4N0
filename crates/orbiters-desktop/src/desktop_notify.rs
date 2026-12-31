@@ -312,7 +312,7 @@ fn alert_words(n: &DesktopNotice, known: &[Option<&Friend>], live: bool) -> (Str
     let shared = most.map(|(many, world)| if many == names.len() {
         tr!("All in {world}", world = world)
     } else {
-        fill(&tr_n("{count} in {world}", "{count} in {world}", many as u64), &[("world", world)])
+        fill(&tr_n("{count} in {world}", "{count} in {world}", many as u64), &[("world", &world)])
     });
     (title, dotted([Some(what), shared]))
 }
@@ -323,7 +323,7 @@ fn icon(kind: NotifyKind) -> &'static str {
         NotifyKind::Boop => icons::HAND_WAVING,
         NotifyKind::Invite => icons::PAPER_PLANE_TILT,
         NotifyKind::InviteRequest => icons::ENVELOPE_SIMPLE,
-        NotifyKind::FriendAlert => icons::BELL,
+        NotifyKind::FriendAlert => icons::USERS,
         NotifyKind::GroupPhoto => icons::CAMERA,
         NotifyKind::WantToPlay => icons::GAME_CONTROLLER,
         NotifyKind::SentInvite | NotifyKind::SentRequest => icons::CHECK_CIRCLE,
@@ -372,10 +372,6 @@ fn bound(s: &Snapshot, action: Action) -> Action {
 /// VRChat can be started, or sent somewhere.
 fn plays(s: &Snapshot) -> bool {
     s.launcher.possible.play && !matches!(s.launcher.game, Game::NotInstalled | Game::NoEngine)
-}
-
-fn runs(s: &Snapshot) -> bool {
-    matches!(s.launcher.game, Game::Running(_) | Game::Starting(_))
 }
 
 /// Into `place` by the launcher's own ways: the VRChat that runs or starts is sent there, else one starts in it.
@@ -478,7 +474,7 @@ pub fn handle_of(n: &DesktopNotice, s: &Snapshot, now: i64) -> Option<Handle> {
             let asks = f.presence == Presence::InGame && live(s) && s.launcher.possible.request_invite && f.request_ready_at.is_none_or(|at| at <= now);
             if asks {
                 let action = bound(s, Action::RequestInvite { to: f.id.clone() });
-                return Handle::new(tr("Ask for an invite"), icons::ENVELOPE_SIMPLE, Does::Launcher { action, then: None });
+                return Handle::new(tr_ctx("press", "Ask for an invite"), icons::ENVELOPE_SIMPLE, Does::Launcher { action, then: None });
             }
             profile(&f.id)
         }

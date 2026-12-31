@@ -315,7 +315,8 @@ impl Shown {
         orbiters_ui::follow(&self.ctx);
         let mut full = self.ctx.run_ui(input, |ui| card.paint(ui.painter(), d));
         self.painter.set_textures(&mut full.textures_delta);
-        let drawn = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
+        let mut drawn = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
+        d.in_theme(&mut drawn);
         self.painter.paint(&drawn, full.pixels_per_point, Color32::TRANSPARENT);
         self.painter.free_textures(&mut full.textures_delta);
         let Some(damage) = self.painter.damage() else { return false };
@@ -578,6 +579,8 @@ pub(super) fn show(door: &Door) {
                 x: stands.right - w.picture.px[0] + ((PAD - MARGIN + card.aside(d.still, stands.short)) * k).round() as i32,
                 y: stands.bottom - w.picture.px[1] + ((PAD - MARGIN - feet[i]) * k).round() as i32,
             };
+            #[cfg(test)]
+            super::over_windows::stands(card.notice.id, card.plan.plate, card.plan.handle, [place.x, place.y], k);
             if w.at != Some(place) {
                 w.at = Some(place);
                 moved.push((w.words.0, place));

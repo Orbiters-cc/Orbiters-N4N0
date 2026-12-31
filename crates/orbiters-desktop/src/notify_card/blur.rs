@@ -15,7 +15,7 @@ use orbiters_core::locks::Locked as _;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{h, implement, s, w, Interface as _, Result, GUID, HRESULT, HSTRING, PCWSTR};
-use windows::Foundation::{AsyncStatus, IPropertyValue, PropertyValue};
+use windows::Foundation::{IPropertyValue, PropertyValue};
 use windows::Graphics::Effects::{IGraphicsEffect, IGraphicsEffectSource, IGraphicsEffectSource_Impl, IGraphicsEffect_Impl};
 use windows::Graphics::{IGeometrySource2D, IGeometrySource2D_Impl};
 use windows::System::DispatcherQueueController;
@@ -30,6 +30,7 @@ use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, MS
 use windows::UI::Color;
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 use windows::UI::Composition::{CompositionEffectSourceParameter, CompositionPath, CompositionPathGeometry, Compositor, ContainerVisual};
+use windows_future::AsyncStatus;
 use windows_numerics::Vector2;
 
 /// Windows' compositor, as this thread's.
@@ -134,6 +135,12 @@ impl Behind {
         root.SetClip(&c.CreateGeometricClipWithGeometry(&shape)?)?;
         root.SetIsVisible(false)?;
         target.SetRoot(&root)?;
+        #[cfg(test)]
+        if let Some(over) = super::over_windows::ground(c)? {
+            // (A look on a desktop with no picture of its own: the ground all over the window, and this on it.)
+            target.SetRoot(&over)?;
+            over.Children()?.InsertAtTop(&root)?;
+        }
         Ok(Self { _target: target, root, shape, shapes: desk.shapes.clone(), line: vec![] })
     }
 

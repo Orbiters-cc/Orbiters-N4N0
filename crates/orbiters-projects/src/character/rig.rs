@@ -515,7 +515,7 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
             merge(c, rig, o, target, false, &str::to_owned, Align { position, rotation, scale: on_of(v, "matchScale").then_some(1.) });
         }
         if let Some(grown) = v.get("m_Scale").vec3().filter(|_| v.entries().iter().any(|(k, _)| k.ends_with("caleProxy"))) {
-            rig.grown.insert(o, grown.into());
+            rig.grown.entry(o).or_insert(grown.into());
         }
         if enabled && v.at(&["references", "RefIds"])
             .items()

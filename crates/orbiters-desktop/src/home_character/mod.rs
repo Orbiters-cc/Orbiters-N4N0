@@ -1883,8 +1883,14 @@ mod tests {
         let reads = |p: &Page| p.loads.lock().unwrap().iter().filter(|a| **a == id(1)).count();
         let before = reads(&p);
         [2, 1].iter().for_each(|n| p.host.follow(&ctx, &wearing(*n), |_| {}));
-        assert!(p.becomes(&wearing(1), 1));
-        assert!(reads(&p) == before + 1 && p.host.view.twin().is_some());
+        // (The old one stands there until the new one is made, which on a busy computer is some frames later.)
+        let stands = own::tests::until(|| {
+            assert_eq!(p.frame(&wearing(1)), Some(id(1)));
+            let it = p.host.view.twin().is_some();
+            assert!(!it || reads(&p) > before, "the old one was taken for it");
+            it
+        });
+        assert_eq!((stands, reads(&p)), (true, before + 1));
     }
 
     /// The pointer rests on a card: that avatar is made ready beside the one that stands there, which it does not touch, and pressed it

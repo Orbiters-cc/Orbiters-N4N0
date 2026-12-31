@@ -69,9 +69,10 @@ pub fn rungs(e: &Explorer) -> Vec<Rung> {
         .collect()
 }
 
-/// The member's latest captures on Orbiters among `items`, the one uploaded last first (Orbiters lists them by when they were taken).
+/// The member's latest captures on Orbiters that everyone may see among `items`, the one uploaded last first (Orbiters lists them by when they
+/// were taken). One shared with friends alone gives no points and is not shown among those that do.
 pub fn latest(mut items: Vec<Item>) -> Vec<Item> {
-    items.retain(|i| i.mine && i.kind == Kind::Capture);
+    items.retain(|i| i.mine && i.public && i.kind == Kind::Capture);
     items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
     items.truncate(LATEST);
     items
@@ -334,7 +335,7 @@ fn captures(ui: &mut Ui, snap: &Snapshot, uploads: &mut Uploads, pictures: &mut 
             None
         }
         Some([]) => {
-            let galley = ui.painter().layout_job(Txt::new(tr("The 3D captures you upload to Orbiters show up here, the latest first."), 12.5).color(theme::fg_3()).line_height(18.0).job(w - 34.0));
+            let galley = ui.painter().layout_job(Txt::new(tr("The public 3D captures you upload to Orbiters show up here, the latest first."), 12.5).color(theme::fg_3()).line_height(18.0).job(w - 34.0));
             let (r, _) = ui.allocate_exact_size(vec2(w, galley.size().y.max(24.0)), Sense::hover());
             widgets::icon(ui.painter(), pos2(r.left() + 12.0, r.center().y), icons::IMAGES, 18.0, theme::fg_4());
             ui.painter().galley(pos2(r.left() + 34.0, r.center().y - galley.size().y * 0.5), galley, theme::fg_3());
@@ -412,12 +413,13 @@ mod tests {
         .unwrap()
     }
 
-    /// The five uploaded last, whenever they were taken; another's, and pictures that are not 3D captures, never.
+    /// The five uploaded last, whenever they were taken; another's, one that is not public, and pictures that are not 3D captures, never.
     #[test]
     fn the_latest_five_are_the_last_uploaded() {
         let mut items: Vec<Item> = (1..=7).map(|n| item(n, &format!("2026-12-{n:02}T10:00:00.000Z"), &format!("2026-11-{:02}T10:00:00.000Z", 20 - n))).collect();
         items.push(Item { mine: false, ..item(8, "2026-12-20T10:00:00.000Z", "2026-12-20T10:00:00.000Z") });
         items.push(Item { kind: Kind::Picture, ..item(9, "2026-12-21T10:00:00.000Z", "2026-12-21T10:00:00.000Z") });
+        items.push(Item { public: false, ..item(10, "2026-12-22T10:00:00.000Z", "2026-12-22T10:00:00.000Z") });
         assert_eq!(latest(items).iter().map(|i| i.id).collect::<Vec<_>>(), [7, 6, 5, 4, 3]);
         assert_eq!(picture_of(&Item { explicit: true, ..item(1, "", "") }, false), None, "one marked explicit is never shown over a page");
     }

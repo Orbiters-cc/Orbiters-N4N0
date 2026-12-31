@@ -1,0 +1,16 @@
+{
+  "That didn't work": "Aw, that didn't work",
+  "That was done a moment ago. Try again shortly.": "You just did that! Give it a moment and try again.",
+  "Came online": "Padded online",
+  "Went offline": "Curled up offline",
+  "Now on {status}": "Now on {status}",
+  "In a world now": "In a world now",
+  "In a public world now": "In a public world now",
+  "In your world now": "Popped into your world!",
+  "Changed their status": "Changed their mood",
+  "Status says “{words}”": "Mood says “{words}”",
+  "All in {world}": "All snuggled in {world}",
+  "{count} in {world}": "{count} in {world}",
+  "press\u0004Reply": "Reply",
+  "press\u0004Invite": "Invite"
+}

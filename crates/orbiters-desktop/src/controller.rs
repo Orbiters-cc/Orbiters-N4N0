@@ -534,6 +534,7 @@ pub mod quick_clean;
 pub mod db_import;
 pub mod other_tools;
 pub mod notify_sounds;
+mod notify_press;
 pub mod vrchat_link;
 pub mod cleanable;
 pub mod move_pictures;

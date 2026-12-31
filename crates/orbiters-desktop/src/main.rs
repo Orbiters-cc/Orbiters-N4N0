@@ -45,6 +45,8 @@ mod computer_screen;
 mod controller;
 mod coverage_window;
 mod desktop_notify;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod notify_card;
 mod device;
 mod devices;
 mod developer_run;

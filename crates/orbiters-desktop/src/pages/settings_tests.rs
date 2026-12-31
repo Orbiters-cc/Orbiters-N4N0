@@ -1872,7 +1872,7 @@ fn settings_update_buttons_give_immediate_feedback_and_roll_back_on_error() {
     assert!(texts.contains(orbiters_i18n::tr("Checking…")), "immediate checking feedback: {texts}");
 }
 
-/// Batch 1220 item 5: Home `Said::Linked` omits the one-click report button while `Said::Elsewhere` keeps it;
+/// Home says that an account was linked, with no report button, and nothing of one another Orbiters account holds (the owner, 2026-12-31);
 /// Settings requires a second confirmation click ("Send report" + "Cancel") before sending `Ask::Report`.
 #[test]
 fn vrchat_link_home_linked_hides_report_and_settings_requires_confirmation() {
@@ -1880,7 +1880,7 @@ fn vrchat_link_home_linked_hides_report_and_settings_requires_confirmation() {
     use crate::parts::vrchat_link::{Ask, Linked, Said, Status};
     orbiters_ui::widgets::watch_controls();
 
-    // 1. Home card: Said::Linked has NO Report button; Said::Elsewhere DOES have it.
+    // 1. Home card: Said::Linked has no Report button; Said::Elsewhere has no card.
     let render_home_card = |said: Said| -> (String, Option<Rect>, Vec<Ask>) {
         let ctx = egui::Context::default();
         orbiters_ui::install(&ctx);
@@ -1909,8 +1909,8 @@ fn vrchat_link_home_linked_hides_report_and_settings_requires_confirmation() {
     assert!(linked_btn.is_none(), "happy Linked Home card must not show a Report button");
 
     let (elsewhere_texts, elsewhere_btn, _) = render_home_card(Said::Elsewhere { name: "Nova".into() });
-    assert!(elsewhere_texts.contains("Nova"), "{elsewhere_texts}");
-    assert!(elsewhere_btn.is_some(), "conflict Elsewhere Home card must keep its Report button");
+    assert!(!elsewhere_texts.contains("Nova"), "Home says nothing of a link held elsewhere: {elsewhere_texts}");
+    assert!(elsewhere_btn.is_none(), "its report is in Settings");
 
     // 2. Settings card: 1st click on the row report icon arms confirmation (no Ask::Report sent);
     // Cancel disarms; re-arming + clicking "Send report" sends Ask::Report once.

@@ -1,0 +1,16 @@
+{
+  "That didn't work": "No ha funcionado",
+  "That was done a moment ago. Try again shortly.": "Se acaba de hacer. Inténtalo de nuevo en un momento.",
+  "Came online": "Se ha conectado",
+  "Went offline": "Se ha desconectado",
+  "Now on {status}": "Ahora en «{status}»",
+  "In a world now": "Ahora en un mundo",
+  "In a public world now": "Ahora en un mundo público",
+  "In your world now": "Ahora en tu mundo",
+  "Changed their status": "Ha cambiado su estado",
+  "Status says “{words}”": "Su estado dice «{words}»",
+  "All in {world}": "Todos en {world}",
+  "{count} in {world}": "{count} en {world}",
+  "press\u0004Reply": "Responder",
+  "press\u0004Invite": "Invitar"
+}

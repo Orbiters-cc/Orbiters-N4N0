@@ -17,7 +17,7 @@ pub use crate::vrchat_link_ui::{ELSEWHERE_BEFORE, LINKING, NEVER, NOT_NOW, TITLE
 pub const LINKED: &str = mark("{name} is linked to your Orbiters account.");
 pub const ELSEWHERE: &str = mark("{name} is linked to another Orbiters account, so it stays there.");
 pub const UNLINKED: &str = mark("{name} was unlinked.");
-/// b1203 r3: "Report a problem with this link" (Home's conflict outcome, Settings' rows), a case for Orbiters staff.
+/// b1203 r3: "Report a problem with this link" (Settings' rows), a case for Orbiters staff.
 pub const REPORT: &str = mark("Report a problem with this link");
 /// b1220 item 5: second-click confirmation in Settings so one accidental click cannot open a moderation case.
 pub const REPORT_SURE: &str = mark("Send report");
@@ -132,7 +132,8 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
         return;
     }
     let offer = status.offer.clone();
-    let outcome = status.said.as_ref().filter(|s| !matches!(s, Said::Unlinked { .. })).map(said);
+    // (That another Orbiters account holds it is said, and reported, in Settings alone: the owner, 2026-12-31.)
+    let outcome = status.said.as_ref().filter(|s| !matches!(s, Said::Unlinked { .. } | Said::Elsewhere { .. })).map(said);
     if offer.is_none() && outcome.is_none() {
         return;
     }
@@ -145,12 +146,9 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
         None => outcome.clone(),
     };
     let measured = line.as_ref().map_or(0.0, |l| ui.painter().layout_job(Txt::new(l, 12.5).line_height(17.5).job(text_w)).size().y);
-    // Conflict outcomes (linked to another Orbiters account) keep a report action on Home;
-    // the happy `Said::Linked` card stays clean without a one-click report button (batch 1220 item 5).
-    let report = (offer.is_none() && matches!(status.said, Some(Said::Elsewhere { .. }))).then_some(status.about.clone()).flatten();
     let height = match &offer {
         Some(_) => 18.0 + 24.0 + if line.is_some() { measured + 10.0 } else { 4.0 } + 32.0 + 18.0,
-        None => 20.0 + measured + 18.0 + if report.is_some() { 42.0 } else { 0.0 },
+        None => 20.0 + measured + 18.0,
     }
     .max(64.0);
     let (rect, _) = ui.allocate_exact_size(vec2(w, height), Sense::hover());
@@ -187,14 +185,7 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
             let chip = Rect::from_min_size(pos2(rect.left() + 14.0, rect.top() + 16.0), vec2(32.0, 32.0));
             p.rect_filled(chip, theme::radius(10.0), theme::alpha(theme::accent(), 0.14));
             widgets::icon(&p, chip.center(), icons::LINK_SIMPLE, 15.0, theme::accent());
-            y += words(&p, pos2(x, y + 4.0), line.as_deref().unwrap_or_default(), 12.5, theme::fg_2(), text_w) + 14.0;
-            if let Some(vrchat_id) = report {
-                let b = Button::new(tr(REPORT)).icon(icons::WARNING_CIRCLE).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("home-vrchat-link-report");
-                let bw = b.desired_width(ui);
-                if b.show_at(ui, Rect::from_min_size(pos2(x - 8.0, y), vec2(bw, 32.0))).clicked() {
-                    cx.ctl.vrchat_link(Ask::Report { vrchat_id });
-                }
-            }
+            words(&p, pos2(x, y + 4.0), line.as_deref().unwrap_or_default(), 12.5, theme::fg_2(), text_w);
         }
     }
 }

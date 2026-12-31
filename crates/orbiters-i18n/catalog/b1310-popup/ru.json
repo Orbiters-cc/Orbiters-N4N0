@@ -1,0 +1,16 @@
+{
+  "That didn't work": "Не получилось",
+  "That was done a moment ago. Try again shortly.": "Это только что было сделано. Попробуйте ещё раз чуть позже.",
+  "Came online": "Теперь в сети",
+  "Went offline": "Теперь не в сети",
+  "Now on {status}": "Теперь «{status}»",
+  "In a world now": "Теперь в мире",
+  "In a public world now": "Теперь в публичном мире",
+  "In your world now": "Теперь в вашем мире",
+  "Changed their status": "Новый статус",
+  "Status says “{words}”": "В статусе есть «{words}»",
+  "All in {world}": "Все в {world}",
+  "{count} in {world}": "{count} в {world}",
+  "press\u0004Reply": "Ответить",
+  "press\u0004Invite": "Пригласить"
+}

@@ -1201,20 +1201,10 @@ impl super::Controller {
             }
             after = cursor;
         }
-        let keys: Vec<(String, super::notify_sounds::Cue, i64)> = arrived.iter().map(|(p, c, at, _)| (p.clone(), *c, *at)).collect();
-        if let Some(idx) = super::notify_sounds::pick_index(&keys, now(), super::notify_sounds::looking().as_deref()) {
-            let (person, cue, _, kind) = &arrived[idx];
-            let name = self
-                .view()
-                .launcher
-                .friend(person)
-                .map(|f| f.name.clone())
-                .or_else(|| self.social.locked().log.as_ref().and_then(|l| l.names.get(person).cloned()))
-                .unwrap_or_default();
-            if let Some((_, notice)) = super::notify_sounds::notice_of_social(person, &name, kind, Way::In) {
-                self.notify_sound_with(*cue, Some(person), notice);
-            }
-        }
+        self.notify_arrived(&arrived, now(), |person| {
+            let theirs = self.view().launcher.friend(person).map(|f| f.name.clone());
+            theirs.or_else(|| self.social.locked().log.as_ref().and_then(|l| l.names.get(person).cloned())).unwrap_or_default()
+        });
     }
 
     /// Everything on its way is not sent, with `why` (Orbiters closed, signed out, no friends list…): never "Sending…" for

@@ -12,6 +12,9 @@
 //! start), a friend's notification while that conversation is open in front of the person, everything received while
 //! Windows' "Do not disturb" (focus) or presentation mode is on, or while the person's VRChat status is "Do not disturb".
 //! Never two sounds closer than [`GAP`]; one sound for whatever arrived together.
+//!
+//! Each is shown on a card of the desktop as well ([`crate::desktop_notify`]), by the same rules but the gap: that is about what is heard, and
+//! news that came a second after another's is news still. Never over a program that fills the screen ([`covered`]): it is heard then.
 
 use crate::desktop_notify::{self, DesktopNotice, NotifyKind};
 use orbiters_core::locks::Locked as _;
@@ -167,7 +170,20 @@ pub fn notice_of_social(person_id: &str, name: &str, kind: &Kind, way: Way) -> O
         ),
         (Way::Out, _) => return None,
     };
-    Some((cue, notice))
+    Some((cue, notice.of(desktop_notify::Person::new(person_id, who))))
+}
+
+/// A program fills the screen, a game or a film: no card is laid over it. (What Windows itself holds its notifications back for.)
+pub fn covered() -> bool {
+    !cfg!(test) && cfg!(windows) && crate::away::full_screen()
+}
+
+/// How a piece of news reached the person.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Told {
+    pub sound: bool,
+    /// On a card of the desktop.
+    pub card: bool,
 }
 
 /// Of what came in together (`(person, cue, at)`), the one sound for it at `now`: fresh ones only, the highest ranked, none
@@ -313,13 +329,35 @@ impl super::Controller {
     }
 
     /// `cue` happened (about `person`, when it came from someone): played and shown as a bottom-right desktop
-    /// notification card if the rules let it (see the module). Returns whether it fired.
-    pub(super) fn notify_sound_with(&self, cue: Cue, person: Option<&str>, notice: DesktopNotice) -> bool {
+    /// notification card if the rules let it (see the module).
+    pub(super) fn notify_sound_with(&self, cue: Cue, person: Option<&str>, notice: DesktopNotice) -> Told {
         self.notify_played(Played::Cue(cue), cue, person, notice)
     }
 
     /// The same, with a sound of the person's own in `cue`'s place.
-    pub(super) fn notify_played(&self, sound: Played, cue: Cue, person: Option<&str>, notice: DesktopNotice) -> bool {
+    pub(super) fn notify_played(&self, sound: Played, cue: Cue, person: Option<&str>, notice: DesktopNotice) -> Told {
+        let (settings, may) = self.notify_may(cue, person);
+        let heard = {
+            let mut last = LAST.locked();
+            let heard = may && last.is_none_or(|t| t.elapsed() >= GAP);
+            if heard {
+                *last = Some(Instant::now());
+            }
+            heard
+        };
+        if heard {
+            sound.play(settings.volume);
+        }
+        // (A Mac keeps every notification in its list: there one goes with a sound, as ever.)
+        let card = if cfg!(windows) { may && !covered() } else { heard };
+        if card {
+            desktop_notify::push(notice);
+        }
+        Told { sound: heard, card }
+    }
+
+    /// Whether `cue` about `person` may be told now, whatever was heard a moment ago, and the sounds' settings.
+    fn notify_may(&self, cue: Cue, person: Option<&str>) -> (SoundSettings, bool) {
         let snap = self.view();
         let settings = snap.settings.sounds.clone();
         let quiet = Quiet {
@@ -328,15 +366,30 @@ impl super::Controller {
         };
         drop(snap);
         let looked_at = person.is_some() && looking().as_deref() == person;
-        let mut last = LAST.locked();
-        if allowed(cue, &settings, quiet, looked_at, last.map(|t| t.elapsed())) {
-            *last = Some(Instant::now());
-            drop(last);
-            sound.play(settings.volume);
-            desktop_notify::push(notice);
-            true
-        } else {
-            false
+        let may = allowed(cue, &settings, quiet, looked_at, None);
+        (settings, may)
+    }
+
+    /// What came in together (`(person, cue, at, what)`), told: one sound for all of it, and on Windows a card for each that is fresh and not in
+    /// front of the person.
+    pub(super) fn notify_arrived(&self, arrived: &[(String, Cue, i64, Kind)], now: i64, name: impl Fn(&str) -> String) {
+        let keys: Vec<(String, Cue, i64)> = arrived.iter().map(|(p, c, at, _)| (p.clone(), *c, *at)).collect();
+        let looking = looking();
+        let Some(first) = pick_index(&keys, now, looking.as_deref()) else { return };
+        let notice = |i: usize| notice_of_social(&arrived[i].0, &name(&arrived[i].0), &arrived[i].3, Way::In).map(|(_, n)| n);
+        if let Some(notice) = notice(first) {
+            self.notify_sound_with(arrived[first].1, Some(&arrived[first].0), notice);
+        }
+        if !cfg!(windows) {
+            return;
+        }
+        for (i, (person, cue, at, _)) in arrived.iter().enumerate() {
+            if i == first || now - at > FRESH || !self.notify_may(*cue, Some(person)).1 || covered() {
+                continue;
+            }
+            if let Some(notice) = notice(i) {
+                desktop_notify::push(notice);
+            }
         }
     }
 

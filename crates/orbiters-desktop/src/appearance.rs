@@ -234,7 +234,7 @@ fn follow_retro(a: &AppearanceSettings, woken: impl FnOnce() + Send + 'static) -
 }
 
 /// The font the window is drawn in: the one chosen, but for what the theme has of its own ([`faces::choose`]).
-fn window_face(a: &AppearanceSettings) -> std::borrow::Cow<'_, str> {
+pub fn window_face(a: &AppearanceSettings) -> std::borrow::Cow<'_, str> {
     use orbiters_core::appearance::WindowTheme;
     match a.theme() {
         WindowTheme::Normal => a.font.as_str().into(),

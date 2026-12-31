@@ -37,5 +37,5 @@
   "Latest uploads": "最近のアップロード",
   "#{place} of {count} explorers": "エクスプローラー {count} 人中 {place} 位",
   "Your captures on Orbiters could not be read.": "Orbiters にあるキャプチャを読み込めませんでした。",
-  "The 3D captures you upload to Orbiters show up here, the latest first.": "Orbiters にアップロードした3Dキャプチャが、新しい順にここに並びます。"
+  "The public 3D captures you upload to Orbiters show up here, the latest first.": "Orbiters に公開でアップロードした3Dキャプチャが、新しい順にここに並びます。"
 }

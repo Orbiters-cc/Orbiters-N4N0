@@ -134,6 +134,11 @@ pub fn generation() -> u32 {
     GENERATION.load(Ordering::Relaxed)
 }
 
+/// The font asked for last ([`choose`]).
+pub fn asked() -> String {
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
 /// The process draws in the font `key` from now on: empty (or one that is not there) the default's, a bundled font's id, or
 /// [`INSTALLED`] and a family. An installed one is found and read on a thread of its own; `changed` is called once it is
 /// what is drawn with (or at once).

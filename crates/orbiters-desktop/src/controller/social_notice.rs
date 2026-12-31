@@ -342,7 +342,8 @@ impl Controller {
             notice_title,
             notice_sub,
             crate::desktop_notify::group_route(&card.group_id),
-        );
+        )
+        .numbered(card.id);
         self.update(|s| {
             s.social_notice.group_photo = Some(card);
         });
@@ -512,7 +513,9 @@ impl Controller {
             card.from_name.clone(),
             desktop_sub,
             crate::desktop_notify::social_user_route(&card.from_id),
-        );
+        )
+        .of(crate::desktop_notify::Person { picture: card.from_icon.clone(), ..crate::desktop_notify::Person::new(&card.from_id, &card.from_name) })
+        .numbered(card.id);
         self.update(|s| {
             s.social_notice.want_to_play = Some(card);
         });
@@ -646,10 +649,7 @@ impl Controller {
         // The launcher's own routes, as Join on a friend's profile: owner's rule 1 (VRChat not running: it starts IN the
         // place) and rule 2 (in game: a public place is joined directly, any other goes as an invite to oneself).
         let send_place = |place: &Place| -> InviteAction {
-            let action = match running_mode {
-                Some(mode) => Action::JoinRunning { mode, destination: place.clone() },
-                None => Action::Play { mode: snap.settings.launch.mode_again(), destination: Some(place.clone()) },
-            };
+            let action = crate::desktop_notify::join_action(&snap, place.clone());
             match self.launcher_do(Action::As { account: me_id.clone(), action: Box::new(action) }) {
                 Some(Notice::Error(reason)) | Some(Notice::Failed { text: reason, .. }) => InviteAction::Failed { reason },
                 _ if running_mode.is_some() && place.access != InstanceAccess::Public => InviteAction::Joined { label: tr(INVITE_SENT_SELF).into() },
@@ -697,6 +697,9 @@ impl Controller {
 
     fn finish_group_photo(&self, id: u64, action: InviteAction) {
         let now_ms = unix_ms();
+        if let InviteAction::Failed { reason } = &action {
+            self.failed_on_the_desktop(id, reason, &crate::desktop_notify::group_route(""));
+        }
         let ok = matches!(action, InviteAction::Joined { .. } | InviteAction::Requested);
         self.update_if(|s| {
             let Some(c) = s.social_notice.group_photo.as_mut().filter(|c| c.id == id) else {
@@ -734,7 +737,8 @@ impl Controller {
                     tr("Invite sent"),
                     tr!("Sent to {name}", name = card.from_name.as_str()),
                     crate::desktop_notify::social_user_route(&card.from_id),
-                );
+                )
+                .of(crate::desktop_notify::Person { picture: card.from_icon.clone(), ..crate::desktop_notify::Person::new(&card.from_id, &card.from_name) });
                 self.notify_sound_with(Cue::Sent, None, desktop_card);
                 WantToPlayAction::Invited
             }
@@ -745,6 +749,9 @@ impl Controller {
 
     fn finish_want_to_play(&self, id: u64, action: WantToPlayAction) {
         let now_ms = unix_ms();
+        if let WantToPlayAction::Failed { reason } = &action {
+            self.failed_on_the_desktop(id, reason, crate::desktop_notify::FRIENDS);
+        }
         let ok = matches!(action, WantToPlayAction::Invited);
         self.update_if(|s| {
             let Some(c) = s.social_notice.want_to_play.as_mut().filter(|c| c.id == id) else {

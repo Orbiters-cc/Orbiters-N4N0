@@ -157,7 +157,7 @@ impl super::Controller {
             };
             let card = DesktopNotice::new(super::notify_sounds::Cue::Message, NotifyKind::Message, tr("Orbiters team"), line, route(item));
             // Kept quiet as messages are: the window still says it.
-            if !self.notify_sound_with(super::notify_sounds::Cue::Message, None, card) {
+            if !self.notify_sound_with(super::notify_sounds::Cue::Message, None, card).card {
                 self.feedback_news.locked().said.push(whole.to_string());
                 self.notify(NoticeKind::Info, whole);
             }
@@ -208,20 +208,19 @@ mod tests {
         ctl.feedback_prune();
         let (epoch, a) = (ctl.identity_epoch(), ctl.feedback_member().expect("signed in").0);
         ctl.take_notices();
-        crate::desktop_notify::take_captured();
         ctl.feedback_landed(epoch, &a, Ok(news(1, 901)), &file);
         assert_eq!(ctl.view().feedback, Waiting { unread: 1, latest: 901 });
-        let ours = |cards: Vec<DesktopNotice>| cards.into_iter().filter(|c| c.route == "feedback:41").count();
+        let ours = || crate::desktop_notify::take_captured(|c| c.route == "feedback:41").len();
         let toasts = |notices: Vec<super::super::Notice>| notices.into_iter().filter(|n| matches!(n, super::super::Notice::Toast { message, .. } if message.contains("Orbiters team"))).count();
-        assert_eq!(ours(crate::desktop_notify::take_captured()) + toasts(ctl.take_notices()), 1, "a card, or a word in the window where cards are kept quiet");
+        assert_eq!(ours() + toasts(ctl.take_notices()), 1, "a card, or a word in the window where cards are kept quiet");
         ctl.feedback_landed(epoch, &a, Ok(news(1, 901)), &file);
-        assert_eq!(ours(crate::desktop_notify::take_captured()) + toasts(ctl.take_notices()), 0, "said once");
+        assert_eq!(ours() + toasts(ctl.take_notices()), 0, "said once");
         ctl.sign_in_for_test("b");
         ctl.feedback_prune();
         assert_eq!(ctl.view().feedback, Waiting::default(), "nothing of the one before");
         ctl.feedback_landed(epoch, &a, Ok(news(1, 950)), &file);
         assert_eq!(ctl.view().feedback, Waiting::default());
-        assert_eq!(ours(crate::desktop_notify::take_captured()) + toasts(ctl.take_notices()), 0);
+        assert_eq!(ours() + toasts(ctl.take_notices()), 0);
         let _ = std::fs::remove_dir_all(file.parent().unwrap());
     }
 }

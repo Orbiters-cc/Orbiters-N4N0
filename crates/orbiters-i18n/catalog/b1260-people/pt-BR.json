@@ -37,5 +37,5 @@
   "Latest uploads": "Últimos envios",
   "#{place} of {count} explorers": "{place}º de {count} exploradores",
   "Your captures on Orbiters could not be read.": "Não foi possível ler suas capturas no Orbiters.",
-  "The 3D captures you upload to Orbiters show up here, the latest first.": "As capturas 3D que você envia ao Orbiters aparecem aqui, as mais recentes primeiro."
+  "The public 3D captures you upload to Orbiters show up here, the latest first.": "As capturas 3D públicas que você envia ao Orbiters aparecem aqui, as mais recentes primeiro."
 }

@@ -411,6 +411,8 @@ impl App {
             history: &mut self.history,
             events: &mut self.events,
             settings: &mut self.settings,
+            automation: &mut self.automation,
+            chat: &mut self.chat,
             gun_pictures: &mut self.gun_pictures,
             gun_active,
         };
@@ -3276,11 +3278,13 @@ mod tests {
             reclaimed.background_shed
         };
         let (long, hidden) = (pages::lifecycle::BACKGROUND_SHED_FOR, pages::lifecycle::HIDDEN_SHED_FOR);
+        let face = ctx.load_texture("a-face", egui::ColorImage::filled([64, 64], egui::Color32::WHITE), egui::TextureOptions::LINEAR);
+        app.chat.keep_face_for_test(face);
         assert!(!away(&mut app, false, std::time::Duration::ZERO) && !away(&mut app, false, long * 4), "on screen: what is open holds");
-        assert!(app.projects.has_unseen_textures());
+        assert!(app.projects.has_unseen_textures() && app.chat.has_pictures());
         assert!(!away(&mut app, true, long * 5));
         assert!(away(&mut app, true, long * 5 + hidden), "minimized: nothing holds");
-        assert!(!app.projects.has_unseen_textures());
+        assert!(!app.projects.has_unseen_textures() && !app.chat.has_pictures());
     }
 
     /// Minimized while a pass was still owed (in the middle of a movement): that pass came sooner than the clean-up's look at its

@@ -67,6 +67,8 @@ pub struct Pages<'a> {
     pub history: &'a mut super::history::State,
     pub events: &'a mut super::events::State,
     pub settings: &'a mut super::settings::State,
+    pub automation: &'a mut super::automation::State,
+    pub chat: &'a mut crate::chat_bar::ChatBar,
     pub gun_pictures: &'a mut Option<crate::worlds::Pictures>,
     pub gun_active: bool,
 }
@@ -215,6 +217,8 @@ impl CacheTracker {
                     snapshot_before(&mut before_tex);
                     out.pages_shed += shed_all_pages(ctx, pages, !hidden && win.page == Page::Home);
                     out.background_shed = true;
+                    // (Beside a game the window is still seen, and these with it.)
+                    out.pages_shed += if hidden { usize::from(pages.chat.let_go_of_pictures()) + usize::from(pages.automation.store.let_go_of_pictures()) } else { 0 };
                     self.background_shed_done = true;
                     self.unseen_since = [None; 8];
                     self.gun_unseen_since = None;

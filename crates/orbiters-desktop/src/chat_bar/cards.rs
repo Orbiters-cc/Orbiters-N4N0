@@ -724,6 +724,22 @@ impl ChatBar {
         })
     }
 
+    /// The window is not seen: the cards' pictures go, and are read again where they are drawn next. Whether there were any.
+    pub fn let_go_of_pictures(&mut self) -> bool {
+        let kept = !std::mem::take(&mut self.kept_faces).is_empty();
+        self.pictures.take().is_some() || kept
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_pictures(&self) -> bool {
+        self.pictures.is_some() || !self.kept_faces.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keep_face_for_test(&mut self, face: egui::TextureHandle) {
+        self.kept_faces.insert(face.name(), Some(face));
+    }
+
     fn pictures(&mut self, ctx: &egui::Context) -> &mut crate::worlds::Pictures {
         let backend = self.backend.clone();
         self.pictures.get_or_insert_with(|| crate::worlds::Pictures::with_backend(ctx, backend))

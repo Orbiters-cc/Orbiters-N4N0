@@ -126,7 +126,7 @@ impl Previews {
                 Err(TryRecvError::Empty) => return self.version != before,
                 failed => {
                     let e = if let Ok(Err(e)) = failed { e } else { "it stopped".into() }; // i18n: not shown (a log's reason)
-                    log_warn!("closing effect previews: {e}", e = e); // i18n: not shown (a log's line)
+                    log_warn!("closing effect previews: {e}", e = super::refusal(&e)); // i18n: not shown (a log's line)
                     (self.failed, self.making) = (true, None);
                     return self.version != before;
                 }
@@ -216,7 +216,7 @@ impl Previews {
         match engine.draw(&moment) {
             Ok(()) => engine.coming = Some((effect, rests)),
             Err(e) => {
-                log_warn!("closing effect previews: {e}", e = e); // i18n: not shown (a log's line)
+                log_warn!("closing effect previews: {e}", e = super::refusal(&e)); // i18n: not shown (a log's line)
                 self.engine = None;
                 self.failed = true;
             }
@@ -230,8 +230,8 @@ impl Previews {
             match said {
                 Said::Picture(image) => self.came(effect, rests, image),
                 Said::Rested => self.lights = None,
-                Said::Refused(e) => {
-                    log_warn!("closing effect previews: no fireworks, {e}", e = e); // i18n: not shown (a log's line)
+                Said::Refused(at, e) => {
+                    log_warn!("closing effect previews: no fireworks, {at}: {e}", at = orbiters_core::app_log::Word(at), e = super::refusal(&e)); // i18n: not shown (a log's line)
                     (self.lights, self.dark) = (None, true);
                     SHOWN.iter().zip(&mut self.resting).filter(|(e, _)| e.firework().is_some()).for_each(|(_, there)| *there = true);
                     self.playing.take_if(|(e, ..)| e.firework().is_some());

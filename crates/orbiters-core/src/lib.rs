@@ -11,6 +11,8 @@ pub mod assets;
 pub mod automations_shared;
 pub mod avatar_history;
 pub mod avatar_search;
+pub mod board;
+pub mod widget_grid;
 pub mod bundle;
 pub mod call;
 pub mod cleanup;

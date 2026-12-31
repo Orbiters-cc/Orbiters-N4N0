@@ -333,6 +333,59 @@ pub fn parts(client: Vec2, at: &Where) -> [Rect; 2] {
     [wheel.intersect(window), icons.intersect(window)]
 }
 
+/// Where the Quick Menu's top right corner is looked at, in its units: from its main panel's title bar to just off its right edge, over both the heights it has.
+const CORNER: Rect = Rect { min: pos2(130.0, -204.0 - zones::VRCHAT_QM_TALLER - 14.0), max: pos2(196.0, -152.0) };
+
+/// What of a frame says how tall the Quick Menu is ([`taller`]), in window pixels, inside the window.
+pub fn corner(client: Vec2, at: &Where) -> Rect {
+    let window = Rect::from_min_size(pos2(0.0, 0.0), client);
+    let of = |(center, unit): (Pos2, f32)| Rect::from_min_max(center + CORNER.min.to_vec2() * unit, center + CORNER.max.to_vec2() * unit);
+    let mut part = of(at.quick_menu.frame(client));
+    if at.wide {
+        let (center, unit) = zones::quick_menu(client);
+        let far = |across: f32, down: i32, size: f32| of((center + vec2(across, down as f32 + zones::QM_ICONS_Y * (1.0 - size)) * unit, unit * size));
+        for size in [ROW_SIZES[1], ROW_SIZES[2]] {
+            for across in [-SIDEWAYS[2], SIDEWAYS[2]] {
+                part = part.union(far(across, UP_AND_DOWN[0], size)).union(far(across, UP_AND_DOWN[1], size));
+            }
+        }
+    }
+    part.expand(1.0).intersect(window)
+}
+
+/// Whether the Quick Menu centred on `center` is the taller one ([`zones::VRCHAT_QM_TALLER`]) or the usual one; `None` where neither shows. Its title bar begins at the
+/// one height or the other: there a level edge runs under what is over it, the bar under that edge is one colour, and the main panel's right edge goes on down from it.
+/// On the real pictures the height it has scores 0.90 and over, the other 0.38 at most; VRChat's camera panel, its big menu and worlds without a menu are not asked.
+pub fn taller(part: &Part, (center, unit): (Pos2, f32)) -> Option<bool> {
+    let at = |x: f32, y: f32| part.at(center.x + x * unit, center.y + y * unit);
+    let differ = |a: [f32; 3], b: [f32; 3]| (0..3).map(|c| (a[c] - b[c]).abs()).sum::<f32>();
+    let score = |more: f32| -> f32 {
+        const ALONG: usize = 24;
+        let x = |i: usize| 132.0 + i as f32 * 2.0;
+        let bar: [[f32; 3]; ALONG] = std::array::from_fn(|i| at(x(i), -200.5 - more));
+        let middle: [f32; 3] = std::array::from_fn(|c| {
+            let mut channel = bar.map(|p| p[c]);
+            channel.sort_by(f32::total_cmp);
+            channel[ALONG / 2]
+        });
+        let edge = (0..ALONG).filter(|&i| [-208.5, -206.0].iter().any(|y| differ(at(x(i), y - more), at(x(i), -200.0 - more)) > 12.0)).count();
+        let one_colour = bar.iter().filter(|p| differ(**p, middle) < 24.0).count();
+        let side = (0..ALONG).filter(|&i| {
+            let y = -197.0 + i as f32 * 1.75 - more;
+            differ(at(183.0, y), at(193.0, y)) > 12.0
+        });
+        edge.min(one_colour).min(side.count()) as f32 / ALONG as f32
+    };
+    // (its height is known to a few units)
+    let tall = [-3.0, 0.0, 3.0].map(|more| score(zones::VRCHAT_QM_TALLER + more)).into_iter().fold(0.0, f32::max);
+    let usual = [-2.0, 0.0, 2.0].map(score).into_iter().fold(0.0, f32::max);
+    match (usual >= 0.8, tall >= 0.8) {
+        (true, false) => Some(false),
+        (false, true) => Some(true),
+        _ => None,
+    }
+}
+
 /// A look at a frame's two [`parts`].
 pub fn look(wheel: &Part, row: &Part, client: Vec2, at: &Where) -> MenuSight {
     // Found where it was already, to what one measure and the next differ by: that place. No further: a menu sliding by it is not there yet.
@@ -360,6 +413,7 @@ pub fn look(wheel: &Part, row: &Part, client: Vec2, at: &Where) -> MenuSight {
         left: (at.open && there.is_none()).then(|| detect::icons_left_at(row, center, unit)),
         wheel_near,
         row_near,
+        taller: None,
     }
 }
 
@@ -456,11 +510,59 @@ mod tests {
         assert!((place.off.y * 720.0 + 10.0).abs() <= 1.5 && place.off.x.abs() * 720.0 <= 1.5 && place.frame(CLIENT).1 == 1.0, "{place}");
         assert_eq!(seen(&frame, &Where { quick_menu: place, open: true, ..Where::default() }).place, Some(place));
         assert_eq!(seen(&world("none-quick-menu", 1.0, 0), &WIDE).place, Some(Place::usual(Around::QuickMenu)), "nobody else's moves");
-        let (ours, usual) = (zones::layout_at(Around::QuickMenu, CLIENT, false, place.frame(CLIENT)), zones::layout(Around::QuickMenu, CLIENT));
+        let (ours, usual) = (zones::layout_at(Around::QuickMenu, CLIENT, false, place.frame(CLIENT), false), zones::layout(Around::QuickMenu, CLIENT));
         assert_eq!(ours.len(), usual.len());
         for (a, b) in ours.iter().zip(&usual) {
             assert!(a.zone == b.zone && (a.rect.top() - b.rect.top() + 10.0).abs() <= 2.0 && a.rect.size().y >= b.rect.size().y - 1.0, "{:?}", a.zone);
         }
+    }
+
+    /// VRChat's taller Quick Menu, made of the usual one's picture: what is over the middle of its wings `more` units higher, the gap filled with the row there.
+    fn stretched(usual: &RgbaImage, more: u32) -> RgbaImage {
+        let (center, unit) = zones::quick_menu(vec2(usual.width() as f32, usual.height() as f32));
+        let (at, more) = ((center.y - 140.0 * unit) as u32, (more as f32 * unit) as u32);
+        RgbaImage::from_fn(usual.width(), usual.height(), |x, y| *usual.get_pixel(x, if y >= at { y } else { (y + more).min(at) }))
+    }
+
+    /// How tall the menu in this picture is, read through the part the capture reads.
+    fn tall(frame: &RgbaImage, at: &Where, place: Place) -> Option<bool> {
+        let client = vec2(frame.width() as f32, frame.height() as f32);
+        let r = corner(client, at);
+        let (x0, y0, width, height) = (r.min.x as u32, r.min.y as u32, r.width() as u32, r.height() as u32);
+        let bgra = (y0..y0 + height).flat_map(|y| (x0..x0 + width).flat_map(move |x| { let p = frame.get_pixel(x, y); [p[2], p[1], p[0], 255] })).collect::<Vec<u8>>();
+        taller(&Part { x0, y0, width, height, stride: width * 4, bgra: &bgra }, place.frame(client))
+    }
+
+    /// One person's Quick Menu is 50 units taller (their picture, 2026-12-29). Read from its corner, where the menu rests, in the first looks and in the later ones.
+    #[test]
+    fn a_taller_quick_menu_is_told_from_the_usual_one() {
+        for up in [0, 11] {
+            let usual = world("none-quick-menu", 1.0, up);
+            let place = seen(&usual, &WIDE).place.unwrap();
+            for at in [WIDE, Where { quick_menu: place, open: true, ..Where::default() }] {
+                assert_eq!(tall(&usual, &at, place), Some(false), "the usual one, {up} up, wide {}", at.wide);
+                assert_eq!(tall(&stretched(&usual, 50), &at, place), Some(true), "the taller one, {up} up, wide {}", at.wide);
+                assert_eq!(tall(&stretched(&usual, 24), &at, place), None, "half-way it is neither");
+            }
+        }
+        let large = image::imageops::resize(&world("none-quick-menu", 1.0, 0), 1920, 1080, image::imageops::FilterType::Triangle);
+        assert_eq!(tall(&large, &WIDE, Place::usual(Around::QuickMenu)), Some(false));
+        assert_eq!(tall(&stretched(&large, 50), &WIDE, Place::usual(Around::QuickMenu)), Some(true));
+    }
+
+    /// One picture says nothing; two do, and it is known at the next opening.
+    #[test]
+    fn the_taller_menu_is_believed_after_two_pictures_and_remembered() {
+        let t0 = Instant::now();
+        let mut w = Watcher::default();
+        let look = |w: &mut Watcher, taller| {
+            w.looked(MenuSight { taller, ..row_at(0.0, 1.0) }, t0);
+            w.taller()
+        };
+        assert_eq!([Some(true), None, Some(true), Some(false), Some(true)].map(|t| look(&mut w, t)), [false; 5]);
+        assert!(look(&mut w, Some(true)));
+        w.reset();
+        assert!(w.taller() && look(&mut w, None) && look(&mut w, Some(false)) && !look(&mut w, Some(false)));
     }
 
     /// Everywhere is far more places than one: no world without a menu has one in any of them, three times as bright either.
@@ -563,7 +665,7 @@ mod tests {
                 let usual = zones::layout_as(Around::QuickMenu, client, strip);
                 for up in [-19.0, -10.0, 0.0, 9.0] {
                     let menu = Place { menu: Around::QuickMenu, off: vec2(0.0, up / 720.0), size: 1.0 }.frame(client);
-                    let ours = zones::layout_at(Around::QuickMenu, client, strip, menu);
+                    let ours = zones::layout_at(Around::QuickMenu, client, strip, menu, false);
                     assert!(usual.iter().all(|p| ours.iter().any(|q| q.zone == p.zone)), "{client:?} {strip} {up}");
                     let window = Rect::from_min_size(Pos2::ZERO, client);
                     assert!(ours.iter().all(|p| window.contains_rect(p.rect)));

@@ -462,6 +462,27 @@ fn r6_a_switch_changes_only_autolaunch_byte_for_byte() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 60413, 60421, 60436: "was not changed: …", three times in a morning, the cause hidden. What failed is said to the log, the path is not.
+#[test]
+fn a_switch_left_as_it_was_says_why_to_the_log() {
+    use crate::app_log::Plain as _;
+    let dir = folder("autolaunch-why");
+    let file = dir.join("a.b.vrappconfig");
+    let why = |content: &[u8]| {
+        std::fs::write(&file, content).unwrap();
+        let e = set_autolaunch_in(&dir, "a.b", true).unwrap_err();
+        assert_eq!(std::fs::read(&file).unwrap(), content, "left as it was");
+        e.plain()
+    };
+    assert_eq!(why(b"\xff\xfe{"), "its file is not text");
+    assert_eq!(why(b""), "its file is not JSON");
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let e = set_autolaunch_in(&dir, "a.b", true).unwrap_err().plain();
+    assert!(e.starts_with("its file was not read, os error ") && !e.contains("vrappconfig"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn r7_one_program_named_by_two_tools_starts_once() {
     let (a, b) = (Path::new("C:\\Tools\\A.exe"), Path::new("C:\\Tools\\B.exe"));

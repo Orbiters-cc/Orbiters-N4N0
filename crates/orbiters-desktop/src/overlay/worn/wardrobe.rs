@@ -5,6 +5,7 @@ use super::card::{self, Card};
 use super::face::Shapes;
 use super::since;
 use orbiters_character::format::Character;
+use orbiters_character::measure::Missing;
 use orbiters_character::rig::Rig;
 use orbiters_character::stage::worn::Worn;
 use orbiters_character::stage::Stage;
@@ -376,7 +377,7 @@ fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>, ur
             last = Some(card.queue.submit([commands]));
             true
         })
-    }.map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    }.map_err(lacks)?;
     if gone() {
         return Ok(None);
     }
@@ -406,6 +407,19 @@ fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>, ur
     let rest = skel.world[rig.hips].x_axis.length();
     let wearer = Wearer::new(rig.clone(), skel, chains, binds, How::default());
     Ok(Some((Dress { avatar: avatar.to_string(), card, worn, wearer, rig, rest, shapes, stands_in, bytes, made: Instant::now() }, [read, opened - read, staged - opened, all - staged, all])))
+}
+
+/// It was read, and cannot be put on its feet: why, for the log too.
+fn lacks(e: Missing) -> anyhow::Error {
+    let what = match e {
+        Missing::Hips => "it has no hips", // i18n: not shown (the log)
+        Missing::Head => "it has no head", // i18n: not shown (the log)
+        Missing::Arms => "it lacks an arm", // i18n: not shown (the log)
+        Missing::Legs => "it lacks a leg", // i18n: not shown (the log)
+        Missing::NotStanding => "it does not stand on its feet", // i18n: not shown (the log)
+        Missing::Mesh => "it has no mesh", // i18n: not shown (the log)
+    };
+    orbiters_core::app_log::fault(what, None, e)
 }
 
 /// Nothing is wrong with it: it has no files on this computer.

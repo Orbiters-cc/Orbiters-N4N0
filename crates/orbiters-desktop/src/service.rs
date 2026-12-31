@@ -15,7 +15,7 @@ use orbiters_i18n::tr;
 use std::io::BufReader;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -66,6 +66,9 @@ pub struct Service {
     /// The overlay process we started, when, and for which SteamVR (PID and creation time), consecutive failures, and
     /// consecutive starts that ended with an error soon after starting ([`short_errors`], OVERLAY-17).
     overlay: Mutex<Option<OverlayStarted>>,
+    /// The input of the overlay started last: a word there tells one that waits for SteamVR, and has no link yet, that the app quits
+    /// ([`crate::steamvr_start::hear_quit`]).
+    overlay_input: Mutex<Option<ChildStdin>>,
     /// Starts against a SteamVR whose overlay saw it quit, spaced out until another SteamVR runs ([`AfterQuit`], OVERLAY-22).
     overlay_after_quit: Mutex<AfterQuit>,
     /// How long the overlay child that ended had lived, measured when its end was first seen ([`lived_at_exit`]).
@@ -134,6 +137,7 @@ impl Service {
             page_for_window: Mutex::new(None),
             reopened: Mutex::new(None),
             overlay: Mutex::new(None),
+            overlay_input: Mutex::new(None),
             overlay_after_quit: Mutex::new(AfterQuit::default()),
             overlay_lived: Mutex::new(None),
             #[cfg(target_os = "macos")]
@@ -535,7 +539,7 @@ impl Service {
     /// Starts the overlay for the SteamVR `session`, or (none) for the one that is expected.
     fn start_overlay(&self, overlay: &mut Option<OverlayStarted>, session: Option<crate::steamvr_start::Session>, failures: u32, errors: u32) {
         let mut cmd = Command::new(&self.exe);
-        cmd.arg("--overlay").args(self.endpoint.args()).stdin(Stdio::null());
+        cmd.arg("--overlay").args(self.endpoint.args()).stdin(Stdio::piped());
         if session.is_none() {
             cmd.arg(crate::overlay::EXPECTED);
         }
@@ -545,7 +549,15 @@ impl Service {
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
         match crate::children::start(&mut cmd, "overlay", crate::children::Tie::Job) {
-            Ok(child) => {
+            Ok(mut child) => {
+                {
+                    let mut input = self.overlay_input.locked();
+                    *input = child.stdin.take();
+                    // Quit came while it was being started.
+                    if self.quitting.load(Ordering::Relaxed) {
+                        say_quit(&mut input);
+                    }
+                }
                 crate::perf::keeper().locked().role(child.id(), "overlay");
                 *self.overlay_lived.locked() = None;
                 self.overlay_after_quit.locked().started(session);
@@ -794,8 +806,17 @@ impl Service {
         // runs: a slow disk under the run's mark never holds a quit).
         log_info!("service quit requested, closing diagnostics and client links");
         orbiters_core::diagnostics::closing();
-        for link in self.links.locked().iter() {
-            link.mailbox.post(ToClient::Close);
+        let linked = {
+            let links = self.links.locked();
+            for link in links.iter() {
+                link.mailbox.post(ToClient::Close);
+            }
+            links.iter().any(|l| l.role == Role::Overlay)
+        };
+        // An overlay links once SteamVR takes it: up to two minutes after "Play in VR", or never. Until then it hears no Close, and the service waited
+        // its whole 5 s for it (60358, 60359, by all they say). It leaves by itself, with what it holds of SteamVR let go.
+        if say_quit(&mut self.overlay_input.locked()) && !linked {
+            log_info!("quitting: the overlay is not linked yet, told on its input"); // i18n: not shown (a log's line)
         }
         self.usage.leaving();
         self.ctl.stop_kept_projects();
@@ -1286,10 +1307,17 @@ impl Service {
         if role != Role::Buddy {
             self.usage.linked(id, role);
         }
-        self.links.locked().push(Link { id, role, pid, mailbox: mailbox.clone(),
-            #[cfg(test)]
-            writes,
-        });
+        {
+            let mut links = self.links.locked();
+            links.push(Link { id, role, pid, mailbox: mailbox.clone(),
+                #[cfg(test)]
+                writes,
+            });
+            // Quit told those that were listed when it looked: one that links after that is told here.
+            if self.quitting.load(Ordering::Relaxed) {
+                mailbox.post(ToClient::Close);
+            }
+        }
         match role {
             Role::Window => {
                 *self.window.locked() = None;
@@ -1503,6 +1531,11 @@ fn crash_for_a_test() {
             unsafe { RaiseException(0xC000_0005, 1, 0, std::ptr::null()) };
         });
     }
+}
+
+/// Tells the overlay of `input` that the app quits; whether one was there to hear it.
+fn say_quit(input: &mut Option<ChildStdin>) -> bool {
+    input.take().is_some_and(|mut input| std::io::Write::write_all(&mut input, b"q").is_ok())
 }
 
 /// [`QUIT_LIMIT`]; a development build's test may shorten it (`ORBITERS_TEST_QUIT_LIMIT_S`, quit.rs).
@@ -2877,6 +2910,23 @@ pub(crate) mod tests {
         *FILE_WORK_TAKES.lock().unwrap() = None;
         assert!(stopped, "the stop arrived");
         assert!(took < Duration::from_secs(10), "the stop waited {took:?} for room in the file line");
+    }
+
+    /// An overlay whose link comes while the app quits is told to close, and one that has none yet is told on its input.
+    #[test]
+    fn an_overlay_is_told_that_the_app_quits_linked_or_not() {
+        let service = service();
+        service.quitting.store(true, Ordering::Relaxed);
+        let late = linked(&service, Role::Overlay);
+        assert!(until(|| late.should_close()), "the link that came late");
+        #[cfg(unix)]
+        {
+            let mut waits = Command::new("/bin/cat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let mut input = waits.stdin.take();
+            assert!(say_quit(&mut input) && !say_quit(&mut input), "once");
+            assert!(crate::steamvr_start::quit_said(&mut waits.stdout.take().unwrap()));
+            waits.wait().unwrap();
+        }
     }
 
     use crate::link_between::{Between, Line};

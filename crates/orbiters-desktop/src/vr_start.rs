@@ -136,7 +136,9 @@ pub fn settle(ctl: &Shared, always: bool) {
     for switch in &vr.steamvr_pending {
         match core::set_autolaunch_in(&files.vrappconfig(), &switch.key, switch.on) {
             Ok(()) => told.push(switch.clone()),
-            Err(e) => log_warn!("VR play's tools: SteamVR's start of {key} was not changed: {e}", key = switch.key, e = e), // i18n: not shown (a log's line)
+            // Tried again as long as it waits (every 15 seconds): each cause is one report a run of the app, then a line of the log.
+            Err(e) if new_cause(&e) => log_warn!("VR play's tools: SteamVR's start of {key} was not changed: {e}", key = switch.key, e = e), // i18n: not shown (a log's line)
+            Err(e) => log_info!("VR play's tools: SteamVR's start of {key} is still not changed: {e}", key = switch.key, e = e), // i18n: not shown (a log's line)
         }
     }
     if !told.is_empty() {
@@ -147,6 +149,18 @@ pub fn settle(ctl: &Shared, always: bool) {
         // A switch chosen again meanwhile stays waiting.
         ctl.update_settings(|s| acknowledge(&mut s.vr_start, &told));
     }
+}
+
+/// Whether a switch was not left unchanged for this cause before, in this run of the app.
+fn new_cause(e: &anyhow::Error) -> bool {
+    use orbiters_core::app_log::Plain as _;
+    static SAID: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let (cause, mut said) = (e.plain(), SAID.locked());
+    let new = !said.contains(&cause);
+    if new {
+        said.push(cause);
+    }
+    new
 }
 
 /// How often SteamVR's switches are read against the person's ticks while SteamVR runs.

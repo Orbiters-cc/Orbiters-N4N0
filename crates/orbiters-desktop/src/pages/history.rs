@@ -1423,11 +1423,14 @@ mod tests {
         let me = unsafe { windows::Win32::System::Threading::GetCurrentThreadId() };
         #[cfg(windows)]
         let spent = || crate::overlay::stand_in_bench::thread_cycles(std::iter::once(me)).values().sum::<u64>();
-        // (no such count there: the clock)
+        // (no cycles there: the time this thread itself worked)
         #[cfg(not(windows))]
-        let began = std::time::Instant::now();
-        #[cfg(not(windows))]
-        let spent = || began.elapsed().as_nanos() as u64;
+        let spent = || {
+            let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+            // SAFETY: a timespec of ours for the clock to fill.
+            assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
+            t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+        };
         let n = noon();
         let cost = |worlds: u64| {
             let mut visits = visited::History::default();
@@ -1449,7 +1452,7 @@ mod tests {
             cycles
         };
         let (few, many) = (cost(100), cost(1000));
-        assert!(few > 0 && many <= few * 30, "ten times the history: {many} cycles for {few}");
+        assert!(few > 0 && many <= few * 30, "ten times the history: {many} for {few}");
     }
 
     /// What the page asked of N4N0 (copies).

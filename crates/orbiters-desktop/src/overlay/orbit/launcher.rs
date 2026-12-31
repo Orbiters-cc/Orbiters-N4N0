@@ -4,7 +4,8 @@
 //! and what it does as it closes are every page's. What Home opens that the menus have a page of their own for (All tools, VR settings) opens
 //! as that page, one press away and with its Back leading here.
 
-use super::panels::{Action, Sheet};
+use super::arrange_tools::{Shelf, ToolsMap};
+use super::panels::{Action, Facts, Sheet};
 use super::typing::paste;
 use super::{Panels, Pressed};
 use crate::backend::Ctl;
@@ -25,6 +26,9 @@ const PICTURE: &str = "launcher"; // i18n: not shown (a key of the picture cache
 
 pub(super) struct LauncherPage {
     tab: Tab,
+    /// All tools being arranged in its place, while that is the page up (batch 1314), and its pictures.
+    arranging: Option<ToolsMap>,
+    shelf: Shelf,
     ctx: egui::Context,
     repaint: Arc<Repaint>,
     painter: Software,
@@ -44,6 +48,9 @@ pub(super) struct LauncherPage {
     pressed: bool,
 }
 
+/// What All tools being arranged is drawn from: the menus' facts, with their pictures on the page's shelf; for what shows beside the page.
+pub(super) type Arranges<'a> = &'a mut dyn FnMut(&egui::Context, &mut Shelf, &[crate::arrange_map::Key]) -> Facts;
+
 impl LauncherPage {
     pub(super) fn new(px: [u32; 2]) -> Self {
         let ctx = egui::Context::default();
@@ -52,6 +59,8 @@ impl LauncherPage {
         Self {
             // (A Mac's headset has Play first, and what opens outside it opens on the Mac.)
             tab: if cfg!(target_os = "macos") { Tab::of(px, Self::zoom(px)).in_headset() } else { Tab::of(px, Self::zoom(px)) },
+            arranging: None,
+            shelf: Shelf::default(),
             ctx,
             repaint,
             painter: Software::new(px[0], px[1]),
@@ -170,8 +179,14 @@ impl LauncherPage {
 
     /// A turn while it shows: Home drawn again when something of it changed, at the dashboard tab's pace. Whether there is another picture, and
     /// which page of the menus' own was asked for.
-    pub(super) fn turn(&mut self, snap: &Snapshot, ctl: &Ctl, now: Instant) -> (bool, Option<ForTheMenus>) {
-        let mut due = self.next.is_some_and(|at| at <= now) || !self.events.is_empty();
+    /// (`arranges`: All tools being arranged instead, which asks for All tools once it is done; from what it says it is drawn from, asked for only when it is.)
+    pub(super) fn turn(&mut self, snap: &Snapshot, ctl: &Ctl, now: Instant, arranges: Option<Arranges>) -> (bool, Option<ForTheMenus>) {
+        let other = arranges.is_some() != self.arranging.is_some();
+        if other {
+            self.arranging = arranges.is_some().then(|| ToolsMap::new(snap));
+            self.shelf = Shelf::default();
+        }
+        let mut due = other || self.next.is_some_and(|at| at <= now) || !self.events.is_empty();
         // Shown again it is a visit: its first picture is there with the page.
         let first = !std::mem::replace(&mut self.up, true);
         let state = std::ptr::from_ref(snap) as usize;
@@ -184,6 +199,7 @@ impl LauncherPage {
             due |= self.painter.set_backdrop(Some(&still.rgba));
         }
         let pace = crate::overlay::booster::panel_pace();
+        let first = first || other;
         if !first && (!due || self.last.is_some_and(|last| now.saturating_duration_since(last) < pace)) {
             if due {
                 self.next = Some(now);
@@ -201,11 +217,19 @@ impl LauncherPage {
             ..Default::default()
         };
         input.viewports.insert(ViewportId::ROOT, ViewportInfo { native_pixels_per_point: Some(zoom), focused: Some(true), ..Default::default() });
-        let tab = &mut self.tab;
-        let mut full = self.ctx.run_ui(input, |ui| tab.show(ui, snap, ctl));
+        let Self { tab, arranging, shelf, ctx, .. } = self;
+        let offered = arranging.as_ref().map(ToolsMap::offered);
+        let facts = arranges.zip(offered.as_ref()).map(|(facts, offered)| facts(ctx, shelf, offered));
+        let mut done = false;
+        let mut full = ctx.run_ui(input, |ui| match (arranging.as_mut(), facts.as_ref()) {
+            (Some(map), Some(facts)) => done |= tab.dressed(snap, || map.show(ui, ctl, facts)),
+            _ => tab.show(ui, snap, ctl),
+        });
+        // Others show beside the page now: their pictures with the next frame.
+        let turned = arranging.as_ref().map(ToolsMap::offered) != offered;
         self.pressed |= orbiters_ui::widgets::take_press(&self.ctx);
         self.tab.platform(&self.ctx, &full.platform_output);
-        let asked = self.tab.home_mut().take_for_the_menus();
+        let asked = if done { Some(ForTheMenus::AllTools) } else { self.tab.home_mut().take_for_the_menus() };
         self.painter.set_textures(&mut full.textures_delta);
         let primitives = self.ctx.tessellate(std::mem::take(&mut full.shapes), full.pixels_per_point);
         self.painter.paint(&primitives, full.pixels_per_point, orbiters_ui::theme::ink_950());
@@ -215,16 +239,36 @@ impl LauncherPage {
         let delay = full.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
         self.next = if delay < Duration::from_secs(3600) {
             Some(now + delay.max(pace))
-        } else if self.tab.backdrop_coming() {
+        } else if self.tab.backdrop_coming() || self.shelf.coming() {
             Some(now + Duration::from_millis(100))
         } else {
             None
         };
+        if turned {
+            self.next = Some(now + pace);
+        }
         (changed || first, asked)
     }
 
-    /// The menu closed, or another page is up: what Home holds lets go, as when the dashboard's tab hides.
-    pub(super) fn hidden(&mut self, ctl: &Ctl) {
+    /// Whether a change of All tools can be taken back, and that.
+    pub(super) fn can_undo(&self) -> bool {
+        self.arranging.as_ref().is_some_and(ToolsMap::can_undo)
+    }
+
+    pub(super) fn undo(&mut self, ctl: &Ctl) {
+        if let Some(map) = self.arranging.as_mut() {
+            map.undo(ctl);
+            self.next = Some(Instant::now());
+        }
+    }
+
+    /// The menu closed, or another page is up: what Home holds lets go, as when the dashboard's tab hides. `leads_back`: that page leads back to All tools being arranged
+    /// (its Look), which is then as it was left, with what can be taken back.
+    pub(super) fn hidden(&mut self, ctl: &Ctl, leads_back: bool) {
+        if !leads_back {
+            self.arranging = None;
+            self.shelf = Shelf::default();
+        }
         if !std::mem::take(&mut self.up) {
             return;
         }
@@ -276,24 +320,30 @@ impl Panels {
 
     /// A turn of Home while it is the page up; nothing of it goes on once it is not.
     pub(super) fn turn_launcher(&mut self, snap: &Snapshot) {
-        let shows = self.open.is_some() && self.facts.sheet == Some(Sheet::Launcher);
+        let arranges = self.facts.sheet == Some(Sheet::Arrange);
+        let shows = self.open.is_some() && (arranges || self.facts.sheet == Some(Sheet::Launcher));
         let Some(px) = self.takeover.as_ref().map(|page| page.px).filter(|_| shows) else {
             if let Some(page) = self.launcher.as_mut() {
-                page.hidden(&self.backend);
+                page.hidden(&self.backend, self.open.is_some() && self.trail.contains(&Action::ArrangeTools));
             }
             return;
         };
         if self.launcher.as_ref().is_some_and(|page| page.px() != px) {
             if let Some(mut page) = self.launcher.take() {
-                page.hidden(&self.backend);
+                page.hidden(&self.backend, false);
             }
         }
-        let page = self.launcher.get_or_insert_with(|| LauncherPage::new(px));
-        let (changed, asked) = page.turn(snap, &self.backend, Instant::now());
+        let mut page = self.launcher.take().unwrap_or_else(|| LauncherPage::new(px));
+        let ctl = self.backend.clone();
+        let mut facts = |ctx: &egui::Context, shelf: &mut Shelf, offered: &[crate::arrange_map::Key]| self.facts_to_arrange(ctx, shelf, offered);
+        let (changed, asked) = page.turn(snap, &ctl, Instant::now(), arranges.then_some(&mut facts as Arranges));
+        self.launcher = Some(page);
         if changed {
             self.dirty_takeover();
         }
         let action = match asked {
+            // (Done: back to where it was opened from, All tools.)
+            Some(ForTheMenus::AllTools) if arranges => return self.go_back(snap, &mut Pressed::default()),
             Some(ForTheMenus::AllTools) => Action::All,
             Some(ForTheMenus::VrSettings) => Action::Page(Target::Tracking),
             None => return,

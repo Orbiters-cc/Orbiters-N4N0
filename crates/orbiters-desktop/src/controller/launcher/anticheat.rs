@@ -28,6 +28,8 @@ pub(in crate::controller) struct Guard {
     /// The next start was waited for already; it is the second try.
     passed: bool,
     again: bool,
+    /// The VRChats (their process numbers) "Quit everything" asked to close since the last start.
+    pub(in crate::controller) closed: Vec<u32>,
 }
 
 #[cfg(test)]
@@ -170,7 +172,7 @@ impl Controller {
         let (turn, claim, again) = {
             let mut rt = self.launcher.locked();
             rt.eac.turn += 1;
-            rt.eac.held = None;
+            (rt.eac.held, rt.eac.closed) = (None, vec![]);
             (rt.eac.turn, rt.claims_made, std::mem::take(&mut rt.eac.again))
         };
         self.publish_machine(|m| m.start_held = None);
@@ -179,7 +181,7 @@ impl Controller {
             .name("launcher-anticheat".into())
             .spawn(move || {
                 let (since, mut last) = (Instant::now(), Instant::now());
-                let mut following = Following::new(asked, before);
+                let mut following = Following::new(asked, before.clone());
                 while since.elapsed() < FOLLOW_FOR {
                     std::thread::sleep(EACH);
                     if ctl.quitting.load(Ordering::Relaxed) || ctl.launcher.locked().eac.turn != turn {
@@ -190,7 +192,7 @@ impl Controller {
                     match following.look(&look, gap) {
                         Said::Wait => {}
                         Said::Up => return,
-                        Said::Failed(why) => return ctl.anticheat_failed(&machine, errand, why, claim, again),
+                        Said::Failed(why) => return ctl.anticheat_failed(&machine, errand, &before, why, claim, again),
                     }
                 }
             })
@@ -198,8 +200,17 @@ impl Controller {
     }
 
     /// The start did not happen: it is over (Play is free at once), said, and made once more where waiting is all it needs.
-    fn anticheat_failed(self: &Shared, machine: &Arc<dyn Machine>, errand: Errand, why: Failure, claim: u64, again: bool) {
-        orbiters_core::log_warn!("VRChat did not start: {kind} {code} {words}", kind = orbiters_core::app_log::Word(why.kind.word()), code = why.code.unwrap_or(0), words = orbiters_core::app_log::Word(orbiters_core::anticheat::known_words(&why.words))); // i18n: not shown (the log)
+    pub(in crate::controller) fn anticheat_failed(self: &Shared, machine: &Arc<dyn Machine>, errand: Errand, before: &[u32], mut why: Failure, claim: u64, again: bool) {
+        // The VRChat it brought (none of those `before` it) was closed by "Quit everything": no failure to tell the person (60339). What Easy
+        // Anti-Cheat itself says stopped it stays said.
+        if why.kind == Kind::Closed && self.launcher.locked().eac.closed.iter().any(|pid| !before.contains(pid)) {
+            why.kind = Kind::Cancelled;
+        }
+        if why.kind == Kind::Cancelled {
+            orbiters_core::log_info!("VRChat did not start: cancelled by the person"); // i18n: not shown (the log)
+        } else {
+            orbiters_core::log_warn!("VRChat did not start: {kind} {code} {words}", kind = orbiters_core::app_log::Word(why.kind.word()), code = why.code.unwrap_or(0), words = orbiters_core::app_log::Word(orbiters_core::anticheat::known_words(&why.words))); // i18n: not shown (the log)
+        }
         *self.launcher_started.locked() = None;
         self.launcher_unclaim(claim);
         {
@@ -235,6 +246,12 @@ impl Controller {
         };
         self.anticheat_forget();
         Some(self.launcher_run(Errand { pressed: carry::is_pressed(), ..errand }))
+    }
+
+    /// "Quit everything" asks these VRChats to close.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(in crate::controller) fn anticheat_closed(&self, vrchats: Vec<u32>) {
+        self.launcher.locked().eac.closed = vrchats;
     }
 
     /// "Cancel", or the card put away: nothing starts by itself any more.

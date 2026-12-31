@@ -15,6 +15,7 @@
 //! every list that was ever in flight at once, for as long as the window lives: thirteen passes a frame, two or three
 //! frames in flight, were 15 MB from the first scroll on.
 
+use crate::tries::Tries;
 use egui::epaint::emath::TSTransform;
 use egui::epaint::textures::{TextureFilter, TextureOptions, TextureWrapMode};
 use egui::epaint::{ClippedPrimitive, Primitive, TextureId};
@@ -146,7 +147,7 @@ pub fn under(ui: &Ui, id: Id, textures: &Textures, from: ShapeIdx, band: Rect) {
     if band.width() < 1.0 || band.height() < 1.0 {
         return;
     }
-    if crate::is_plain() {
+    if crate::is_plain() || !there(textures) {
         // Optimized mode (and the retro theme, where nothing is blurred): skip offscreen GPU render + multi-pass Gaussian blur pyramid completely.
         // Clip scrolled content cleanly at the header bottom and draw a lightweight translucent header bar.
         ctx.graphics_mut(|g| {
@@ -857,7 +858,19 @@ pub fn install(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples:
 }
 
 pub(crate) fn install_as(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, resources: &mut egui_wgpu::CallbackResources, dispatched: bool) {
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters blur"), source: wgpu::ShaderSource::Wgsl(shader(if dispatched { DISPATCHED } else { DRAWN }).into()) }); // i18n: not shown (names a graphics debugger shows)
+    crate::tries::put(device, resources, WHAT, move |device| made(device, format, msaa_samples, dispatched));
+}
+
+const WHAT: &str = "blur"; // i18n: not shown (the log)
+
+/// Whether bands can be blurred: their pipelines are there, and a renderer for the next one is not being waited for.
+fn there(textures: &Textures) -> bool {
+    let renderer = textures.read();
+    renderer.callback_resources.get::<BlurResources>().is_some() && !renderer.callback_resources.get::<Tries>().is_some_and(|t| t.waits(WHAT))
+}
+
+fn made(device: &wgpu::Device, format: wgpu::TextureFormat, msaa_samples: u32, dispatched: bool) -> BlurResources {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("orbiters blur"), source: crate::tries::text(shader(if dispatched { DISPATCHED } else { DRAWN })) }); // i18n: not shown (names a graphics debugger shows)
     let visibility = if dispatched { wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE } else { wgpu::ShaderStages::FRAGMENT };
     let texture = |binding| wgpu::BindGroupLayoutEntry {
         binding,
@@ -930,8 +943,8 @@ pub(crate) fn install_as(device: &wgpu::Device, format: wgpu::TextureFormat, msa
         address_mode_v: wgpu::AddressMode::MirrorRepeat,
         ..Default::default()
     });
-    // Created lazily on first scroll band so un-scrolled pages pay zero VRAM/renderer overhead.
-    resources.insert(BlurResources { steps, paint, layout, sampler, linear_target: format.is_srgb(), bands: HashMap::new(), spare: None });
+    // (Its renderer is made with the first band: a page nothing scrolls in pays nothing for it.)
+    BlurResources { steps, paint, layout, sampler, linear_target: format.is_srgb(), bands: HashMap::new(), spare: None }
 }
 
 /// Immediately releases all blur render targets and mirrored texture references (e.g. when the window is minimized,
@@ -1250,6 +1263,23 @@ impl BlurCallback {
     }
 }
 
+/// The renderer of a new band. None where it is refused (it compiles a pipeline of its own): the heads are plain until there is one.
+fn renderer(device: &wgpu::Device, resources: &mut egui_wgpu::CallbackResources) -> Option<Band> {
+    if Tries::of(resources).waits(WHAT) {
+        return None;
+    }
+    let device = device.clone();
+    Tries::first(resources, WHAT, move || {
+        let band = crate::tries::make(&device, || Band::new(&device))?;
+        Ok(Box::new(move |r: &mut egui_wgpu::CallbackResources| {
+            if let Some(res) = r.get_mut::<BlurResources>() {
+                res.spare = Some(band);
+            }
+        }))
+    });
+    resources.get_mut::<BlurResources>()?.spare.take()
+}
+
 /// Lets go of the textures of bands no longer drawn; one renderer is kept for the next band.
 fn forget_old(res: &mut BlurResources, pass: u64) {
     let old: Vec<Id> = res.bands.iter().filter(|(_, b)| b.pass + FORGET_AFTER < pass).map(|(id, _)| *id).collect();
@@ -1308,7 +1338,8 @@ impl egui_wgpu::CallbackTrait for BlurCallback {
             self.on_heads(device, queue, encoder, resources);
             return Vec::new();
         }
-        let mut band = res.bands.remove(&self.id).or_else(|| res.spare.take()).unwrap_or_else(|| Band::new(device));
+        let Some(mut band) = res.bands.remove(&self.id).or_else(|| res.spare.take()).or_else(|| renderer(device, resources)) else { return Vec::new() };
+        let Some(res) = resources.get_mut::<BlurResources>() else { return Vec::new() };
         band.pass = self.pass;
         band.requested_size = self.size;
         // A band wider or taller than a texture can be (a window across several monitors) is blurred at a lower

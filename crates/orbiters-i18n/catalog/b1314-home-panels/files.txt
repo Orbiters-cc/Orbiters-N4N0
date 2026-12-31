@@ -1,0 +1,7 @@
+# Arranging Home and All tools (batch 1314): the frame, both pages, the widgets. ("Nobody is online", in the friends' row, is in pages/launcher/row.rs, area launcher-ui.)
+crates/orbiters-desktop/src/arrange_map.rs
+crates/orbiters-desktop/src/overlay/orbit/arrange_tools.rs
+crates/orbiters-desktop/src/overlay/orbit/widgets.rs
+crates/orbiters-desktop/src/overlay/orbit/panels/all_tools.rs
+crates/orbiters-desktop/src/overlay/orbit/panels/widget_draw.rs
+crates/orbiters-desktop/src/pages/home/arranged.rs

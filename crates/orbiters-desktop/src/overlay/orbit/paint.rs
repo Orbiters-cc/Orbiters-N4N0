@@ -103,7 +103,7 @@ impl Panels {
                     if let Some(view) = &self.sheet_view {
                         facts.opened_view = Some(opened_view(view, &mut self.view_frame, &mut self.view_texture, &mut self.view_plate, |image| ctx.load_texture("sheet-view", image, TextureOptions::LINEAR)));
                     }
-                    if let (Sheet::Launcher, Some(page)) = (sheet, self.launcher.as_mut()) {
+                    if let (Sheet::Launcher | Sheet::Arrange, Some(page)) = (sheet, self.launcher.as_mut()) {
                         facts.launcher = page.picture(&mut panel.pictures, |name, image| ctx.load_texture(name, image, TextureOptions::LINEAR));
                     }
                     if let (Sheet::Closing, Some(page)) = (sheet, self.closing_page.as_mut()) {
@@ -135,7 +135,7 @@ impl Panels {
         // The avatar gun's and Public Avatars' avatars in view: their pictures, kept on this computer or read through the service, as on a
         // screen. Batch 1205 (Enzo: they "load instantly in the desktop window but slowly or not at all in the overlay"): this copy of the
         // screen's facts had not their two blocks, and the headset's pages never asked for one picture (`flows::public_avatars_kept_pictures_*`).
-        avatar_pictures_into(&mut facts, sheet, &mut self.gun_pictures, &mut self.avatar_pictures, &self.backend, gun_chosen(snap), &stage.painter.ctx, &ctx, now);
+        avatar_pictures_into(&mut facts, sheet, &mut self.gun_pictures, &mut self.avatar_pictures, &mut self.widget_pictures, &self.backend, gun_chosen(snap), &stage.painter.ctx, &ctx, now);
         // Both native and shared pages use the stage's one texture context.
         if sheet == Sheet::All {
             if let Some(id) = stage.host.menu.world_video.as_ref().and_then(|v| orbiters_n4n0_core::videos::youtube_id(&v.url)) {
@@ -694,7 +694,7 @@ impl Panels {
                 if let Some(view) = &self.sheet_view {
                     facts.opened_view = Some(opened_view(view, &mut self.view_frame, &mut self.view_texture, &mut self.view_plate, |image| ctx.load_texture("sheet-view", image, TextureOptions::LINEAR)));
                 }
-                if let (Sheet::Launcher, Some(page)) = (sheet, self.launcher.as_mut()) {
+                if let (Sheet::Launcher | Sheet::Arrange, Some(page)) = (sheet, self.launcher.as_mut()) {
                     facts.launcher = page.picture(&mut panel.pictures, |name, image| ctx.load_texture(name, image, TextureOptions::LINEAR));
                 }
                 if let (Sheet::Closing, Some(page)) = (sheet, self.closing_page.as_mut()) {
@@ -729,8 +729,8 @@ impl Panels {
                     let ctx_ref = &ctx;
                     facts.art = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx_ref.load_texture("art", image.clone(), TextureOptions::LINEAR)).id());
                 }
-                if matches!(sheet, Sheet::AvatarGun | Sheet::PublicAvatars) {
-                    avatar_pictures_into(facts, sheet, &mut self.gun_pictures, &mut self.avatar_pictures, &self.backend, gun_chosen(snap), &ctx, &crate::overlay::PaintTextures::of(&ctx), ctx.input(|i| i.time));
+                if matches!(sheet, Sheet::AvatarGun | Sheet::PublicAvatars | Sheet::All) {
+                    avatar_pictures_into(facts, sheet, &mut self.gun_pictures, &mut self.avatar_pictures, &mut self.widget_pictures, &self.backend, gun_chosen(snap), &ctx, &crate::overlay::PaintTextures::of(&ctx), ctx.input(|i| i.time));
                 }
                 // All tools' tile of the world's video: its picture, as the headset's worker pages have it (`native_paint_facts`).
                 if sheet == Sheet::All {
@@ -1015,7 +1015,7 @@ impl Panels {
                     if let Some(view) = &self.sheet_view {
                         facts.opened_view = Some(opened_view(view, &mut self.view_frame, &mut self.view_texture, &mut self.view_plate, |image| ctx.load_texture("sheet-view", image, TextureOptions::LINEAR)));
                     }
-                    if let (Sheet::Launcher, Some(page)) = (sheet, self.launcher.as_mut()) {
+                    if let (Sheet::Launcher | Sheet::Arrange, Some(page)) = (sheet, self.launcher.as_mut()) {
                         facts.launcher = page.picture(&mut panel.pictures, |name, image| ctx.load_texture(name, image, TextureOptions::LINEAR));
                     }
                     if let (Sheet::Closing, Some(page)) = (sheet, self.closing_page.as_mut()) {
@@ -1044,7 +1044,7 @@ impl Panels {
                         facts.art = Some(panel.pictures.entry(key.clone()).or_insert_with(|| ctx.load_texture("art", image.clone(), TextureOptions::LINEAR)).id());
                     }
                     // The avatar gun's and Public Avatars' avatars in view: their pictures (the headset's pages ask the same way, batch 1205).
-                    avatar_pictures_into(&mut facts, sheet, &mut self.gun_pictures, &mut self.avatar_pictures, &self.backend, gun_chosen(snap), &ctx, &crate::overlay::PaintTextures::of(&ctx), ctx.input(|i| i.time));
+                    avatar_pictures_into(&mut facts, sheet, &mut self.gun_pictures, &mut self.avatar_pictures, &mut self.widget_pictures, &self.backend, gun_chosen(snap), &ctx, &crate::overlay::PaintTextures::of(&ctx), ctx.input(|i| i.time));
                     let (hover, pressed) = (panel.hover, panel.pressed);
                     // Results and VideoHistory captured the current host data; later arrivals set this flag again.
                     if matches!(sheet, Sheet::Results | Sheet::VideoHistory) { stage.host.dirty = false; }

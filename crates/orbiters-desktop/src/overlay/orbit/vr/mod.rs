@@ -1962,6 +1962,7 @@ impl OrbitVr {
         if let Some((_, sheet)) = self.before.since.as_mut() {
             *sheet = self.panels.facts.sheet;
         }
+        self.panels.frames_for_widgets(cx.game_frame, cx.frame);
         self.panels.follow(cx.snap, cx.backend.library_version());
         self.panels.serve_assistant(cx.snap);
         self.panels.serve_avatar_gun(cx.snap);

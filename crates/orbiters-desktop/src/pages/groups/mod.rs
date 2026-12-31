@@ -508,6 +508,20 @@ impl State {
         true
     }
 
+    /// The icons of the first groups that have one here already or on its way.
+    pub(crate) fn few_icons(&mut self, ctx: &egui::Context, ctl: &Ctl, most: usize) -> Vec<egui::TextureHandle> {
+        let (Discovery::Ready(cards, _), Some(scope)) = (&self.discovery, self.scope.clone()) else { return Vec::new() };
+        let urls: Vec<String> = cards.iter().take(most * 2).map(|c| c.icon_url.clone()).filter(|u| !u.is_empty()).collect();
+        urls.iter().filter_map(|u| self.picture(ctx, ctl, &scope, u)).take(most).collect()
+    }
+
+    /// The groups' section is not on Home (somebody hid it): asked for there, their page opens instead.
+    pub(crate) fn hidden_on_home(&mut self) {
+        if std::mem::take(&mut self.reveal) {
+            explore::open(self);
+        }
+    }
+
     pub(crate) fn picture(&mut self, ctx: &egui::Context, ctl: &Ctl, scope: &Scope, url: &str) -> Option<egui::TextureHandle> {
         if self.staged {
             return match self.pictures.map.get(url) {

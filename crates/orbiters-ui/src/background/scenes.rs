@@ -4,6 +4,8 @@
 //! are Copyright (c) 2026 David Haz, MIT + Commons Clause (`assets/licenses/react-bits.txt`): part of this application,
 //! never a library of their own. Window Light and the scenes of `alive.rs` are Orbiters' own.
 
+use crate::tries::{Refusal, Tries};
+use std::sync::atomic::{AtomicBool, Ordering};
 use super::{made, Backdrop, Key, Media, Scene, Style, Time};
 use crate::look;
 use egui::Color32;
@@ -96,7 +98,7 @@ pub(super) fn pipeline(device: &wgpu::Device, source: &str, vertex: &str, target
 fn pipeline_at(device: &wgpu::Device, source: &str, vertex: &str, entry: &str, targets: &[Option<wgpu::ColorTargetState>], samples: u32) -> wgpu::RenderPipeline {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
-        source: wgpu::ShaderSource::Wgsl(source.into()),
+        source: crate::tries::text(source.into()),
     });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
@@ -133,35 +135,49 @@ pub(super) struct Made {
 /// The pipelines of each scene and finish, made the first time it shows: on a thread of their own, where they may take tens of
 /// milliseconds (so may the pictures some scenes read), and the window goes on drawing without them meanwhile.
 pub(super) struct Pipelines {
-    scenes: std::collections::HashMap<Key, Arc<OnceLock<Made>>>,
+    /// With each, whether it waits for memory ([`Tries`]): the page shows without it meanwhile.
+    scenes: std::collections::HashMap<Key, (Arc<OnceLock<Made>>, Arc<AtomicBool>)>,
     onto: Onto,
+    tries: Tries,
     /// Off screen, where a frame is asked for a picture: made at once.
     pub(super) at_once: bool,
 }
 
 impl Pipelines {
-    pub(super) fn new(onto: Onto, at_once: bool) -> Self {
-        Self { scenes: Default::default(), onto, at_once }
+    pub(super) fn new(onto: Onto, at_once: bool, tries: Tries) -> Self {
+        Self { scenes: Default::default(), onto, tries, at_once }
     }
 
     /// The pipelines of `key` once they are there; `woken` when they come.
     pub(super) fn of(&mut self, device: &wgpu::Device, key: Key, woken: impl FnOnce() + Send + 'static) -> Option<Arc<OnceLock<Made>>> {
         let onto = self.onto;
         let at_once = self.at_once;
-        let made = self.scenes.entry(key).or_insert_with(|| {
-            let slot = Arc::new(OnceLock::new());
+        let tries = &self.tries;
+        let (made, _) = self.scenes.entry(key).or_insert_with(|| {
+            let (slot, waits) = (Arc::new(OnceLock::new()), Arc::new(AtomicBool::new(false)));
+            let (device, to, waiting, tries) = (device.clone(), slot.clone(), waits.clone(), tries.clone());
+            let make = move || {
+                let made = Made::make(&device, key, onto);
+                waiting.store(made.is_err(), Ordering::Release);
+                let _ = to.set(made?);
+                Ok(crate::tries::done())
+            };
+            let first = move || {
+                if let Err(refusal) = make() {
+                    tries.put_off("background", refusal, make); // i18n: not shown (the log)
+                }
+            };
             if at_once {
-                slot.get_or_init(|| Made::make(device, key, onto));
+                first();
             } else {
-                let (device, to) = (device.clone(), slot.clone());
                 let work = move || {
-                    let _ = to.set(Made::make(&device, key, onto));
+                    first();
                     woken();
                 };
                 // No thread to be had: the scene does not show, the page does.
                 let _ = std::thread::Builder::new().name("background pipelines".into()).spawn(work); // i18n: not shown (a thread's name)
             }
-            slot
+            (slot, waits)
         });
         let refused = made.get().is_some_and(|m| m.refused);
         (made.get().is_some() && !refused).then(|| made.clone())
@@ -169,28 +185,26 @@ impl Pipelines {
 
     /// Whether the GPU refused `scene`'s pipelines under any finish.
     pub(super) fn any_refused(&self, scene: Scene) -> bool {
-        self.scenes.iter().any(|(k, m)| k.scene == scene && m.get().is_some_and(|m| m.refused))
+        self.scenes.iter().any(|(k, (m, _))| k.scene == scene && m.get().is_some_and(|m| m.refused))
     }
 
-    /// Whether the GPU refused `key`'s pipelines.
-    pub(super) fn refused(&self, key: Key) -> bool {
-        self.scenes.get(&key).is_some_and(|m| m.get().is_some_and(|m| m.refused))
+    /// Whether `key`'s pipelines do not come now: the GPU refused them, or they wait for memory.
+    pub(super) fn left_out(&self, key: Key) -> bool {
+        self.scenes.get(&key).is_some_and(|(m, waits)| waits.load(Ordering::Acquire) || m.get().is_some_and(|m| m.refused))
     }
 }
 
 impl Made {
     /// [`Made::build`] watched by the GPU's error scopes: whatever it refuses (as an optimizing shader compiler can refuse
-    /// what an unoptimized one took) leaves the scene out.
-    pub(super) fn make(device: &wgpu::Device, key: Key, onto: Onto) -> Self {
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let mut made = Self::build(device, key, onto);
-        let refused = [crate::offscreen::block_on(internal.pop()), crate::offscreen::block_on(validation.pop())].into_iter().flatten().next();
-        if let Some(error) = refused {
-            super::note_refusal(key.scene, &error);
-            made.refused = true;
-        }
-        made
+    /// what an unoptimized one took) leaves the scene out; where only memory was short it is an error, and may be had later.
+    pub(super) fn make(device: &wgpu::Device, key: Key, onto: Onto) -> Result<Self, Refusal> {
+        crate::tries::make(device, || Self::build(device, key, onto)).or_else(|refusal| {
+            if refusal.short {
+                return Err(refusal);
+            }
+            super::note_refusal(key.scene, &refusal.said);
+            Ok(Self { made: Default::default(), refused: true })
+        })
     }
 
     /// Whether the GPU refused one of them.
@@ -215,7 +229,7 @@ impl Made {
         let composite_src = source("composite");
         let comp_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("orbiters background"), // i18n: not shown (names a graphics debugger shows)
-            source: wgpu::ShaderSource::Wgsl(composite_src.into()),
+            source: crate::tries::text(composite_src.into()),
         });
         let written = key.style == Style::Characters;
         // (The characters are drawn as they are laid: the composite reads their atlas too.)

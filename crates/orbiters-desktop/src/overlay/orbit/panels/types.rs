@@ -50,11 +50,29 @@ pub enum Make {
     Stop,
 }
 
+/// While All tools is arranged: how the menus look, the last change taken back, done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ArrangeDo {
+    Look,
+    Undo,
+    Done,
+}
+
 /// What pressing something does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     /// Home, our own Quick Menu's first page.
     Launcher,
+    /// All tools' panels put where the person wants them (batch 1314).
+    ArrangeTools,
+    /// What the head has while they are ([`ArrangeDo`]).
+    Arranging(ArrangeDo),
+    /// On a widget of All tools: a world's page, an automation run, an avatar put on, a saved state of the avatar applied. An automation by its own number, the rest by
+    /// their place among what the widget lists ([`super::all_tools::WidgetFacts`]).
+    WidgetWorld(u16),
+    WidgetRun(u64),
+    WidgetAvatar(u16),
+    WidgetState(u16),
     /// On our own wheel, or under our own Quick Menu, before VRChat has an instance.
     Before(crate::overlay::orbit::before::Pick),
     /// One of a 3D picture's buttons on its tile (its place in the gallery).
@@ -428,6 +446,8 @@ pub enum Sheet {
     Closing,
     /// Home, the launcher: our own Quick Menu's first page before VRChat (batch 1291).
     Launcher,
+    /// All tools being arranged (batch 1314).
+    Arrange,
 }
 
 /// What can be chosen on the sheet of settings.
@@ -865,7 +885,13 @@ pub struct Facts {
     pub opened_view: Option<OpenedView>,
     /// The closing effects' page.
     pub closing: ClosingFacts,
-    /// Home's picture, on our own Quick Menu's first page.
+    /// What the widgets of All tools show, when somebody arranged it or does; none for the page as it comes (batch 1314).
+    pub widgets: Option<std::sync::Arc<super::all_tools::WidgetFacts>>,
+    /// Their pictures of worlds and avatars, by id.
+    pub widget_pictures: Vec<(String, TextureId)>,
+    /// A change made while arranging can be taken back.
+    pub can_undo: bool,
+    /// Home's picture, on our own Quick Menu's first page (or the map of All tools).
     pub launcher: Option<TextureId>,
     /// The gallery's tiles whose 3D is being made (how far) or waits to be (none): on a screen a press opens one, and it turns there once it is made (batch 1222).
     pub recent_making: Vec<(usize, Option<f32>)>,

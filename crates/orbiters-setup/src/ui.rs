@@ -1240,7 +1240,10 @@ fn open_in_explorer(folder: &std::path::Path) {
 }
 
 impl eframe::App for Setup {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        if let Some(rs) = frame.wgpu_render_state() {
+            let _ = orbiters_ui::tries::look(ui.ctx(), &rs.renderer);
+        }
         self.draw(ui);
     }
 

@@ -1150,9 +1150,9 @@ mod tests {
         app.set_page(crate::pages::Page::Home, 0.0);
         launcher::stand_in(&ctx, &mut app, scene::list(40));
         let mut t = 0.0;
-        // Whether another frame is asked for at once after `seconds`.
+        // Whether something moves after `seconds`: each of the last ten frames asks for the next at once (one alone can be a picture that came).
         let mut run = |app: &mut App, seconds: f64, events: Vec<Event>| {
-            let (mut at_once, mut events) = (false, Some(events));
+            let (mut at_once, mut events) = (0, Some(events));
             for _ in 0..((seconds * 60.0) as usize).max(1) {
                 t += 1.0 / 60.0;
                 let mut raw = RawInput { screen_rect: Some(Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 820.0))), time: Some(t), focused: true, events: events.take().unwrap_or_default(), ..Default::default() };
@@ -1160,9 +1160,9 @@ mod tests {
                 app.logic_offline(&ctx);
                 let mut out = ctx.run_ui(raw, |ui| app.draw(ui));
                 out.textures_delta.clear();
-                at_once = out.viewport_output.get(&ViewportId::ROOT).is_some_and(|v| v.repaint_delay.is_zero());
+                at_once = if out.viewport_output.get(&ViewportId::ROOT).is_some_and(|v| v.repaint_delay.is_zero()) { at_once + 1 } else { 0 };
             }
-            at_once
+            at_once >= 10
         };
         run(&mut app, 1.0, vec![]);
         scene::open(&ctx, &mut app, orbiters_core::friend_graph::made_up(40, 40, 2));

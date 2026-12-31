@@ -167,7 +167,7 @@ impl Panels {
                 worlds.hover_alone(worlds_hover);
             }
         }
-        if let (Some(Sheet::Launcher), Some(page)) = (sheet, self.launcher.as_mut()) {
+        if let (Some(Sheet::Launcher | Sheet::Arrange), Some(page)) = (sheet, self.launcher.as_mut()) {
             page.point(self.sheet_pointer.filter(|_| !stale));
         }
         // A second ring blooms from its cell.
@@ -301,7 +301,7 @@ impl Panels {
                 }
             }
             // Home: its own buttons, pressed as the laser is on them now.
-            Some(Sheet::Launcher) if self.sheet_pointer.is_some() => {
+            Some(Sheet::Launcher | Sheet::Arrange) if self.sheet_pointer.is_some() => {
                 if let Some(page) = self.launcher.as_mut() {
                     page.press();
                 }
@@ -429,7 +429,7 @@ impl Panels {
         }
         // Counted where it is pressed, except a press in a list that may yet be a drag: that one when it is let go (`pressed_late`).
         if let Some(pressed) = action {
-            let waits = matches!((self.facts.sheet, &look), (Some(sheet), Some(look)) if panels::scrolls_with_a_drag(sheet, look));
+            let waits = matches!((self.facts.sheet, &look), (Some(sheet), Some(look)) if panels::may_drag(sheet, look, &self.facts));
             if !waits && pressed != Action::Idle {
                 crate::usage::press(&usage_name(&pressed));
             }
@@ -461,7 +461,7 @@ impl Panels {
             return out;
         }
         // A list's own empty space can be dragged too.
-        if look.is_none() && self.facts.opened.is_none() && self.sheet_pointer.is_some() && matches!(self.facts.sheet, Some(Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::Social)) {
+        if look.is_none() && self.facts.opened.is_none() && self.sheet_pointer.is_some() && self.facts.sheet.is_some_and(|sheet| matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::Social) || sheet == Sheet::All && panels::max_scroll(sheet, &self.facts) > 0.0) {
             self.throw = 0.0;
             self.drag = Some(Drag::new(self.facts.gallery_scroll, None, false));
             return out;
@@ -512,7 +512,7 @@ impl Panels {
         }
         // In a list a press waits: it may be a drag, of the list and not of what it began on.
         if let (Some(sheet), Some(look)) = (self.facts.sheet, look) {
-            if panels::scrolls_with_a_drag(sheet, &look) {
+            if panels::may_drag(sheet, &look, &self.facts) {
                 self.throw = 0.0;
                 self.drag = Some(Drag::new(self.facts.gallery_scroll, action, false));
                 return out;
@@ -789,6 +789,7 @@ impl Panels {
             Sheet::Problem => Action::Problem,
             Sheet::Closing => Action::Closing,
             Sheet::Launcher => Action::Launcher,
+            Sheet::Arrange => Action::ArrangeTools,
         })
     }
 
@@ -922,6 +923,15 @@ impl Panels {
             }
             Action::All => self.open_sheet(Sheet::All, mark("All tools"), snap),
             Action::Launcher => self.open_sheet(Sheet::Launcher, super::launcher::TITLE, snap),
+            Action::ArrangeTools => self.open_sheet(Sheet::Arrange, super::arrange_tools::TITLE, snap),
+            Action::Arranging(panels::ArrangeDo::Look) => self.act(Action::Settings, snap, out),
+            Action::Arranging(panels::ArrangeDo::Undo) => {
+                if let Some(page) = self.launcher.as_mut() {
+                    page.undo(&self.backend);
+                }
+            }
+            Action::Arranging(panels::ArrangeDo::Done) => self.go_back(snap, out),
+            Action::WidgetWorld(_) | Action::WidgetRun(_) | Action::WidgetAvatar(_) | Action::WidgetState(_) => self.act_on_widget(action, snap),
             Action::QuitCancel => {
                 self.armed = None;
             }

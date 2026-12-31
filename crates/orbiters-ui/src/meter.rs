@@ -29,15 +29,6 @@ struct Clock {
     state: Arc<AtomicU8>,
 }
 
-/// What `make` made, unless the GPU refused any of it (the window hears nothing of that).
-fn taken<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> Option<T> {
-    let scopes = [wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Internal].map(|f| device.push_error_scope(f));
-    let made = make();
-    // (The innermost first. Each is known by now: nothing is waited for.)
-    let refused = scopes.into_iter().rev().map(|s| pollster::block_on(s.pop())).filter(Option::is_some).count();
-    (refused == 0).then_some(made)
-}
-
 /// Times two spans of passes (0 and 1), one after the other.
 pub(crate) struct Meter {
     clock: Option<Clock>,
@@ -51,7 +42,7 @@ pub(crate) struct Meter {
 impl Meter {
     pub fn new(device: &wgpu::Device) -> Self {
         let timed = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        let clock = timed.then(|| taken(device, || {
+        let clock = timed.then(|| crate::tries::make(device, || {
             let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some("orbiters meter"), size: 32, usage, mapped_at_creation: false }); // i18n: not shown (names a graphics debugger shows)
             Clock {
                 marks: device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("orbiters meter"), ty: wgpu::QueryType::Timestamp, count: 4 }), // i18n: not shown (names a graphics debugger shows)
@@ -59,7 +50,7 @@ impl Meter {
                 read: buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ),
                 state: Arc::new(AtomicU8::new(IDLE)),
             }
-        })).flatten();
+        }).ok()).flatten();
         Self { clock, took: VecDeque::new(), pixels: 1.0, marked: 0 }
     }
 
@@ -102,7 +93,7 @@ impl Meter {
         match c.state.load(Ordering::Acquire) {
             MARKED if self.marked != pass => {
                 c.state.store(ASKED, Ordering::Release);
-                let asked = taken(device, || {
+                let asked = crate::tries::make(device, || {
                     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("orbiters meter") }); // i18n: not shown (names a graphics debugger shows)
                     encoder.resolve_query_set(&c.marks, 0..4, &c.resolved, 0);
                     encoder.copy_buffer_to_buffer(&c.resolved, 0, &c.read, 0, 32);
@@ -110,16 +101,17 @@ impl Meter {
                     let state = c.state.clone();
                     c.read.slice(..).map_async(wgpu::MapMode::Read, move |r| state.store(if r.is_ok() { READABLE } else { FAILED }, Ordering::Release));
                 });
-                if asked.is_none() {
+                if asked.is_err() {
                     self.clock = None;
                 }
             }
             READABLE => {
-                let marks: Option<[u64; 4]> = taken(device, || {
+                let marks: Option<[u64; 4]> = crate::tries::make(device, || {
                     let marks = c.read.slice(..).get_mapped_range().ok().and_then(|b| bytemuck::try_pod_read_unaligned(&b[..]).ok());
                     c.read.unmap();
                     marks
                 })
+                .ok()
                 .flatten();
                 let Some(marks) = marks else {
                     self.clock = None;

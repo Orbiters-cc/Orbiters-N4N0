@@ -188,6 +188,24 @@ pub fn place(page: Rect, friends: bool) -> Option<Place> {
     Some(Place { lane: Lane { left, right: content, floor, height: page.height() * TALL }, aside: content - page.left() - MARGIN, rail })
 }
 
+/// The same where the friends stand at the left of the page (Home somebody arranged): after their column, and how wide that is.
+pub fn place_after_friends(page: Rect) -> (Option<Place>, super::super::launcher::Side) {
+    use super::super::launcher::{side, Side, GAP};
+    let after = |s: Side| {
+        // (Nothing to stand under there: the menu is at the column's other side.)
+        let beside = Rect::from_min_max(pos2(page.left() + GAP + s.width() + UNDER_MENU, page.top()), page.max);
+        place(beside, false).map(|p| Place { aside: p.aside + UNDER_MENU, rail: s == Side::Rail, ..p })
+    };
+    let whole = side(page.width());
+    if let Some(at) = after(whole) {
+        return (Some(at), whole);
+    }
+    match after(Side::Rail) {
+        Some(at) => (Some(at), Side::Rail),
+        None => (None, whole),
+    }
+}
+
 /// How far the content has moved aside for the character (0 to 1), this frame: at once on a visit, with a short move while Home
 /// is looked at.
 pub fn moved(ctx: &egui::Context, visit: u64, here: bool) -> f32 {

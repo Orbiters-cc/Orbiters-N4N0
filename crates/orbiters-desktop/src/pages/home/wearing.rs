@@ -247,6 +247,13 @@ impl State {
         self.picture(ctl, &Scope::of(cx), &a, ctx)
     }
 
+    /// The pictures of the first avatars here that have one already or on its way.
+    pub fn few_pictures(&mut self, snap: &Snapshot, ctl: &crate::backend::Ctl, ctx: &egui::Context, most: usize) -> Vec<TextureHandle> {
+        let few: Vec<WornAvatar> = self.list.iter().flatten().take(most * 2).cloned().collect();
+        let scope = Scope::of(snap);
+        few.iter().filter_map(|a| self.picture(ctl, &scope, a, ctx)).take(most).collect()
+    }
+
     /// "Which one is this avatar?" is up.
     pub fn picking(&self) -> bool {
         self.picker.is_some()

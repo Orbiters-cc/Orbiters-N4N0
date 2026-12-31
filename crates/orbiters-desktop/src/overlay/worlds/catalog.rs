@@ -515,7 +515,8 @@ impl Source {
     }
 
     /// Light copies for a start that has not come yet, here and now: those the list allows of the pictures kept, and where that makes fewer than
-    /// [`super::light::STARTERS`], a few public ones are fetched for it. It ends as soon as `stop` says so. Whether there are enough now.
+    /// [`super::light::STARTERS`], a few public ones are fetched for it. It ends as soon as `stop` says so. Whether there are enough now;
+    /// the failure where Orbiters was away for some of them.
     pub fn light_copies_made(&self, fetch: bool, stop: &dyn Fn() -> bool) -> anyhow::Result<bool> {
         let Some(disk) = &self.disk else { return Ok(false) };
         let listed = self.list()?;
@@ -523,15 +524,22 @@ impl Source {
         lights.keep_only(&listed);
         lights.catch_up(&listed, stop);
         let have = lights.names();
+        let mut away = None;
         if fetch {
             for e in super::light::starters(&listed, &have) {
                 if stop() {
                     break;
                 }
-                self.fetch_light(e).or_log("a picture for the launch screen was not fetched");
+                match self.fetch_light(e) {
+                    Err(e) if crate::controller::streak::away(&e) => away = Some(e),
+                    fetched => fetched.or_log("a picture for the launch screen was not fetched"),
+                }
             }
         }
-        Ok(lights.names().len() >= super::light::STARTERS)
+        match away {
+            Some(e) if lights.names().len() < super::light::STARTERS => Err(e),
+            _ => Ok(lights.names().len() >= super::light::STARTERS),
+        }
     }
 
     /// `entry`'s files, kept as a download's, and its light copy.

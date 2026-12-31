@@ -152,7 +152,9 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 let font = look::font(15.0, weight::MEDIUM);
                 p.text(pos2(chip.right() + 12.0, chip.center().y + 15.0), Align2::LEFT_CENTER, fit(p, tr("This world's player"), &font, room), font, look::label());
             } else {
-                p.text(pos2(chip.right() + 12.0, chip.center().y), Align2::LEFT_CENTER, fit(p, label, &font, room), font, look::label());
+                // (Smaller rather than cut, where somebody made the tile small.)
+                let (label, font) = fitted(p, label, 25.0, weight::BOLD, room, 15.0);
+                p.text(pos2(chip.right() + 12.0, chip.center().y), Align2::LEFT_CENTER, label, font, look::label());
             }
             let body = hero_body_rect(rect);
             hero_body(p, body, item.action, line, facts);
@@ -180,7 +182,16 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             if rect.height() < 70.0 {
                 widgets::icon(p, pos2(rect.left() + 22.0, rect.center().y), icon, 24.0, tint);
                 let shown = if soon { tr!("{tool} · Coming soon", tool = label) } else { corner_tile_name(item.action, label, facts) };
-                let (label, font) = fitted(p, &shown, 16.5, weight::BOLD, rect.width() - 48.0 - switch_room, 12.5);
+                let room = rect.width() - 48.0 - switch_room;
+                let (label, font) = fitted(p, &shown, 16.5, weight::BOLD, room, 12.5);
+                if label != shown {
+                    // (Russian beside the assistant's switch: whole on two lines rather than cut on one.)
+                    let mut job = egui::text::LayoutJob::simple(shown, look::font(14.0, weight::BOLD), name_ink, room);
+                    (job.wrap.max_rows, job.wrap.overflow_character) = (2, Some('\u{2026}'));
+                    let two = p.layout_job(job);
+                    p.galley(pos2(rect.left() + 40.0, rect.center().y - two.size().y / 2.0), two, name_ink);
+                    return;
+                }
                 p.text(pos2(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, label, font, name_ink);
                 return;
             }
@@ -348,8 +359,10 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 None => {
                     let font = look::font(23.0, weight::BOLD);
                     p.text(pos2(x, rect.top() + 52.0), Align2::LEFT_CENTER, tr("Nothing yet"), font, look::muted());
-                    let font = look::font(15.0, weight::MEDIUM);
-                    p.text(pos2(x, rect.top() + 78.0), Align2::LEFT_CENTER, fit(p, tr("What your computer plays shows here, with its controls."), &font, room), font, look::muted());
+                    // On two lines where a language needs them, rather than cut.
+                    let job = egui::text::LayoutJob::simple(tr("What your computer plays shows here, with its controls.").to_string(), look::font(15.0, weight::MEDIUM), look::muted(), room);
+                    let galley = p.layout_job(job);
+                    p.galley(pos2(x, rect.top() + 69.0), galley, look::muted());
                 }
             }
             // The level between its minus and its plus.
@@ -1634,6 +1647,26 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             p.circle_filled(rect.center(), rect.width() / 2.0, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
             widgets::icon(p, rect.center(), icons::EYE_SLASH, rect.width() * 0.5, look::label());
         }
+        Look::HeadDo { does, named } => {
+            let off = item.action == Action::Idle;
+            let main = does == ArrangeDo::Done;
+            let fill = if main { look::solid(look::accent(), look::tone(hovered, pressed)) } else if off { look::tile() } else if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() };
+            let ink = if main { look::on(look::accent()) } else if off { theme::alpha(look::muted(), 0.55) } else { look::label() };
+            p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
+            if !named {
+                widgets::icon(p, rect.center(), does.icon(), rect.height() * 0.5, ink);
+                return;
+            }
+            let font = head_pill_font(facts);
+            let x = rect.left() + HEAD_PILL_PAD;
+            widgets::icon(p, pos2(x + 9.0, rect.center().y), does.icon(), 19.0, ink);
+            p.text(pos2(x + 26.0, rect.center().y), Align2::LEFT_CENTER, does.words(), font, ink);
+        }
+        Look::Widget(piece) => widget_draw::draw(p, piece, rect, facts, hovered, pressed),
+        Look::HeadArrange => {
+            p.circle_filled(rect.center(), rect.width() / 2.0, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
+            widgets::icon(p, rect.center(), icons::PENCIL_SIMPLE, rect.width() * 0.5, look::label());
+        }
         Look::FreeSpaceTab(_)
         | Look::FreeSpaceButton(_)
         | Look::FreeSpaceRow(_)
@@ -1696,6 +1729,10 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
             let words = if playing { tr_ctx("media", "Pause") } else { tr_ctx("media", "Play") };
             let font = look::font(17.0, weight::BOLD);
+            if rect.width() < 80.0 {
+                widgets::icon(p, rect.center(), if playing { icons::PAUSE } else { icons::PLAY }, 24.0, Color32::WHITE);
+                return;
+            }
             let wide = p.layout_no_wrap(words.to_string(), font.clone(), Color32::WHITE).size().x + 30.0;
             let from = rect.center().x - wide / 2.0;
             widgets::icon(p, pos2(from + 10.0, rect.center().y), if playing { icons::PAUSE } else { icons::PLAY }, 20.0, Color32::WHITE);

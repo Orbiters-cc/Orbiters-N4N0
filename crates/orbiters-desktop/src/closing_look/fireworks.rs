@@ -37,8 +37,8 @@ pub enum Said {
     Picture(ColorImage),
     /// Nothing was asked of it for long: it ended, and another begins with the next that is asked.
     Rested,
-    /// This computer cannot draw them.
-    Refused(String),
+    /// This computer cannot draw them: at what, in the source's own words, and what was said.
+    Refused(&'static str, String),
 }
 
 /// The thread.
@@ -54,11 +54,11 @@ impl Lights {
         std::thread::spawn(move || {
             let mut stage = match Stage::new(size, menu) {
                 Ok(stage) => stage,
-                Err(e) => return drop(say.send(Said::Refused(e))),
+                Err((at, e)) => return drop(say.send(Said::Refused(at, e))),
             };
             loop {
                 let said = match asked.recv_timeout(IDLE) {
-                    Ok((k, at)) => stage.picture(k, at).map_or_else(Said::Refused, Said::Picture),
+                    Ok((k, at)) => stage.picture(k, at).map_or_else(|(at, e)| Said::Refused(at, e), Said::Picture),
                     Err(RecvTimeoutError::Timeout) => Said::Rested,
                     Err(RecvTimeoutError::Disconnected) => return,
                 };
@@ -81,7 +81,7 @@ impl Lights {
         match self.hear.try_recv() {
             Ok(said) => Some(said),
             Err(TryRecvError::Empty) => None,
-            Err(TryRecvError::Disconnected) => Some(Said::Refused("it stopped".into())), // i18n: not shown (a log's line)
+            Err(TryRecvError::Disconnected) => Some(Said::Refused("their thread", "it stopped".into())), // i18n: not shown (a log's line)
         }
     }
 }
@@ -104,16 +104,16 @@ struct Stage {
 }
 
 impl Stage {
-    fn new(size: [u32; 2], menu: Menu) -> Result<Self, String> {
+    fn new(size: [u32; 2], menu: Menu) -> Result<Self, (&'static str, String)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::DX12,
             flags: wgpu::InstanceFlags::default().with_env(),
             backend_options: backend_options(),
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
-        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).map_err(|e| format!("no adapter: {e}"))?; // i18n: not shown (a log's line)
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).map_err(|e| ("no adapter", e.to_string()))?; // i18n: not shown (a log's line)
         let desc = wgpu::DeviceDescriptor { label: Some("closing previews"), required_limits: adapter.limits(), memory_hints: crate::gpu::WINDOW_MEMORY, ..Default::default() }; // i18n: not shown (a GPU debug label)
-        let (device, queue) = block_on(adapter.request_device(&desc)).map_err(|e| format!("no device: {e}"))?; // i18n: not shown (a log's line)
+        let (device, queue) = block_on(adapter.request_device(&desc)).map_err(|e| ("no device", e.to_string()))?; // i18n: not shown (a log's line)
         let texture = |size: [u32; 2], format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: None,
@@ -149,11 +149,11 @@ impl Stage {
         })
     }
 
-    fn picture(&mut self, k: usize, at: f32) -> Result<ColorImage, String> {
-        let (Some(variant), Some(show)) = (shown::closings().get(k), self.shows.get_mut(k)) else { return Err(format!("no firework {k}")) }; // i18n: not shown (a log's line)
+    fn picture(&mut self, k: usize, at: f32) -> Result<ColorImage, (&'static str, String)> {
+        let (Some(variant), Some(show)) = (shown::closings().get(k), self.shows.get_mut(k)) else { return Err(("no such firework", k.to_string())) }; // i18n: not shown (a log's line)
         let show = match show {
             Some(show) => show,
-            empty => empty.insert(self.engine.make(variant)?),
+            empty => empty.insert(self.engine.make(variant).map_err(|e| ("its programs", e))?), // i18n: not shown (a log's line)
         };
         let mut enc = self.device.create_command_encoder(&Default::default());
         self.engine.draw(&mut enc, show, &mut self.targets, &Moment::plain(at, SEED, PERSON), &self.tiles, self.orbs, Some(&self.menu), &[self.eye], &self.target.create_view(&Default::default()), self.size);
@@ -161,11 +161,11 @@ impl Stage {
         enc.copy_texture_to_buffer(self.target.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &self.read, layout }, self.target.size());
         self.queue.submit([enc.finish()]);
         self.read.map_async(wgpu::MapMode::Read, .., |_| {});
-        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("the card: {e}"))?; // i18n: not shown (a log's line)
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| ("the card", e.to_string()))?; // i18n: not shown (a log's line)
         let [w, h] = self.size.map(|v| v as usize);
         let mut pixels = Vec::with_capacity(w * h);
         {
-            let bytes = self.read.get_mapped_range(..).map_err(|e| format!("the picture: {e}"))?; // i18n: not shown (a log's line)
+            let bytes = self.read.get_mapped_range(..).map_err(|e| ("the picture", e.to_string()))?; // i18n: not shown (a log's line)
             for y in 0..h {
                 let row = &bytes[y * self.row as usize..][..w * 4];
                 pixels.extend(row.chunks_exact(4).map(|p| Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3])));

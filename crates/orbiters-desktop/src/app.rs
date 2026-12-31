@@ -718,6 +718,9 @@ impl App {
                 orbiters_ui::background::shed_all(&mut r.callback_resources);
             }
         }
+        if let Some(gpu) = self.gpu.as_ref() {
+            crate::gpu::say_tries(orbiters_ui::tries::look(&ctx, &gpu.textures));
+        }
         let _galley_frame = widgets::enter_frame(&ctx);
         let settings_arc = snap.settings.arc();
         if !self.last_settings_arc.as_ref().is_some_and(|a| Arc::ptr_eq(a, &settings_arc)) {

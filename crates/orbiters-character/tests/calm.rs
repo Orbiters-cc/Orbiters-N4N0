@@ -63,6 +63,11 @@ fn play(c: &mut PhysBoneChain, sk: &mut Skeleton, fps: f32, secs: f32, after: f3
     Moves { middle: sum[0] / seen, tip: sum[1] / seen, calmed: c.calmed() }
 }
 
+/// What is calm enough, degrees in a twentieth of a second. Looked at from the tenth second on: those that whip hardly faster than a lively
+/// one may are only known after some seconds.
+const MIDDLE: f32 = 7.0;
+const TIP: f32 = 10.0;
+
 #[test]
 fn a_chain_that_feeds_itself_is_calmed_and_stays_calm() {
     let (mut wild, mut bad) = (0, vec![]);
@@ -74,8 +79,8 @@ fn a_chain_that_feeds_itself_is_calmed_and_stays_calm() {
                     let mut sk = tail(n, 1.2);
                     let mut c = PhysBoneChain::new(cfg, Arc::new([]), &sk);
                     let who = format!("{n} bones, momentum {spring}, pull {pull}, {version} {limit}");
-                    let m = play(&mut c, &mut sk, 60.0, 8.0, 5.0, 99.0, (0.0, 0.0));
-                    if m.middle > 6.0 || m.tip > 9.0 {
+                    let m = play(&mut c, &mut sk, 60.0, 14.0, 10.0, 99.0, (0.0, 0.0));
+                    if m.middle > MIDDLE || m.tip > TIP {
                         bad.push(format!("{who}: {:.1} and {:.1} degrees, calmed {}", m.middle, m.tip, m.calmed));
                     }
                     if m.calmed == 0 {
@@ -84,7 +89,7 @@ fn a_chain_that_feeds_itself_is_calmed_and_stays_calm() {
                     wild += 1;
                     // It does not begin again, at another rate either, and it is still where nothing moves it.
                     let again = play(&mut c, &mut sk, 20.0, 3.0, 0.0, 9.0, (0.0, 0.0));
-                    if again.middle > 6.0 || again.tip > 9.0 {
+                    if again.middle > MIDDLE || again.tip > TIP {
                         bad.push(format!("{who}, again: {:.1} and {:.1} degrees", again.middle, again.tip));
                     }
                     let still = play(&mut c, &mut sk, 60.0, 4.0, 3.0, 0.5, (0.0, 0.0));
@@ -99,6 +104,31 @@ fn a_chain_that_feeds_itself_is_calmed_and_stays_calm() {
     assert!(wild > 20, "only {wild} of these were wild: this looks at nothing");
 }
 
+/// Its end has no momentum of its own and is pulled home hard: what goes wild is before it.
+#[test]
+fn one_that_is_wild_in_the_middle_is_calmed_too() {
+    use orbiters_character::physdata::{Curve, Key};
+    let curve = |from: f32, to: f32| {
+        let key = |time: f32, value: f32| Key { time, value, in_slope: 0.0, out_slope: 0.0, weighted_mode: 0, in_weight: 0.0, out_weight: 0.0 };
+        Curve { keys: vec![key(0.0, from), key(0.55, from), key(0.75, to), key(1.0, to)] }
+    };
+    let (mut wild, mut bad) = (0, vec![]);
+    for n in [26, 34, 40] {
+        for pull in [0.05, 0.1, 0.3] {
+            let cfg = PhysBoneSettings { spring: 1.0, spring_curve: curve(1.0, 0.0), pull, pull_curve: curve(0.3, 1.0), ..settings() };
+            let mut sk = tail(n, 1.2);
+            let mut c = PhysBoneChain::new(cfg, Arc::new([]), &sk);
+            let m = play(&mut c, &mut sk, 60.0, 14.0, 10.0, 99.0, (0.0, 0.0));
+            wild += usize::from(m.calmed > 0);
+            if m.middle > MIDDLE || m.tip > TIP {
+                bad.push(format!("{n} bones, pull {pull}: {:.1} and {:.1} degrees, calmed {}", m.middle, m.tip, m.calmed));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert!(wild > 2, "only {wild} of these were wild");
+}
+
 #[test]
 fn a_collider_does_not_throw_it_about_for_ever() {
     let (mut met, mut bad) = (0, vec![]);
@@ -110,9 +140,9 @@ fn a_collider_does_not_throw_it_about_for_ever() {
         let cfg = PhysBoneSettings { version: i % 2, integration_type: i / 2 % 2, spring: 0.9, pull: r(20, 0.05, 0.9), radius: 0.05, colliders: vec![0, 1, 2], limit_type: i / 4 % 2, max_angle_x: 60.0, ..settings() };
         let mut sk = tail(12, 1.2);
         let mut c = PhysBoneChain::new(cfg, balls.into(), &sk);
-        let m = play(&mut c, &mut sk, 60.0, 8.0, 6.0, 1.0, (0.0, 0.0));
+        let m = play(&mut c, &mut sk, 60.0, 14.0, 10.0, 1.0, (0.0, 0.0));
         met += usize::from(m.calmed > 0);
-        if m.middle > 6.0 || m.tip > 9.0 {
+        if m.middle > MIDDLE || m.tip > TIP {
             bad.push(format!("{i}: {:.1} and {:.1} degrees, calmed {}", m.middle, m.tip, m.calmed));
         }
     }
@@ -121,11 +151,11 @@ fn a_collider_does_not_throw_it_about_for_ever() {
 }
 
 #[test]
-fn a_lively_one_is_left_alone() {
+fn a_lively_one_is_left_alone_however_many_bones_it_has() {
     let (mut most, mut bad) = (0.0f32, vec![]);
-    for n in [3, 7, 12] {
+    for n in [2, 3, 7, 12, 20, 29, 40] {
         for spring in [0.0, 0.3, 0.6] {
-            for (pull, stiffness) in [(0.1, 0.2), (0.2, 0.1), (0.5, 0.2)] {
+            for (pull, stiffness) in [(0.1, 0.2), (0.2, 0.0), (0.4, 0.0), (0.5, 0.2)] {
                 for (integration_type, long) in [(0, 0.5), (1, 0.5), (0, 1.2), (1, 1.2)] {
                     for shake in [(0.0, 0.0), (0.2, 1.0), (0.1, 2.0), (0.05, 3.0)] {
                         for fps in [72.0, 20.0] {

@@ -41,6 +41,8 @@ struct Link {
     offset: Vec3,
     /// How much of it there is anything of: it may end in a point set by hand, and that far off in the open.
     seen: f32,
+    /// Which of the places its [`Calm`] looks at the end of it is.
+    looked: Option<usize>,
     tip: Vec3,
     velocity: Vec3,
     axis: Vec3,
@@ -141,6 +143,7 @@ impl PhysBoneChain {
                 parent,
                 offset,
                 seen: 1.,
+                looked: None,
                 along: 0.,
                 tip: Vec3::ZERO,
                 velocity: Vec3::ZERO,
@@ -166,7 +169,6 @@ impl PhysBoneChain {
                 links[j].seen = before * 1.5 / long[j];
             }
         }
-        let calm = Calm::new(links.len());
         let mut c = Self {
             settings,
             colliders,
@@ -179,17 +181,46 @@ impl PhysBoneChain {
             phase: 0.,
             grab: None,
             meets: None,
-            calm,
+            calm: Calm::new(std::iter::empty()),
         };
+        c.look_at(sk);
         c.reset(sk);
         c
     }
     /// What is seen of a bone that ends in a point set by hand is no longer than this, metres: where it is alone, no bone before it says
     /// how long that may be. In the pose it was made in.
-    pub(crate) fn ends_within(&mut self, most: f32) {
+    pub(crate) fn ends_within(&mut self, most: f32, sk: &Skeleton) {
         for l in self.links.iter_mut().filter(|l| l.child.is_none() && !l.rigid) {
             l.seen = l.seen.min(most / l.axis.length().max(1e-6));
         }
+        self.look_at(sk);
+    }
+    /// Its ends, and the middle on the way to each, are what tells whether it goes wild.
+    fn look_at(&mut self, sk: &Skeleton) {
+        let mut far = vec![0f32; self.links.len()];
+        let mut own = far.clone();
+        for (j, l) in self.links.iter_mut().enumerate() {
+            own[j] = if l.rigid { 0. } else { sk.world[l.i].transform_vector3(l.offset).length() * l.seen };
+            far[j] = l.parent.map_or(0., |p| far[p]) + own[j];
+            l.looked = None;
+        }
+        let mut places = vec![];
+        for end in 0..self.links.len() {
+            if self.links[end + 1..].iter().any(|l| l.parent == Some(end)) {
+                continue;
+            }
+            let way: Vec<_> = std::iter::successors(Some(end), |&j| self.links[j].parent).filter(|&j| own[j] > 1e-6).collect();
+            let Some(&end) = way.first() else { continue };
+            let off = |j: usize| (far[j] - 0.5 * far[end]).abs();
+            let middle = way.iter().copied().min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap_or(end);
+            for j in [end, middle] {
+                self.links[j].looked.get_or_insert_with(|| {
+                    places.push((far[j] / own[j], j != end));
+                    places.len() - 1
+                });
+            }
+        }
+        self.calm = Calm::new(places.into_iter());
     }
     fn anchor(&self, sk: &Skeleton) -> Pose {
         Pose::of(sk, sk.parent(self.settings.root).unwrap_or(self.settings.root))
@@ -368,12 +399,12 @@ impl PhysBoneChain {
                     dir = m.turn(j, start, dir, len * l.seen);
                 }
                 // As the animation alone would have it.
-                let way = base.q * (offset * scale) / length;
+                let way = || base.q * (offset * scale) / length;
                 if self.calm.led > 1e-3 && self.grab.is_none() {
-                    dir = dir.lerp(way, self.calm.led).try_normalize().unwrap_or(way);
+                    dir = dir.lerp(way(), self.calm.led).try_normalize().unwrap_or_else(way);
                 }
-                if k < n {
-                    self.calm.look(j, base.p, way, length, dir, self.grab.is_some());
+                if let Some(place) = l.looked.filter(|_| k < n) {
+                    self.calm.look(place, base.p + way() * (length * l.seen), start + dir * (len * l.seen), length * l.seen, self.grab.is_some());
                 }
                 let turn = arc(ref_dir, dir);
                 l.solved = (turn * rot).normalize();

@@ -904,6 +904,12 @@ impl Controller {
         let Some(id) = rt.identity.clone() else { return false };
         rt.grants.get_mut(&id).is_some_and(|grant| grant.page_opened(now))
     }
+    /// The computer woke: whether Orbiters is asked again now ([`Grant::woke`]).
+    pub(super) fn vrchat_woke(&self) -> bool {
+        let mut rt = self.vrchat_login.locked();
+        let Some(id) = rt.identity.clone() else { return false };
+        rt.grants.get_mut(&id).is_some_and(|grant| grant.woke())
+    }
     /// The identity's grant holds: the gate goes on (pushed to the proof's end), or a new one takes the session over.
     fn vrchat_keep_grant(&self, rt: &mut Runtime, remaining: Duration) {
         if rt.gate.allowed() {

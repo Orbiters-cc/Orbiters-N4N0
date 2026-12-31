@@ -313,6 +313,8 @@ pub(super) struct Runtime {
     /// The boops "Dismiss all" just put away, and when: its Undo brings them back for [`UNDO_FOR`].
     undo: Option<(Vec<orbiters_core::launcher::Boop>, Instant, Source)>,
     pipeline: Option<Arc<AtomicBool>>,
+    /// Whether the last one opened waits for this computer's network.
+    pipeline_waiting: Arc<orbiters_core::pipeline::Waiting>,
     /// Whose messages the pipeline's are.
     pipeline_by: Option<By>,
     /// The client (one sign-in, one grant) the pipeline was opened with.
@@ -504,6 +506,7 @@ impl Default for Runtime {
             dismissed: None,
             undo: None,
             pipeline: None,
+            pipeline_waiting: Default::default(),
             pipeline_client: None,
             accepted: Vec::new(),
             hiding: Vec::new(),
@@ -614,15 +617,12 @@ fn retry_wait(failures: u32, e: &Error, random: u16) -> Duration {
     }
 }
 
-fn random() -> u16 {
-    let b = *uuid::Uuid::new_v4().as_bytes();
-    u16::from_be_bytes([b[0], b[1]])
-}
-
 /// A token for one pipeline connection: only a session that is over stops the pipeline; anything else (no network, a
-/// time-out, a 429, a 5xx) is tried again after the pipeline's wait.
+/// time-out, a 429, a 5xx) is tried again after the pipeline's wait, a short one while there is no network here.
 fn pipeline_token(client: &ClientLock) -> Result<String, orbiters_core::pipeline::NoToken> {
-    token_outcome(client.detached("pipeline_token", |_| Ok(()), |c| c.pipeline_token().map(|s| s.0)))
+    use orbiters_core::pipeline::NoToken;
+    let (token, no_network) = orbiters_core::vrchat_api::without_network(|| client.detached("pipeline_token", |_| Ok(()), |c| c.pipeline_token().map(|s| s.0)));
+    token_outcome(token).map_err(|e| if e == NoToken::Later && no_network { NoToken::NoNetwork } else { e })
 }
 
 fn token_outcome(token: Result<String, Error>) -> Result<String, orbiters_core::pipeline::NoToken> {

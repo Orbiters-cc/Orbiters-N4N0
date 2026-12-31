@@ -1254,6 +1254,18 @@ pub fn timed_read<T>(read: impl FnOnce() -> T) -> (T, ReadTimes) {
     (read(), READ_TIMES.get())
 }
 
+thread_local! {
+    /// Of the requests this thread sent: whether each of them failed for want of a network here (`None`: none was sent).
+    static NO_NETWORK: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
+
+/// What `ask` gave, and whether every request it sent failed because this computer has no network ([`Error::Unavailable`] says
+/// the same of a server that is down): VRChat was asked nothing then.
+pub fn without_network<T>(ask: impl FnOnce() -> T) -> (T, bool) {
+    NO_NETWORK.set(None);
+    (ask(), NO_NETWORK.get() == Some(true))
+}
+
 impl Transport for Http {
     fn send(&self, r: Request) -> Result<Response> {
         let deadline = r.deadline;
@@ -1292,7 +1304,11 @@ impl Http {
         // The time given ran out, and it was the asker's: their deadline, whatever the clock says a moment later (batch 1214:
         // a socket's timeout can fire a tick before the deadline it was set from, and was said as "unavailable").
         let asker_s = budget.is_some_and(|b| own.is_none_or(|o| b <= o));
-        let failed = |e: ureq::Error| if asker_s && matches!(e, ureq::Error::Timeout(_)) { Error::DeadlineExceeded } else { Error::Unavailable };
+        let before = NO_NETWORK.replace(Some(false));
+        let failed = |e: ureq::Error| {
+            NO_NETWORK.set(Some(before != Some(false) && crate::no_network::no_network(&e)));
+            if asker_s && matches!(e, ureq::Error::Timeout(_)) { Error::DeadlineExceeded } else { Error::Unavailable }
+        };
         // Redirects are handled explicitly below; neither Basic auth nor cookies follow an untrusted redirect.
         if let Some(form) = r.form {
             let (boundary, body) = form.encode();
@@ -1797,6 +1813,8 @@ pub struct Client {
     yields: bool,
     /// For the length of one request to where VRChat stores its pictures: no session goes with it, and none is taken from it.
     bare: bool,
+    /// For the length of one request: VRChat's API sent it on to where its pictures are stored, and has had its turn for it.
+    sent_on: bool,
     /// The last request was handed to the network: before that, whatever went wrong, VRChat was asked nothing.
     went: bool,
     /// Present only on a detached snapshot created by [`ClientLock::detached_until`].
@@ -1844,6 +1862,7 @@ impl Client {
             sign_in: 0,
             yields: false,
             bare: false,
+            sent_on: false,
             went: false,
             detached: None,
         }
@@ -1875,6 +1894,7 @@ impl Client {
             sign_in: self.sign_in,
             yields: false,
             bare: false,
+            sent_on: false,
             went: false,
             detached: Some(DetachedState {
                 snap_gate_version: self.allowed.session_version(),
@@ -2133,6 +2153,7 @@ impl Client {
             sign_in: self.sign_in,
             yields: false,
             bare: false,
+            sent_on: false,
             went: false,
             detached: None,
         };
@@ -2312,7 +2333,14 @@ impl Client {
         leave: Option<Leave>,
     ) -> Result<Response> {
         self.went = false;
-        self.pace(family)?;
+        // Where a picture is stored is asked at once: the turn was taken where its address was asked. What stops a request
+        // (signed out, VRChat's own pause) stops this one too.
+        if std::mem::take(&mut self.sent_on) {
+            self.permitted()?;
+            self.unblocked()?;
+        } else {
+            self.pace(family)?;
+        }
         let verifying = family == "auth" && url.contains("/twofactorauth/") && url.ends_with("/verify");
         // A request of a signed-in session (not a password, not a code under way): a 401 to it is looked into once.
         let of_session = basic.is_none() && self.pending_methods.is_empty() && !self.cookies.auth.is_empty();
@@ -3039,10 +3067,17 @@ impl Client {
     pub fn image(&mut self, url: &str) -> Result<Vec<u8>> {
         self.authenticated()?;
         let mut url = url.to_string();
-        for _ in 0..5 {
+        // Whether VRChat's API gave this address, just now.
+        let mut given = false;
+        for hop in 0..5 {
             if !image_url_allowed(&url) {
+                if hop > 0 {
+                    elsewhere(&url);
+                }
                 return Err(Error::UnsafeUrl);
             }
+            self.sent_on = given && stored(&url);
+            given = !stored(&url);
             let r = self.request("images", "GET", url, None, None)?;
             if (200..300).contains(&r.status) {
                 return Ok(r.body);
@@ -3517,6 +3552,33 @@ fn blake2b_256(data: &[u8]) -> [u8; 32] {
         c.copy_from_slice(&w.to_le_bytes());
     }
     out
+}
+/// Whether `url` is where VRChat stores its pictures (not its API, whose requests are paced).
+fn stored(url: &str) -> bool {
+    ["https://files.vrchat.cloud/", "https://assets.vrchat.com/"].iter().any(|at| url.starts_with(at))
+}
+/// VRChat sent a picture's address on to a host this app does not ask: said by the host alone.
+fn elsewhere(url: &str) {
+    crate::log_info!("VRChat keeps a picture at a host that is not asked: {host}", host = Host::of(url)); // i18n: not shown (the log)
+}
+/// The host of an address, for the log: never its path, its query or a name before it.
+#[derive(Debug, PartialEq, Eq)]
+struct Host(String);
+impl Host {
+    fn of(url: &str) -> Host {
+        let host = url.parse::<ureq::http::Uri>().ok().and_then(|u| u.host().map(str::to_ascii_lowercase));
+        Host(host.filter(|h| h.len() <= 100 && h.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))).unwrap_or_else(|| "none".into())) // i18n: not shown (the log)
+    }
+}
+impl std::fmt::Display for Host {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl crate::app_log::Plain for Host {
+    fn plain(&self) -> String {
+        self.0.clone()
+    }
 }
 fn image_url_allowed(url: &str) -> bool {
     let Ok(uri) = url.parse::<ureq::http::Uri>() else { return false };
@@ -4532,6 +4594,71 @@ pub(crate) mod tests {
         c.caches.locked().avatars.get_mut("avtr_a").unwrap().0 = Instant::now() - Duration::from_secs(86401);
         assert_eq!(c.avatar("avtr_a").unwrap().name, "After");
         assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+    /// Each request's host, and when the next picture's turn was as it left.
+    type PictureTurns = Arc<Mutex<Vec<(String, Option<Instant>)>>>;
+    /// A VRChat that sends each picture on to `to`; with `pause`, another request is told to wait meanwhile.
+    struct Stores {
+        limiter: Arc<Mutex<Limiter>>,
+        turns: PictureTurns,
+        to: &'static str,
+        /// Where its first store sends a picture on to once more.
+        further: Option<&'static str>,
+        pause: bool,
+    }
+    impl Transport for Stores {
+        fn send(&self, r: Request) -> Result<Response> {
+            let mut limiter = self.limiter.locked();
+            let host = r.url.split('/').nth(2).unwrap_or_default().to_string();
+            self.turns.locked().push((host, limiter.next.get("images").copied()));
+            if let Some(further) = self.further.filter(|_| r.url == self.to) {
+                let mut answer = response(302, "", &[]);
+                answer.location = Some(further.into());
+                return Ok(answer);
+            }
+            if !r.url.starts_with("https://api.") {
+                return Ok(response(200, "image", &[]));
+            }
+            if self.pause {
+                limiter.blocked = Some(Instant::now() + Duration::from_secs(60));
+            }
+            let mut answer = response(302, "", &[]);
+            answer.location = Some(self.to.into());
+            Ok(answer)
+        }
+    }
+    pub(super) fn storing(to: &'static str, further: Option<&'static str>, pause: bool) -> (Client, PictureTurns) {
+        let (mut c, _) = mock(vec![]);
+        let turns = PictureTurns::default();
+        c.transport = Arc::new(Stores { limiter: c.limiter.clone(), turns: turns.clone(), to, further, pause });
+        (c, turns)
+    }
+    /// A picture takes one turn: where it is stored is asked without another, unless VRChat asked for a pause meanwhile. The same
+    /// address asked first has its turn.
+    #[test]
+    fn where_a_picture_is_stored_is_asked_without_a_turn() {
+        const API: &str = "https://api.vrchat.cloud/api/1/image/file_a/1/256";
+        const STORED: &str = "https://files.vrchat.cloud/a.png";
+        let (mut c, turns) = storing(STORED, None, false);
+        c.image(API).unwrap();
+        {
+            let turns = turns.locked();
+            assert_eq!(turns.iter().map(|(host, _)| host.as_str()).collect::<Vec<_>>(), ["api.vrchat.cloud", "files.vrchat.cloud"]);
+            assert!(turns[0].1.is_some() && turns[0].1 == turns[1].1, "one turn for both");
+        }
+        c.image(STORED).unwrap();
+        {
+            let turns = turns.locked();
+            assert!(turns[2].1 > turns[1].1, "asked first, it has its turn");
+        }
+        let (mut c, turns) = storing(STORED, None, true);
+        assert!(matches!(c.image(API), Err(Error::RateLimited(_))));
+        assert_eq!(turns.locked().len(), 1, "nothing goes while VRChat's pause lasts");
+    }
+    #[test]
+    fn a_host_is_all_the_log_says_of_an_address() {
+        assert_eq!(Host::of("https://someone:word@Cdn.example.net:8443/usr_a/b.png?Signature=x").0, "cdn.example.net");
+        assert_eq!(Host::of("not an address").0, "none");
     }
     #[test]
     fn redirects_never_send_cookies_to_another_service_or_absorb_public_cdn_cookies() {

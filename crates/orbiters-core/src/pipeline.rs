@@ -7,7 +7,7 @@
 //! needs SHA-1, which nothing else here uses): TLS already says who answers.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use std::io::{Read, Write};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 pub const HOST: &str = "pipeline.vrchat.cloud";
@@ -295,8 +295,35 @@ pub enum Ended {
 pub enum NoToken {
     /// The session is over (signed out, or VRChat said 401): stop.
     Refused,
-    /// Not now (no network, a time-out, a 429, a 5xx): try again after the usual wait.
+    /// Not now (a time-out, a 429, a 5xx): try again after the usual wait.
     Later,
+    /// This computer has no network, so nobody was asked: try again soon.
+    NoNetwork,
+}
+
+/// Whether [`run`] waits for this computer's network: the person's "Try again" ends that wait, and no other.
+#[derive(Debug, Default)]
+pub struct Waiting(AtomicU8);
+
+impl Waiting {
+    const FOR_THE_NETWORK: u8 = 1;
+    const NO_LONGER: u8 = 2;
+
+    /// Tries again now, if it waits for the network. Whether it does.
+    pub fn try_now(&self) -> bool {
+        self.0.compare_exchange(Self::FOR_THE_NETWORK, Self::NO_LONGER, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    }
+
+    /// Waits `d`, or until `stop`, or (for the network) until the person tries again. Whether they did.
+    #[cfg(not(target_os = "android"))]
+    fn pause(&self, d: Duration, for_the_network: bool, stop: &AtomicBool) -> bool {
+        self.0.store(if for_the_network { Self::FOR_THE_NETWORK } else { 0 }, Ordering::Release);
+        let until = Instant::now() + d;
+        while Instant::now() < until && !stop.load(Ordering::Acquire) && self.0.load(Ordering::Acquire) != Self::NO_LONGER {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        self.0.swap(0, Ordering::AcqRel) == Self::NO_LONGER
+    }
 }
 
 /// What `run` reads messages from: an open connection (a [`Connection`] for real, a script in tests).
@@ -314,6 +341,12 @@ impl<S: Read + Write> Messages for Connection<S> {
 /// The first wait before a reconnection, and the longest.
 const FIRST_WAIT: Duration = Duration::from_secs(5);
 const LONGEST_WAIT: Duration = Duration::from_secs(300);
+/// The longest while this computer has no network, before [`jittered`] (15 s with it), for [`no_network::SOON_FOR`]; then twice as
+/// long each time, up to the longest there is without one.
+///
+/// [`no_network::SOON_FOR`]: crate::no_network::SOON_FOR
+const NO_NETWORK_WAIT: Duration = Duration::from_secs(10);
+const NO_NETWORK_LONGEST: Duration = Duration::from_secs(60);
 /// A connection that lived this long was a good one: the waits start again from the first.
 const STABLE_AFTER: Duration = Duration::from_secs(60);
 /// After VRChat answered 429 to the opening, at least this long.
@@ -325,30 +358,29 @@ pub fn jittered(wait: Duration, random: u16) -> Duration {
     wait.mul_f64(0.5 + f64::from(random) / 65536.0)
 }
 
+/// A random number for [`jittered`].
+pub fn random() -> u16 {
+    let b = *uuid::Uuid::new_v4().as_bytes();
+    u16::from_be_bytes([b[0], b[1]])
+}
+
 /// Keeps one pipeline connection open until `stop`: `token` gives a token for each connection (`Err(NoToken::Refused)`:
 /// no session, stop; `Err(NoToken::Later)`: try again later), `message` gets every text message, `connected` is told each
 /// time it is up. Reconnects after about 5 s (with jitter), doubling to 5 minutes while it keeps failing; a connection
 /// counts as good (and the wait starts again from 5 s) only once it lived a minute, so a server that accepts and closes at
-/// once is not asked every 5 s.
+/// once is not asked every 5 s. While this computer has no network it waits 15 s at most
+/// for five minutes, then longer, up to about a minute ([`Waiting`]).
 #[cfg(not(target_os = "android"))]
-pub fn run(stop: &AtomicBool, token: impl FnMut() -> Result<String, NoToken>, message: impl FnMut(&str), connected: impl FnMut(bool)) -> Ended {
+pub fn run(stop: &AtomicBool, waiting: &Waiting, token: impl FnMut() -> Result<String, NoToken>, message: impl FnMut(&str), connected: impl FnMut(bool)) -> Ended {
     run_with(
         stop,
         token,
         connect,
         message,
         connected,
-        |d| {
-            let until = Instant::now() + d;
-            while Instant::now() < until && !stop.load(Ordering::Acquire) {
-                std::thread::sleep(Duration::from_millis(200));
-            }
-        },
+        |d, for_the_network| waiting.pause(d, for_the_network, stop),
         Instant::now,
-        || {
-            let b = *uuid::Uuid::new_v4().as_bytes();
-            u16::from_be_bytes([b[0], b[1]])
-        },
+        random,
     )
 }
 
@@ -360,16 +392,30 @@ pub fn run_with<C: Messages>(
     mut connect: impl FnMut(&str) -> Result<C, Refusal>,
     mut message: impl FnMut(&str),
     mut connected: impl FnMut(bool),
-    mut pause: impl FnMut(Duration),
+    mut pause: impl FnMut(Duration, bool) -> bool,
     clock: impl Fn() -> Instant,
     mut random: impl FnMut() -> u16,
 ) -> Ended {
     let mut wait = FIRST_WAIT;
     // What VRChat asked for after a 429: jitter only ever adds to it, never takes from it.
     let mut at_least = Duration::ZERO;
+    // Since when there has been no network here (VRChat gave no token since), and the wait once that is long.
+    let (mut no_network_since, mut away) = (None, NO_NETWORK_WAIT);
     while !stop.load(Ordering::Acquire) {
-        match token() {
+        let token = token();
+        if token.is_ok() {
+            no_network_since = None;
+        }
+        match token {
             Err(NoToken::Refused) => return Ended::Refused,
+            Err(NoToken::NoNetwork) => {
+                let soon = clock().saturating_duration_since(*no_network_since.get_or_insert_with(&clock)) < crate::no_network::SOON_FOR;
+                away = if soon { NO_NETWORK_WAIT } else { (away * 2).min(NO_NETWORK_LONGEST) };
+                if pause(jittered(if soon { wait.min(away) } else { away }, random()), true) {
+                    no_network_since = None;
+                }
+                continue;
+            }
             Err(NoToken::Later) => {}
             Ok(t) => match connect(&t) {
                 Ok(mut c) => {
@@ -400,7 +446,7 @@ pub fn run_with<C: Messages>(
         if stop.load(Ordering::Acquire) {
             break;
         }
-        pause(jittered(wait, random()).max(std::mem::take(&mut at_least)));
+        pause(jittered(wait, random()).max(std::mem::take(&mut at_least)), false);
         wait = (wait * 2).min(LONGEST_WAIT);
     }
     Ended::Stopped
@@ -725,9 +771,10 @@ mod tests {
                     now.set(now.get() + lives);
                 }
             },
-            |d| {
+            |d, _| {
                 pauses.push(d);
                 now.set(now.get() + d);
+                false
             },
             || now.get(),
             || random,
@@ -760,6 +807,64 @@ mod tests {
         assert_eq!((ended, pauses.len(), tries), (Ended::Refused, 0, 0));
         let (ended, ..) = simulate(9, |_| Ok("t".into()), |_| Err(Some(401)), Duration::ZERO);
         assert_eq!(ended, Ended::Refused);
+    }
+
+    /// Five minutes without a network do not make the waits grow, longer ones do, up to a minute; a server that fails goes on from
+    /// where it was, and once VRChat answered the five minutes begin anew.
+    #[test]
+    fn without_a_network_the_waits_stay_short_for_five_minutes() {
+        let token = |n| match n {
+            1..=3 | 38 => Err(NoToken::Later),
+            4..=37 | 40 => Err(NoToken::NoNetwork),
+            39 => Ok("t".into()),
+            _ => Err(NoToken::Refused),
+        };
+        let (_, pauses, ..) = simulate_with(9, token, |_| Ok(Script(vec![])), Duration::from_secs(1), 32768);
+        let secs: Vec<u64> = pauses.iter().map(Duration::as_secs).collect();
+        assert_eq!(secs[..3], [5, 10, 20]);
+        assert_eq!(secs[3..33], [10; 30]);
+        assert_eq!(secs[33..37], [20, 40, 60, 60]);
+        assert_eq!(secs[37..], [40, 80, 10], "its own waits, whole; then a cut like the first");
+        assert!(jittered(NO_NETWORK_WAIT, u16::MAX) <= Duration::from_secs(15));
+    }
+
+    /// "Try again" ends the wait for the network at once, and never one that a server's answer began.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn trying_again_ends_only_the_wait_for_the_network() {
+        let (stop, waiting) = (AtomicBool::new(false), Waiting::default());
+        let tries = std::sync::atomic::AtomicUsize::new(0);
+        /// The loop ends with the test, also with one that fails.
+        struct Ends<'a>(&'a AtomicBool);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let until = |done: &dyn Fn() -> bool| {
+            let since = Instant::now();
+            while !done() {
+                assert!(since.elapsed() < Duration::from_secs(5));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let since = Instant::now();
+        std::thread::scope(|s| {
+            let _ends = Ends(&stop);
+            s.spawn(|| {
+                let token = || match tries.fetch_add(1, Ordering::AcqRel) {
+                    0 => Err(NoToken::NoNetwork),
+                    _ => Err(NoToken::Later),
+                };
+                run(&stop, &waiting, token, |_| {}, |_| {})
+            });
+            until(&|| waiting.try_now());
+            until(&|| tries.load(Ordering::Acquire) == 2);
+            assert!(since.elapsed() < FIRST_WAIT / 2, "sooner than any wait of its own");
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!waiting.try_now(), "a server's wait stands");
+        });
+        assert_eq!(tries.load(Ordering::Acquire), 2);
     }
 
     #[test]

@@ -52,7 +52,7 @@ fn caster_pose() -> Pose {
         wrist_side: -4.0,
         fingers: Fingers { thumb: 0.18, index: 0.22, middle: 0.30, ring: 0.40, little: 0.46, spread: 0.16 },
     };
-    p.tail = Tail { lift: 18.0, side: -32.0, curl: 26.0, sway: -22.0, ..Tail::default() };
+    p.tail = Tail::low_s(-1.0);
     p
 }
 
@@ -76,7 +76,7 @@ fn crouch_pose() -> Pose {
     };
     p.arm_l = crossed;
     p.arm_r = Arm { fwd: 48.0, elbow: 114.0, ..crossed };
-    p.tail = Tail { lift: -12.0, side: -28.0, curl: 38.0, sway: -24.0, ..Tail::default() };
+    p.tail = Tail::wraps(-0.7);
     p
 }
 
@@ -90,7 +90,7 @@ fn coil_pose() -> Pose {
         Arm { shrug: 5.0, reach: 12.0, fwd: 36.0, side: 14.0, twist: 36.0, elbow: 96.0, forearm: 26.0, wrist: 10.0, wrist_side: 0.0, fingers: Fingers::CLAW };
     p.arm_r =
         Arm { shrug: 8.0, reach: 16.0, fwd: 64.0, side: 10.0, twist: 42.0, elbow: 104.0, forearm: -14.0, wrist: 6.0, wrist_side: 0.0, fingers: Fingers::CLAW };
-    p.tail = Tail { lift: 4.0, side: -26.0, curl: 28.0, sway: -26.0, ..Tail::default() };
+    p.tail = Tail::counter(-0.7);
     p
 }
 
@@ -117,7 +117,7 @@ fn dispel_pose() -> Pose {
     };
     p.arm_r =
         Arm { shrug: 8.0, reach: 6.0, fwd: 74.0, side: 22.0, twist: -18.0, elbow: 34.0, forearm: -56.0, wrist: -18.0, wrist_side: 6.0, fingers: Fingers::OPEN };
-    p.tail = Tail { lift: 26.0, side: -32.0, curl: 12.0, sway: -28.0, ..Tail::default() };
+    p.tail = Tail::counter(-1.0).tip(14.0, -18.0);
     p
 }
 
@@ -189,9 +189,9 @@ fn idle_body(t: f32) -> Pose {
     let n = noise3(t, IDLE, 5, 17);
     p.head += j(n.x * 1.6, n.y * 2.2, n.z * 1.4);
     p.arm_l.fwd += 3.0 * wave(t, IDLE, 2, 0.25);
-    p.tail = p.tail
-        + Tail::wave(6.0, 14.0, t / IDLE * 3.0, 0.85)
-        + Tail { sway: 18.0 * wave(t, IDLE, 2, 0.2), lift: 6.0 * wave(t, IDLE, 3, 0.1), ..Tail::default() };
+    // The tip plays along: up with the throw, round with the flame, down when that goes out, and up at the flash.
+    let round = ((t - 4.5) / 1.9 * std::f32::consts::TAU).cos();
+    p.tail += Tail { lift: -7.0 * closed, ..Tail::default() }.tip(34.0 * throw_up - 8.0 * dip + 12.0 * round * roll_env - 20.0 * closed, 24.0 * roll_ang * roll_env) + Tail::puffed() * (0.45 * relight);
     p
 }
 

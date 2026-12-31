@@ -324,6 +324,8 @@ pub struct Frame {
     pub touched: crate::touch::Touched,
     /// What holds the body at this moment: a touch keeps to that.
     pub held: Upheld,
+    /// What its tail lies on, beside the ground: a seat, a cloud.
+    pub tail_meets: Option<crate::tail::Block>,
     /// Goals that come after those, each from where the one before it left the hand: a touch's ([`crate::touch`]).
     pub over: Vec<Over>,
     pub camera: Camera,
@@ -359,6 +361,7 @@ impl Frame {
             hand_space: [Space::Hips; 2],
             touched: crate::touch::Touched::PLAIN,
             held: Upheld::Feet,
+            tail_meets: None,
             over: vec![],
             camera: Camera::default(),
             light: OwnLight::default(),
@@ -437,6 +440,7 @@ impl Frame {
             hand_space: if t < 0.5 { self.hand_space } else { o.hand_space },
             touched: if t < 0.5 { self.touched } else { o.touched },
             held: if t < 0.5 { self.held } else { o.held },
+            tail_meets: if t < 0.5 { self.tail_meets } else { o.tail_meets },
             over: if t < 0.5 { self.over } else { o.over },
             camera: self.camera.mix(o.camera, t),
             light: self.light.mix(o.light, t),

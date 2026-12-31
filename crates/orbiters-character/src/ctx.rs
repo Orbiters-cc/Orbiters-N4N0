@@ -61,6 +61,11 @@ pub struct Ctx {
 }
 
 impl Ctx {
+    /// How its tail was modelled, if it has one.
+    pub fn tail(&self) -> Option<&crate::tail::Shape> {
+        self.rig.tail_shapes.first()
+    }
+
     pub fn new(rig: Arc<Rig>, rest: Arc<Skeleton>) -> Self {
         Self {
             body: rig.body,

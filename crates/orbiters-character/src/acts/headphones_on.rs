@@ -108,7 +108,8 @@ fn groove(b: f32, k: f32) -> Pose {
         fingers: fingers(0.35),
         ..Arm::default()
     };
-    p.tail = Tail { lift: 12.0, side: 14.0 - 16.0 * late * k, sway: 34.0 - 64.0 * ((b - 0.3) * PI).cos() * k, curl: 30.0, ..Tail::default() };
+    // The beat goes down it: against the hips at the root, a quarter later at the tip, which ticks up on it.
+    p.tail = Tail::hangs(0.7).tip(14.0 * hit * k, 0.0) + Tail::lash(b * 0.5 + 0.60, 88.0 * k);
     p
 }
 /// Heels answer: the foot without weight comes up on the beat between.
@@ -203,7 +204,8 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
             ..Arm::default()
         };
         slide.arm_r = Arm { fwd: 40.0, side: 40.0, elbow: 120.0, fingers: LISTEN, ..Arm::default() };
-        slide.tail = Tail { lift: 14.0, curl: 34.0, sway: 26.0 * (b * PI).sin(), ..Tail::default() };
+        // It comes gliding, and the tail after it.
+        slide.tail = Tail::trails(0.0) + Tail::lash(b * 0.5, 40.0);
         let mut p = slide.mix(groove(song(b), 1.0), Ease::InOut.over(b, GLIDE + 0.2, HIT - 0.05));
         // Into the turn: a wind-up, and a stop that arrives with the beat.
         p.pelvis.yaw += 8.0 * window(b, GLIDE, GLIDE + 0.5, 0.2);

@@ -42,7 +42,7 @@ fn leans() -> Pose {
     p.head += j(-3.0, 2.0, -9.0);
     p.arm_r = Arm { shrug: 7.0, reach: 12.0, fingers: Fingers { thumb: -0.1, spread: 0.55, ..fingers(-0.02) }, ..Arm::default() };
     p.arm_l = Arm { fwd: 2.0, side: 10.0, twist: 14.0, elbow: 26.0, forearm: 16.0, wrist: 6.0, fingers: Fingers::RELAXED, ..Arm::default() };
-    p.tail = Tail { lift: 10.0, side: 14.0, sway: 26.0, curl: 34.0, ..Tail::default() };
+    p.tail = Tail::low_s(1.0);
     p
 }
 /// Flat on the glass beside the shoulder. `off` a little away from it.
@@ -202,7 +202,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     f.pose = overlap(t, Lag::default(), |t| {
         let mut easy = stand::relaxed();
         easy = easy.gaze(j(0.0, 0.0, 5.0));
-        easy.tail = Tail { lift: 8.0, side: 12.0, sway: 24.0, curl: 28.0, ..Tail::default() };
+        easy.tail = Tail::hangs(0.7);
         // Nose nearly on the glass, both paws round the eyes.
         let mut looks = easy;
         looks.hips += vec3(0.0, -0.025, 0.045);
@@ -210,7 +210,8 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         looks.neck = j(6.0, 0.0, 0.0);
         looks.head = j(-15.0, 0.0, 0.0);
         looks = looks.arms(Arm { shrug: 12.0, reach: 10.0, fingers: Fingers { thumb: 0.2, spread: -0.2, ..fingers(0.12) }, ..Arm::default() });
-        looks.tail = Tail { lift: 26.0, side: 6.0, sway: 20.0 * (t * 7.0).sin(), curl: 44.0, ..Tail::default() };
+        // So curious that it cannot keep still.
+        looks.tail = Tail::hangs(0.3).tip(18.0, 0.0) + Tail::lash(t * 1.1, 34.0);
         let mut p = track(t, &[(PEER - 0.02, easy, Ease::Hold), (PEER + 0.4, looks, Ease::InOut), (3.15, looks, Ease::Hold), (3.65, leans(), Ease::InOut)]);
         p += walk(ctx, t, START, STEPS, true, &GAIT, stance(ctx), path).pose;
         p = breathing_on(p, haa(t));
@@ -301,7 +302,9 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         let k = window(t, 7.4 + late, 11.6, 0.5);
         p = p.gaze(j(-2.0, 0.0, 20.0) * k);
         p = p.gaze(j(2.0, 0.0, 5.0) * taps(t));
-        p.tail += Tail { sway: 22.0 * wave(t, IDLE, 6, 0.1), curl: 8.0 * wave(t, IDLE, 3, 0.3), ..Tail::default() };
+        // The tip breathes in with it and draws along; it turns up as the head goes over; and it knocks as well.
+        let (y, x) = (t * 4.4).sin_cos();
+        p.tail = p.tail.mix(Tail::hangs(1.0).tip(18.0, 0.0), k) + Tail::default().tip(22.0 * haa(t) + 14.0 * d * y, 24.0 * d * x) + Tail::flick(t - TAP, 30.0) + Tail::flick(t - TAP - 0.23, 30.0);
         p
     });
     drift(&mut f.pose, t, IDLE, 67, 0.7);

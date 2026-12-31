@@ -107,7 +107,8 @@ fn reads() -> Pose {
     p.head += j(8.0, 8.0, 4.0);
     p.arm_l = Arm { reach: 8.0, fingers: Fingers { spread: 0.0, ..fingers(0.3) }, ..Arm::default() };
     p.arm_r = Arm { reach: 4.0, ..Arm::default() };
-    p.tail = Tail { lift: 0.0, side: -2.0, sway: 14.0, curl: 22.0, ..Tail::default() };
+    // Forgotten: it hangs beside the free leg.
+    p.tail = Tail::hangs(0.9).brisk(-0.4);
     p
 }
 
@@ -155,7 +156,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         go = go.torso(j(4.0, 0.0, 0.0));
         go.neck += j(13.0, 0.0, 0.0);
         go.head += j(13.0, 0.0, 0.0);
-        go.tail = Tail { lift: 8.0, sway: 10.0, curl: 30.0, ..Tail::default() };
+        go.tail = Tail::hangs(0.4);
         // Nose first: the head is stopped, the rest comes after it.
         let mut bonk = go;
         bonk.hips.z += 0.045;
@@ -168,14 +169,14 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         reel.neck = j(-4.0, 0.0, 0.0);
         reel.head = j(-9.0, 0.0, -5.0);
         reel.arm_l = Arm { shrug: 14.0, fwd: 26.0, side: 46.0, elbow: 62.0, wrist: -16.0, fingers: Fingers::OPEN, ..Arm::default() };
-        reel.tail = Tail { lift: 28.0, sway: -10.0, curl: 50.0, ..Tail::default() };
+        reel.tail = Tail::puffed();
         // What was that? Up along the edge of the page.
         let mut see = stand::relaxed();
         see.hips.y -= 0.01;
         see = see.torso(j(3.0, 0.0, 0.0));
         see.neck = j(-5.0, 0.0, 0.0);
         see.head = j(-12.0, 0.0, -10.0);
-        see.tail = Tail { lift: 10.0, sway: 12.0, curl: 30.0, ..Tail::default() };
+        see.tail = Tail::hangs(0.7).tip(22.0, 0.0);
         // Oops. To you.
         let mut oops = stand::relaxed() + stand::shift(0.4);
         oops = oops.torso(j(3.0, 0.0, 0.0)).gaze(j(5.0, 0.0, 9.0));
@@ -190,7 +191,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
             ..Arm::default()
         };
         oops.arm_r.shrug = 18.0;
-        oops.tail = Tail { lift: 4.0, side: 2.0, sway: 26.0, curl: 26.0, ..Tail::default() };
+        oops.tail = Tail::tucked(0.9);
         let mut p = track(
             t,
             &[
@@ -341,7 +342,8 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         p += stand::shift(-0.35) * s;
         p = p.torso(j(3.0, -7.0, 0.0) * s);
         p = p.gaze(j(-13.0, -14.0, -9.0) * s);
-        p.tail += Tail { sway: 12.0 * wave(t, IDLE, 4, 0.1) + 8.0 * s, curl: 8.0 * wave(t, IDLE, 3, 0.3), ..Tail::default() };
+        // By itself but for two flicks at what it reads; it laughs too; and swings out when there is something to show.
+        p.tail = p.tail.mix(Tail::low_s(1.0).tip(20.0, 0.0), s) + Tail::flick(t - 2.1, 34.0) + Tail::flick(t - 7.4, -30.0) + Tail::lash(t * 2.3, 28.0 * l);
         p
     });
     drift(&mut f.pose, t, IDLE, 53, 0.8);

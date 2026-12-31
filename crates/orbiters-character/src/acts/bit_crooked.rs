@@ -139,7 +139,7 @@ fn hip(f: &mut Frame, ctx: &Ctx, much: f32) {
 fn doubts() -> Pose {
     let mut p = stand::relaxed() + stand::shift(0.4);
     p = p.torso(j(2.0, -4.0, -3.0)).gaze(j(-2.0, -4.0, -14.0));
-    p.tail = Tail { lift: 6.0, side: 6.0, sway: 22.0, curl: 20.0, ..Tail::default() };
+    p.tail = Tail::hangs(0.9).tip(22.0, 0.0);
     p
 }
 /// At it, with the left hand; `low`: down to the other one.
@@ -149,20 +149,21 @@ fn at_it(low: f32) -> Pose {
     p = p.torso(j(5.0 + 9.0 * low, -5.0, -3.0 - 7.0 * low)).gaze(j(2.0 * low, -3.0, 4.0));
     // (By itself the arm is half way there: a hand turns over on no way.)
     p.arm_l = Arm { shrug: 5.0, reach: 6.0, fwd: 30.0 - 8.0 * low, side: 26.0, elbow: 84.0 - 44.0 * low, forearm: -55.0, wrist: -14.0, fingers: Fingers { spread: 0.12, ..fingers(0.16) }, ..Arm::default() };
-    p.tail = Tail { lift: 10.0, side: 8.0, sway: 22.0, curl: 24.0, ..Tail::default() };
+    // Out against the arm that reaches.
+    p.tail = Tail::counter(1.0);
     p
 }
 fn measures() -> Pose {
     let mut p = stand::relaxed() + stand::shift(0.35);
     p = p.torso(j(-3.0, -4.0, 2.0)).gaze(j(2.0, 0.0, 7.0));
     p.arm_r = Arm { shrug: 6.0, fwd: 80.0, elbow: 14.0, fingers: Fingers::THUMB_UP, ..Arm::default() };
-    p.tail = Tail { lift: 8.0, side: 14.0, sway: 24.0, curl: 26.0, ..Tail::default() };
+    p.tail = Tail::hangs(1.0);
     p
 }
 fn content() -> Pose {
     let mut p = stand::relaxed() + stand::shift(-0.5);
     p = p.torso(j(-3.0, 4.0, 0.0)).gaze(j(-1.0, 2.0, 5.0));
-    p.tail = Tail { lift: 12.0, side: 6.0, sway: 24.0, curl: 30.0, ..Tail::default() };
+    p.tail = Tail::low_s(0.9);
     p
 }
 fn winks(mut f: Face, k: f32) -> Face {
@@ -290,7 +291,8 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         p = p.torso(j(-6.0, 0.0, 0.0) * window(t, BLOWS - 0.55, BLOWS + 0.02, 0.22) + j(7.0, -9.0, 0.0) * blow(t)).gaze(j(-7.0, 0.0, 0.0) * window(t, BLOWS - 0.55, BLOWS + 0.02, 0.22) + j(4.0, -8.0, 0.0) * blow(t));
         p = p.torso(j(0.0, 0.0, 1.5 * (t * 8.5).sin()) * window(t, DUSTS, DUSTED, 0.15));
         p = p.gaze(j(9.0, 0.0, 0.0) * window(t, CHECKS + 2.35, CHECKS + 2.70, 0.15));
-        p.tail.sway += 11.0 * wave(t, IDLE, 3, 0.0);
+        // It heard that too; it says stay; it dusts along.
+        p.tail += Tail::puffed() * (0.4 * window(t, SLIP + 0.12, SLIP + 0.9, 0.12)) + Tail::flick(t - STAY, -30.0) + Tail::lash((t - DUSTS) * 1.35, 44.0 * window(t, DUSTS, DUSTED, 0.2));
         p
     });
     drift(&mut f.pose, t, IDLE, 151, 0.7);

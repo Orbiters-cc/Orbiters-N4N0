@@ -428,7 +428,7 @@ impl Player {
         // (Under the stage's ground while it is let down there itself.)
         let ground = self.frame.root.pos.y.min(0.0) * rig.unit;
         for (i, _) in &self.tails {
-            self.chains[*i].meet(rig.unit, ground, body, |b| rig.thick_at(rest, b).unwrap_or(0.02));
+            self.chains[*i].meet(rig.unit, ground, self.frame.tail_meets, body, |b| rig.thick_at(rest, b).unwrap_or(0.02));
         }
         for c in &mut self.chains {
             c.step(&mut self.skel, dt);

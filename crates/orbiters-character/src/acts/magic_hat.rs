@@ -228,7 +228,7 @@ fn rest_pose() -> Pose {
     p.head += j(-2.0, -6.0, -3.5);
     p.arm_l = Arm { shrug: -2.0, reach: 10.0, fwd: 28.0, side: 12.0, twist: 22.0, elbow: 84.0, forearm: -12.0, fingers: HOLDS_BRIM, ..Arm::default() };
     p.arm_r = Arm { shrug: -2.0, reach: 6.0, fwd: 32.0, side: 14.0, twist: -8.0, elbow: 68.0, forearm: 10.0, fingers: HOLDS_WAND, ..Arm::default() };
-    p.tail = Tail { lift: 18.0, side: 32.0, curl: 26.0, sway: 22.0, ..Tail::default() };
+    p.tail = Tail::low_s(1.0);
     p
 }
 
@@ -593,7 +593,8 @@ fn pose(ctx: &Ctx, t: f32) -> Pose {
             // Up in the air while the arm looks for it.
             p = p.gaze(j(6.0, 0.0, -7.0) * stirs + j(-17.0, 9.0, 8.0) * window(u, 4.35, 5.15, 0.25) + j(0.0, -4.0, 7.0) * shows + j(-13.0, 0.0, 0.0) * up + j(9.0, 0.0, 0.0) * lands);
             knee(&mut p, 0.035 * digs + 0.060 * dip - 0.012 * up + 0.050 * lands);
-            p.tail.lift += 14.0 * up + 10.0 * glad;
+            // Against the throw; and it shows off a little.
+            p.tail = p.tail.mix(Tail::counter(1.0), dip.max(up)).mix(Tail::raised(0.7), 0.55 * glad);
         }
         Trick::Hug => {
             let digs = window(u, 2.6, 4.9, 0.4);
@@ -608,7 +609,7 @@ fn pose(ctx: &Ctx, t: f32) -> Pose {
             p = p.gaze(j(4.0, 0.0, 0.0) * digs + j(5.0, 0.0, 6.0) * tug + j(-4.0, 0.0, 0.0) * reel + j(14.0, 2.0, 10.0) * hug + j(8.0, -3.0, 0.0) * back);
             p = p.arms(Arm { shrug: 7.0 * hug + 6.0 * tug, ..Arm::default() });
             knee(&mut p, 0.030 * digs + 0.022 * tug + 0.075 * gather - 0.015 * reel + 0.012 * hug);
-            p.tail.lift += 18.0 * reel + 10.0 * hug;
+            p.tail = p.tail.mix(Tail::counter(1.0), tug.max(reel).min(1.0)).mix(Tail::wraps(1.0), hug);
         }
         Trick::Float => {
             let calls = window(u, 2.35, 4.2, 0.5);
@@ -620,20 +621,21 @@ fn pose(ctx: &Ctx, t: f32) -> Pose {
             p = p.torso(j(-5.0, 3.0, 2.0) * calls + j(-4.0 + 3.0 * a.cos(), 7.0 * a.sin(), 3.0 * a.sin()) * round + j(11.0, -7.0, -3.0) * strikes + j(15.0, 3.0, 0.0) * bows);
             p = p.gaze(j(-5.0, 0.0, -4.0) * calls + j(-6.0, 0.0, 0.0) * round + j(3.0, 0.0, 0.0) * bows);
             knee(&mut p, 0.045 * strikes + 0.045 * bows);
-            p.tail.lift += 12.0 * round;
+            // The tip goes round with it.
+            p.tail = p.tail.tip(16.0 * a.cos() * round, 26.0 * a.sin() * round);
         }
         Trick::Stars => {
             let glad = window(u, 2.35, 5.6, 0.45);
             p = p + stand::shift(0.35 * glad);
             p = p.torso(j(-7.0, 7.0, 3.0) * glad).gaze(j(-7.0, 0.0, -5.0) * glad);
-            p.tail.lift += 14.0 * glad;
+            p.tail = p.tail.mix(Tail::raised(0.7), 0.6 * glad);
         }
         Trick::Bow => {
             let bow = window(u, 3.75, 6.8, 0.70);
             p = p + stand::shift(0.36 * bow);
             p = p.torso(j(25.0, 9.0, 0.0) * bow).gaze(j(-13.0, 0.0, 7.0) * bow);
             knee(&mut p, 0.10 * bow);
-            p.tail.lift += 16.0 * bow;
+            p.tail = p.tail.mix(Tail::trails(0.6), bow);
         }
         Trick::Heart => {
             let peer = window(u, 2.9, 5.7, 0.55);
@@ -641,10 +643,9 @@ fn pose(ctx: &Ctx, t: f32) -> Pose {
             p = p + stand::shift(-0.36 * peer + 0.2 * glad);
             p = p.torso(j(13.0, -14.0, -6.0) * peer + j(-8.0, -2.0, 2.0) * glad).gaze(j(16.0, -6.0, 9.0) * peer + j(-7.0, 0.0, -7.0) * glad);
             knee(&mut p, 0.030 * peer);
-            p.tail.lift += 14.0 * glad;
+            p.tail = p.tail.mix(Tail::hangs(0.6), peer) + Tail::lash(u * 1.4, 46.0 * glad);
         }
     }
-    p.tail += Tail::wave(5.5, 12.0, t / IDLE * 5.0, 0.8);
     let _ = ctx;
     p
 }

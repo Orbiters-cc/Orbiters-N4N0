@@ -19,6 +19,10 @@ pub struct Build {
     /// Walks on its toes, with paws and a long middle foot.
     pub digitigrade: bool,
     pub tail: bool,
+    /// How many bones that has, how long it is and how thick, 1 as a fox's.
+    pub tail_bones: usize,
+    pub tail_long: f32,
+    pub tail_thick: f32,
     pub ears: bool,
     /// Arms at rest: 0 straight out, 1 hanging down.
     pub arms_down: f32,
@@ -44,6 +48,9 @@ impl Build {
         girth: 1.0,
         digitigrade: false,
         tail: false,
+        tail_bones: 7,
+        tail_long: 1.0,
+        tail_thick: 1.0,
         ears: false,
         arms_down: 0.0,
         scale: 1.0,
@@ -464,10 +471,13 @@ pub fn character(b: Build) -> Character {
         let mut at = vec3(0.0, 0.985, -0.09);
         let mut under = hips;
         let mut joints = vec![];
-        for i in 0..7 {
+        let n = b.tail_bones.max(1);
+        let each = 7.0 / n as f32;
+        for i in 0..n {
+            let k = i as f32 * each;
             under = m.bone(&format!("Tail{}", i + 1), under, at, None);
-            joints.push((under, at, Vec2::splat(0.045 + 0.03 * (i as f32 / 6.0 * 2.6).sin())));
-            at += vec3(0.0, -0.06 + 0.02 * i as f32, -0.13);
+            joints.push((under, at, Vec2::splat((0.045 + 0.03 * (k / 6.0 * 2.6).min(3.0).sin()) * b.tail_thick)));
+            at += vec3(0.0, -0.06 + 0.02 * k, -0.13) * each * b.tail_long;
         }
         phys_bones.push(PhysBoneSettings {
             object: "Tail".into(),

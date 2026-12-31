@@ -47,7 +47,7 @@ fn rebel_pose() -> Pose {
         wrist_side: 6.0,
         fingers: Fingers::THUMB_UP,
     };
-    p.tail = Tail { lift: 12.0, side: -34.0, curl: 28.0, sway: -26.0, ..Tail::default() };
+    p.tail = Tail::low_s(-1.0);
     p
 }
 
@@ -68,7 +68,7 @@ fn dash_pose() -> Pose {
         Arm { shrug: 6.0, reach: -8.0, fwd: -22.0, side: 24.0, twist: -10.0, elbow: 54.0, forearm: 18.0, wrist: -8.0, wrist_side: 0.0, fingers: Fingers::OPEN };
     p.arm_r =
         Arm { shrug: 8.0, reach: 12.0, fwd: 64.0, side: 14.0, twist: 18.0, elbow: 88.0, forearm: 28.0, wrist: -12.0, wrist_side: 0.0, fingers: Fingers::OPEN };
-    p.tail = Tail { lift: 18.0, side: -28.0, curl: 18.0, sway: -20.0, ..Tail::default() };
+    p.tail = Tail::trails(-0.6);
     p
 }
 
@@ -82,7 +82,7 @@ fn brace_pose() -> Pose {
         Arm { shrug: 5.0, reach: -6.0, fwd: -14.0, side: 26.0, twist: 8.0, elbow: 46.0, forearm: 22.0, wrist: -10.0, wrist_side: 0.0, fingers: Fingers::OPEN };
     p.arm_r =
         Arm { shrug: 8.0, reach: 10.0, fwd: 46.0, side: 18.0, twist: 16.0, elbow: 78.0, forearm: 32.0, wrist: -14.0, wrist_side: 0.0, fingers: Fingers::OPEN };
-    p.tail = Tail { lift: 28.0, side: -32.0, curl: 32.0, sway: -24.0, ..Tail::default() };
+    p.tail = Tail::counter(-1.0);
     p
 }
 
@@ -159,9 +159,8 @@ fn idle_body(t: f32) -> Pose {
 
     let n = noise3(t, IDLE, 5, 151);
     p.head += j(n.x * 1.4, n.y * 1.8, n.z * 1.3);
-    p.tail = p.tail
-        + Tail::wave(5.5, 14.0, t / IDLE * 3.0, 0.85)
-        + Tail { sway: 18.0 * wave(t, IDLE, 2, 0.2), lift: 6.0 * wave(t, IDLE, 3, 0.1), ..Tail::default() };
+    // It slips out of line with the arm and with the shoulder, and is flicked back in; and swings out against the lean.
+    p.tail = p.tail.mix(Tail::counter(-1.0), 0.8 * lean_h) + Tail::default().ess(0.0, 62.0) * (slip1 - slip2) + Tail::flick(t - 2.4, 34.0) + Tail::flick(t - 5.5, -30.0);
     p
 }
 

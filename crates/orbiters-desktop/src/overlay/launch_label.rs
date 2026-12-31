@@ -391,7 +391,7 @@ impl OnFilm {
 
     /// Its picture with the longest names it can have, in each language.
     pub fn longest(&mut self) -> Vec<(&'static str, [u32; 2], Vec<u8>)> {
-        let words = Words { world: "The Observatory at the End of the Very Long Pier Where Everybody Waits for the Last Boat".into(), who: Who { author: Some("A Made-up Studio With a Rather Long Name".into()), uploader: Some("ThirtyLettersOfAMadeUpNameHere".into()) } };
+        let words = Words { world: "The Observatory at the End of the Very Long Pier Where Everybody Waits for the Last Boat".into(), who: Who { author: Some("A Made-up Studio With a Rather Long Name".into()), uploader: Some("ThirtyLettersOfAMadeUpNameHere".into()) } }; // i18n: not shown (made-up names, for a developer's film)
         let look = Look { now: Some(&words), before: None, part: 1.0, alpha: 1.0 };
         let mut one = |language: orbiters_i18n::Language| {
             orbiters_i18n::in_language(language, || (0..2).for_each(|_| { self.canvas.paint(0.0, |p| draw(p, &look)); }));

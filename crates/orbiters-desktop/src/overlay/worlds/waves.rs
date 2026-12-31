@@ -2,7 +2,8 @@
 //! headset. The light copies are made of the pictures kept in `<folder>` (a copy of the cache's folder: it is written to) as the list in
 //! `<file>` allows, then the night, and each of the first `--count` giving way to the next, are filmed as the left eye sees them, at
 //! `--rate` frames a second: `<n>.png`. The label that names them ([`super::super::launch_label`], with made-up names) is written beside each as
-//! `label-<n>.png` with how much of it shows in `label.csv`, and where it and the starting card (`card.png`) stand in `label.json`. `cost.csv`: what each frame's batch and the wave's own pass took on the graphics card.
+//! `label-<n>.png` with how much of it shows in `label.csv`, its longest words in each language as `longest-<language>.png`, and where it and the starting card (`card.png`) stand in `label.json`. With `--calm`, as with reduced motion: no
+//! wave, each fades to dark and the next one comes. `cost.csv`: what each frame's batch and the wave's own pass took on the graphics card.
 
 use super::cache::Disk;
 use super::light::{both, Light, Lights, Who};
@@ -54,6 +55,9 @@ pub(super) fn film(device: &wgpu::Device, queue: &wgpu::Queue, start: &Matrix34,
     let (mut label, began, mut shows) = (OnFilm::new(start), Instant::now(), String::from("frame,shows\n"));
     let (px, card) = label.starting();
     shots::write_png(&out.join("card.png"), px[0], px[1], &card)?;
+    for (language, px, picture) in label.longest() {
+        shots::write_png(&out.join(format!("longest-{language}.png")), px[0], px[1], &picture)?;
+    }
     let stands = serde_json::json!({ "eye": views[0].m, "tangents": tangents[0], "label": { "at": label.label.m, "width": WIDTH_M }, "card": { "at": label.card.m, "width": crate::launching::VR_WIDTH_M } });
     std::fs::write(out.join("label.json"), stands.to_string())?;
     for (n, pair) in order.windows(2).enumerate() {
@@ -68,7 +72,7 @@ pub(super) fn film(device: &wgpu::Device, queue: &wgpu::Queue, start: &Matrix34,
         let pace = capture.change.as_ref().map(|c| c.pace).ok_or_else(|| anyhow::anyhow!("no change in it"))?;
         let frames = (CHANGE.as_secs_f32() * rate).round() as usize;
         // A second of the picture that was, then the wave, then a second of the new one (as still as the head: one frame repeated).
-        for i in 0..=frames {
+        for i in (0..=frames).filter(|i| !calm || i % frames == 0) {
             let t = i as f32 / frames as f32;
             let mut whole = Vec::new();
             for round in 0..if i == 0 { 2 } else { 1 } {
@@ -86,10 +90,19 @@ pub(super) fn film(device: &wgpu::Device, queue: &wgpu::Queue, start: &Matrix34,
                 whole.push(super::film::read_face(device, queue, &targets[f * 2])?);
             }
             let picture = super::film::eye_picture(&cube, &whole, &views[0], tangents[0]);
-            for _ in 0..if i == 0 || i == frames { (rate * 0.6) as usize } else { 1 } {
-                shots::write_png(&out.join(format!("{frame:05}.png")), super::film::EYE.0, super::film::EYE.1, &picture)?;
+            let mut lit = vec![1.0; if i == 0 || i == frames { (rate * 0.6) as usize } else { 1 }];
+            if calm {
+                let steps = |long: std::time::Duration| (long.as_secs_f32() * rate).round() as usize;
+                match i {
+                    0 => lit.extend((1..=steps(view::FADE_OUT)).map(|k| 1.0 - k as f32 / steps(view::FADE_OUT) as f32)),
+                    _ => drop(lit.splice(0..0, (0..steps(view::FADE_IN)).map(|k| k as f32 / steps(view::FADE_IN) as f32))),
+                }
+            }
+            for lit in lit {
+                let seen: Vec<u8> = picture.chunks_exact(4).flat_map(|c| [(c[0] as f32 * lit) as u8, (c[1] as f32 * lit) as u8, (c[2] as f32 * lit) as u8, c[3]]).collect();
+                shots::write_png(&out.join(format!("{frame:05}.png")), super::film::EYE.0, super::film::EYE.1, &seen)?;
                 let there = Wave::at(t, &pace, [1.0; 3]).bright_at() >= AWAY_M;
-                let words = if there { Some(named[n % named.len()].clone()) } else { n.checked_sub(1).map(|n| named[n % named.len()].clone()) };
+                let words = if there { Some(named[n % named.len()].clone()) } else { n.checked_sub(1).map(|n| named[n % named.len()].clone()) }.filter(|_| lit == 1.0);
                 if let Some((px, pixels, alpha)) = label.frame(words, calm, began + std::time::Duration::from_secs_f32(frame as f32 / rate)) {
                     shots::write_png(&out.join(format!("label-{frame:05}.png")), px[0], px[1], pixels)?;
                     shows += &format!("{frame},{alpha:.3}\n");

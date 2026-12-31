@@ -51,8 +51,8 @@ const STALE_M: f32 = 0.03;
 /// The capture appears from its start view outward over this long (the world viewer's revealSeconds), fading in over
 /// [`FADE_IN`]; it fades out over [`FADE_OUT`] when hidden.
 pub const REVEAL: Duration = Duration::from_millis(900);
-const FADE_IN: Duration = Duration::from_millis(450);
-const FADE_OUT: Duration = Duration::from_millis(350);
+pub(super) const FADE_IN: Duration = Duration::from_millis(450);
+pub(super) const FADE_OUT: Duration = Duration::from_millis(350);
 /// The overlays' alpha with "See VRChat" on.
 pub const SEE_THROUGH_ALPHA: f32 = 0.55;
 

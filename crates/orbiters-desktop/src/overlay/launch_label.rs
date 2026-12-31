@@ -44,7 +44,10 @@ const TEXT_W: f32 = CANVAS.x - 2.0 * (OUT + GAP + PAD.x);
 const PLATE: f32 = 0.95;
 
 /// The wave's light takes this long over the frame; a fade out and in takes as long.
-const TURNS: Duration = Duration::from_millis(520);
+const TURNS: Duration = Duration::from_millis(600);
+/// A frame that has to grow has grown by this part of it, before the light is at the words; one that shrinks begins to at that one, once it is past them.
+const GROWN: f32 = 0.24;
+const SHRINKS: f32 = 0.76;
 
 /// What it says.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -156,18 +159,29 @@ fn soft(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The frame between two names: no word is ever outside it, or cut by it.
+fn between(from: Vec2, to: Vec2, part: f32) -> Vec2 {
+    let axis = |a: f32, b: f32| a + (b - a) * soft(if b > a { (part / GROWN).min(1.0) } else { ((part - SHRINKS) / (1.0 - SHRINKS)).max(0.0) });
+    vec2(axis(from.x, to.x), axis(from.y, to.y))
+}
+
+/// How far right of the frame's near side the light is, over a frame `wide`.
+fn light_at(wide: f32, part: f32) -> f32 {
+    (wide + 2.0 * LIGHT) * soft(part) - LIGHT
+}
+
 fn draw(p: &Painter, look: &Look) {
     let (now, before) = (look.now.map(|w| laid(p, w)), look.before.map(|w| laid(p, w)));
-    // (The frame has grown or shrunk by the time the light is past it.)
     let size = match (&before, &now) {
-        (Some(a), Some(b)) => a.size + (b.size - a.size) * soft(look.part),
+        (Some(a), Some(b)) => between(a.size, b.size, look.part),
         (a, b) => match b.as_ref().or(a.as_ref()) {
             Some(one) => one.size,
             None => return,
         },
     };
     let frame = frame_of(size);
-    let light = frame.left() - LIGHT + (frame.width() + 2.0 * LIGHT) * soft(look.part);
+    let wide = [&before, &now].into_iter().flatten().map(|l| l.size.x).fold(0.0, f32::max);
+    let light = frame.left() + light_at(wide, look.part);
     let whole = Rect::from_min_size(Pos2::ZERO, CANVAS);
     // Left of the light is what comes, right of it what goes.
     let (comes, goes) = (Rect::from_min_max(whole.min, pos2(light, whole.bottom())), Rect::from_min_max(pos2(light, whole.top()), whole.max));
@@ -375,6 +389,17 @@ impl OnFilm {
         Some((PX, self.canvas.pixels(), look.alpha))
     }
 
+    /// Its picture with the longest names it can have, in each language.
+    pub fn longest(&mut self) -> Vec<(&'static str, [u32; 2], Vec<u8>)> {
+        let words = Words { world: "The Observatory at the End of the Very Long Pier Where Everybody Waits for the Last Boat".into(), who: Who { author: Some("A Made-up Studio With a Rather Long Name".into()), uploader: Some("ThirtyLettersOfAMadeUpNameHere".into()) } };
+        let look = Look { now: Some(&words), before: None, part: 1.0, alpha: 1.0 };
+        let mut one = |language: orbiters_i18n::Language| {
+            orbiters_i18n::in_language(language, || (0..2).for_each(|_| { self.canvas.paint(0.0, |p| draw(p, &look)); }));
+            (language.tag(), PX, self.canvas.pixels().to_vec())
+        };
+        orbiters_i18n::Language::ALL.into_iter().map(&mut one).collect()
+    }
+
     /// The card, as it stands beside the label.
     pub fn starting(&self) -> ([u32; 2], Vec<u8>) {
         use crate::launching::{paint, Card, Says, VR_PX, VR_S};
@@ -502,6 +527,26 @@ mod tests {
         }
     }
 
+    /// Whichever name gives way to whichever: the frame has room for the new words from when the light is at them, and for the old ones until it is past them.
+    #[test]
+    fn no_word_is_cut_while_the_frame_grows_or_shrinks() {
+        let all = [words("Pier", None, None), words("Sample Pines", Some("Mei"), Some("Kite")), words("The Observatory at the End of the Very Long Pier", Some("Studio Sample"), Some("ThirtyLettersOfAMadeUpNameHere"))];
+        let sizes: Vec<Vec2> = all.iter().map(|w| sized(|p| laid(p, w).size)).collect();
+        let near = GAP + PAD.x;
+        for (a, b) in sizes.iter().flat_map(|a| sizes.iter().map(move |b| (*a, *b))) {
+            assert_eq!((between(a, b, 0.0), between(a, b, 1.0)), (a, b));
+            for part in (0..=200).map(|i| i as f32 / 200.0) {
+                let (size, light) = (between(a, b, part), light_at(a.x.max(b.x), part));
+                if light > near + 1.0 {
+                    assert!(size.x >= b.x - 0.5 && size.y >= b.y - 0.5, "{a:?} to {b:?} at {part}: {size:?}");
+                }
+                if light < a.x - near - 1.0 {
+                    assert!(size.x >= a.x - 0.5 && size.y >= a.y - 0.5, "{a:?} to {b:?} at {part}: {size:?}");
+                }
+            }
+        }
+    }
+
     /// One name gives way to the next behind the light; with reduced motion it fades out and in; a night has none; and nothing goes on after it.
     #[test]
     fn its_words_go_with_the_wave_and_plainly_fade_with_reduced_motion() {
@@ -513,18 +558,18 @@ mod tests {
             assert!(t.look(at).is_none());
             t.says(Some(a.clone()), how, at);
             t.says(Some(a.clone()), how, after(300));
-            assert_eq!(t.look(after(520)), Some(Look { now: Some(&a), before: None, part: 1.0, alpha: 1.0 }), "the same words begin nothing");
+            assert_eq!(t.look(after(600)), Some(Look { now: Some(&a), before: None, part: 1.0, alpha: 1.0 }), "the same words begin nothing");
             t.says(Some(b.clone()), how, after(1000));
-            let look = t.look(after(1130)).unwrap();
+            let look = t.look(after(1150)).unwrap();
             match how {
                 How::Wave => assert!(look.now == Some(&b) && look.before == Some(&a) && look.alpha == 1.0 && (look.part - 0.25).abs() < 0.01, "{look:?}"),
                 How::Fade => assert!(look.now == Some(&a) && look.before.is_none() && look.part == 1.0 && (look.alpha - 0.5).abs() < 0.01, "{look:?}"),
             }
-            assert!(t.look(after(1390)).is_some_and(|l| l.now == Some(&b)));
-            assert_eq!(t.look(after(1520)), Some(Look { now: Some(&b), before: None, part: 1.0, alpha: 1.0 }));
+            assert!(t.look(after(1450)).is_some_and(|l| l.now == Some(&b)));
+            assert_eq!(t.look(after(1600)), Some(Look { now: Some(&b), before: None, part: 1.0, alpha: 1.0 }));
             t.says(None, how, after(2000));
             assert!(t.look(after(2100)).is_some());
-            assert!(t.look(after(2520)).is_none(), "a night has no label");
+            assert!(t.look(after(2600)).is_none(), "a night has no label");
         }
         assert_eq!(Words::of(&super::super::worlds::show::night(1)), None);
     }

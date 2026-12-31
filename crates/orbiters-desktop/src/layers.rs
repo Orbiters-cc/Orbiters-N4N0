@@ -43,6 +43,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "away",
         // Batch 1252: whether the computer runs on its battery or saves it (std and the system).
         "power",
+        // Whether the screen is locked or off (the system, and a frame asked for when it is seen again).
+        "screen_unseen",
         // The driver's cleared block given back after a new device (std, Windows and `threads`).
         "cleared_memory",
         // The pictures' index as this process last read it (std and the core), for the service, the window and the menus.

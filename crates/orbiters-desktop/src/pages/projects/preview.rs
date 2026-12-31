@@ -80,6 +80,8 @@ pub(super) struct Previews {
     current: Option<Current>,
     /// The project shown before (switching back shows it at once), and when it was left.
     previous: Option<Current>,
+    /// The pass its page was drawn in last ([`Self::opens`]).
+    followed: Option<u64>,
     left_at: f64,
     window: Option<Morph>,
     /// When the window opened (its hint).
@@ -345,10 +347,13 @@ impl Camera {
         let top = self.ground.map_or(1.45, |g| ((self.goal.pivot[1] - g - 0.02) / self.goal.distance).clamp(-1.0, 1.0).asin());
         self.goal.pitch = self.goal.pitch.clamp(-1.45, top.max(-1.45));
         let k = 1.0 - (-dt * self.rate).exp();
-        self.now = self.now.lerp(&self.goal, k);
+        let was = self.now;
+        self.now = was.lerp(&self.goal, k);
         // The swing-in eases to the usual follow rate.
         self.rate = (self.rate + dt * 9.0).min(if dragging { 30.0 } else { 14.0 });
-        let moving = self.spin != [0.0; 2] || !self.now.near(&self.goal, self.radius);
+        // Far from the scene's middle the steps get too small for the numbers before it is as near as `near` asks: a step that moves
+        // nothing is the last.
+        let moving = self.spin != [0.0; 2] || !self.now.near(&self.goal, self.radius) && self.now != was;
         if !moving {
             self.now = self.goal;
         }
@@ -407,9 +412,19 @@ fn home(h: &Header) -> Orbit {
 }
 
 impl Previews {
+    /// Whether `project`'s page is opened with this pass: another's was there, or none in the pass before.
+    fn opens(&mut self, pass: u64, project: &Path) -> bool {
+        let before = self.followed.replace(pass);
+        self.current.as_ref().is_none_or(|c| c.project != project) || before.is_none_or(|b| pass > b + 1)
+    }
+
     /// Keeps `project`'s scenes listed, the one to show built (on the worker) and loaded.
     fn follow(&mut self, ctx: &egui::Context, gpu: &Handles, project: &Path) {
         let now = ctx.input(|i| i.time);
+        if self.opens(ctx.cumulative_pass_nr(), project) {
+            // What could not be kept may be by now.
+            native::forget_unkept(project);
+        }
         if self.current.as_ref().is_none_or(|c| c.project != project) {
             let before = self.current.take();
             self.current = Some(match self.previous.take() {
@@ -2140,6 +2155,27 @@ mod tests {
             assert!(frames < 600, "never rests");
         }
         assert_eq!(c.now, c.home);
+        // Panned far away, on a fast screen: it rests there too.
+        c.goal.pivot = [1000.0, 3.0, -1000.0];
+        frames = 0;
+        while c.step(1.0 / 240.0, false) {
+            frames += 1;
+            assert!(frames < 2400, "never rests far away");
+        }
+        assert_eq!(c.now, c.goal);
+    }
+
+    /// Opened again, also right after another project and within the time everything of it is kept: tried once more, and not at every pass.
+    #[test]
+    fn a_page_opens_when_it_was_not_there_a_moment_ago() {
+        let mut pv = Previews::default();
+        let mut opens = |pass: u64, project: &str| {
+            let opens = pv.opens(pass, Path::new(project));
+            pv.current = Some(Current::new(Path::new(project)));
+            opens
+        };
+        let seen = [(1, "a"), (2, "a"), (3, "b"), (4, "a"), (5, "a"), (9, "a"), (10, "a")].map(|(pass, project)| opens(pass, project));
+        assert_eq!(seen, [true, false, true, true, false, true, false]);
     }
 
     fn slot(name: &str, source: Source) -> Slot {

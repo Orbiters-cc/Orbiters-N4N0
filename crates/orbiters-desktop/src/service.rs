@@ -797,6 +797,7 @@ impl Service {
         for link in self.links.locked().iter() {
             link.mailbox.post(ToClient::Close);
         }
+        self.usage.leaving();
         self.ctl.stop_kept_projects();
         crate::quit_times::step("the run's mark"); // i18n: not shown (the log)
         // A file operation under way (an export, a Trash) ends before the teardown, for a while at most; no other

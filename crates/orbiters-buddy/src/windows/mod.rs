@@ -6,6 +6,7 @@
 pub mod desk;
 mod lift;
 mod touch;
+pub mod unseen;
 
 use crate::SIZES;
 use crate::buddy::{Buddy, FADES};
@@ -164,6 +165,8 @@ enum Told {
     Lost,
     Displays,
     Locked(bool),
+    /// The session is on no screen: another person's is, or its connection from afar ended.
+    Away(bool),
     Dark(bool),
     Quit,
 }
@@ -191,8 +194,10 @@ unsafe extern "system" fn heard(w: HWND, m: u32, a: WPARAM, b: LPARAM) -> LRESUL
         // (A setting: the taskbar came, went or changed its side.)
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => tell(Told::Displays),
         WM_WTSSESSION_CHANGE => match a as u32 {
-            WTS_SESSION_LOCK | WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => tell(Told::Locked(true)),
-            WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => tell(Told::Locked(false)),
+            WTS_SESSION_LOCK => tell(Told::Locked(true)),
+            WTS_SESSION_UNLOCK => tell(Told::Locked(false)),
+            WTS_CONSOLE_DISCONNECT | WTS_REMOTE_DISCONNECT => tell(Told::Away(true)),
+            WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => tell(Told::Away(false)),
             _ => {}
         },
         WM_POWERBROADCAST if a as u32 == PBT_POWERSETTINGCHANGE && b != 0 => {
@@ -345,7 +350,7 @@ impl App {
         // SAFETY: this thread's own window.
         unsafe {
             WTSRegisterSessionNotification(w, NOTIFY_FOR_THIS_SESSION);
-            RegisterPowerSettingNotification(w, &windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+            RegisterPowerSettingNotification(w, &windows_sys::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
         }
         let mut app = Self {
             w, wakes, picture: None, load: how.load, reading: None, door: how.door, says: how.says, comes: false, landed: None, taken: false, there: 1.0, stands: 1.0, ahead: how.ahead, seen: Seen::default(), buddy: None, waits: None, from: None,
@@ -594,7 +599,7 @@ impl App {
         }
         match t {
             Told::Displays => self.desk.displays_changed(),
-            Told::Locked(on) => self.locked = on,
+            Told::Locked(on) | Told::Away(on) => self.locked = on,
             Told::Dark(on) => self.dark = on,
             Told::Quit => self.quit = true,
             _ => {}

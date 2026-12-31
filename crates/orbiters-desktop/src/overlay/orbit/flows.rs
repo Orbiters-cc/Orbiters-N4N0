@@ -4549,8 +4549,9 @@ fn usage_follows_the_menus_and_their_presses() {
     person.turns(3);
     person.press(Action::CloseSheet);
     person.turns(2);
-    person.around = None;
-    person.turns(2);
+    // (No turn comes after a menu closed.)
+    let snap = person.snap.clone();
+    person.panels.set_open(None, vec![], &snap);
     let steps = crate::usage::take();
     crate::usage::set_enabled(false);
     let entered: Vec<(&str, Option<&str>)> = steps.iter().filter(|s| s.kind == crate::usage::Kind::Enter).map(|s| (s.screen.as_str(), s.from.as_deref())).collect();

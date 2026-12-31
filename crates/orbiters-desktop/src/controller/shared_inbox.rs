@@ -258,6 +258,12 @@ fn gone(e: &anyhow::Error) -> bool {
     e.downcast_ref::<orbiters_core::account::ApiError>().is_some_and(|a| matches!(a.status, 403 | 404 | 410))
 }
 
+/// The automations come in the same answer. An Orbiters from before says nothing of them there: it is asked for them once the first is
+/// answered (one that is away is asked no second time).
+fn automations_of(read: &SharedStatus, api: &orbiters_core::account::Api, token: &str) -> Option<automations_shared::Status> {
+    read.automation.clone().or_else(|| api.automations_status(token).ok())
+}
+
 impl super::Controller {
     /// Whom the inbox reads for now, with the credential to read with: the Orbiters account of the environment selected now
     /// (`account_api_for`: none just after a switch, before that environment's account is read), and the VRChat account
@@ -317,8 +323,7 @@ impl super::Controller {
                 Err(_) => Reach::Failed,
             },
         };
-        // Of the automations it is asked once the first is answered: an Orbiters that is away is asked no second time.
-        let automations = answer.is_ok().then(|| api.automations_status(&token)).and_then(Result::ok);
+        let automations = answer.as_ref().ok().and_then(|read| automations_of(read, &api, &token));
         let wait = self.shared_inbox_landed(epoch, identity.clone(), answer, reach);
         if let Some(read) = automations {
             self.shared_automations_landed(epoch, identity, &read);
@@ -400,7 +405,23 @@ mod tests {
                 world: Some(WorldRef { id: "wrld_a".into(), name: "Rooftop".into() }),
             }),
             unseen,
+            automation: None,
         }
+    }
+
+    /// One question a minute where Orbiters answers both in it; one from before is asked for the automations as well.
+    #[test]
+    fn the_automations_are_asked_for_only_where_the_answer_leaves_them_out() {
+        let asked = |first: &str| {
+            let answers = vec![("GET /captures/shared/status?kind=automation", 200, r#"{"unseen":2}"#.to_string()), ("GET /captures/shared/status", 200, first.to_string())];
+            let (api, seen) = super::super::shares::tests::stand_in(answers);
+            let read = api.shared_status("token").unwrap();
+            let unseen = automations_of(&read, &api, "token").unwrap().unseen;
+            let requests = seen.locked().len();
+            (unseen, requests)
+        };
+        assert_eq!(asked(r#"{"linked":true,"unseen":0,"automation":{"unseen":3}}"#), (3, 1));
+        assert_eq!(asked(r#"{"linked":true,"unseen":0}"#), (2, 2));
     }
 
     /// The identity of now, as the inbox stamps it.

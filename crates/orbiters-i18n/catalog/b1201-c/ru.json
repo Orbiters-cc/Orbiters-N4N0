@@ -170,6 +170,7 @@
   "Windows' graphics counters do not answer here: no GPU figures.": "Счётчики графики Windows здесь не отвечают: данных о ГП нет.",
   "GPU figures are given on Windows only.": "Данные о ГП есть только в Windows.",
   "Measuring the graphics card…": "Измеряем видеокарту…",
+  "“—”: this graphics memory could not be measured.": "«—»: эту видеопамять не удалось измерить.",
   "This computer: {figures}": "Этот компьютер: {figures}",
   "RAM": "ОЗУ",
   "CPU": "ЦП",

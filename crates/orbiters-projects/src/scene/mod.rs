@@ -37,10 +37,12 @@ pub mod yaml;
 
 use orbiters_i18n::tr;
 use crate::preview;
+use orbiters_core::locks::*;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The largest scene or prefab file a preview's build reads as text ([`Limits::max_yaml_bytes`]): it holds the whole
@@ -421,23 +423,46 @@ pub fn fresh(project: &Path, guid: &str) -> Option<preview::Entry> {
     }
 }
 
+/// What builds came to that could not be written down (a full disk, a file held), by the file it belongs in: without it the next look
+/// found nothing and asked for the build again, without end.
+static UNKEPT: Mutex<BTreeMap<PathBuf, Record>> = Mutex::new(BTreeMap::new());
+
+/// What could not be kept of `project` is tried again: its page was opened anew.
+pub fn forget_unkept(project: &Path) {
+    let dir = cache_dir(project);
+    UNKEPT.locked().retain(|file, _| !file.starts_with(&dir));
+}
+
+/// Writes down what a build came to; what does not get there is remembered until something it read changes ([`UNKEPT`]).
+fn keep_record(file: &Path, record: Record) {
+    let written = write_atomic(file, &serde_json::to_vec_pretty(&record).unwrap_or_default());
+    let mut unkept = UNKEPT.locked();
+    match written {
+        Ok(()) => unkept.remove(file),
+        Err(_) => unkept.insert(file.to_path_buf(), record),
+    };
+}
+
 /// The preview built here for a scene, if any, and how it stands.
 fn built(dir: &Path, guid: &str) -> Source {
-    let Some(record) = std::fs::read(dir.join(format!("{guid}.json"))).ok().and_then(|b| serde_json::from_slice::<Record>(&b).ok()) else {
+    let file = dir.join(format!("{guid}.json"));
+    let unkept = UNKEPT.locked().get(&file).cloned().filter(Record::fresh);
+    let not_saved = unkept.as_ref().is_some_and(|r| r.error.is_some());
+    let Some(record) = unkept.or_else(|| std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Record>(&b).ok())) else {
         return Source::None;
     };
     let fresh = record.fresh();
-    if let Some(e) = record.error.clone() {
-        return if fresh { Source::Failed(Failure { why: e, out_of_time: record.retry }) } else { Source::None };
-    }
-    let path = dir.join(format!("{guid}.{}", preview::EXTENSION));
-    let entry = (|| {
+    let entry = || {
+        let path = dir.join(format!("{guid}.{}", preview::EXTENSION));
         let meta = std::fs::metadata(&path).ok()?;
-        Some(preview::Entry { header: preview::read_header(&path).ok()?, modified: meta.modified().ok()?, size: meta.len(), path: path.clone() })
-    })();
-    match (entry, fresh) {
-        (Some(e), true) => Source::Built(e),
-        (Some(e), false) => Source::Stale(e),
+        Some(preview::Entry { header: preview::read_header(&path).ok()?, modified: meta.modified().ok()?, size: meta.len(), path })
+    };
+    // (The picture from before stays where the new one could not be saved, if it can be read.)
+    let entry = if record.error.is_none() || not_saved { entry() } else { None };
+    match (entry, record.error) {
+        (Some(e), _) if fresh => Source::Built(e),
+        (Some(e), _) => Source::Stale(e),
+        (None, Some(why)) if fresh => Source::Failed(Failure { why, out_of_time: record.retry }),
         (None, _) => Source::None,
     }
 }
@@ -464,7 +489,7 @@ pub fn keep_failure(project: &Path, scene: &SceneInfo, why: &str) {
         retry: false,
         report: build::Report::default(),
     };
-    let _ = write_atomic(&dir.join(format!("{}.json", scene.guid)), &serde_json::to_vec_pretty(&record).unwrap_or_default());
+    keep_record(&dir.join(format!("{}.json", scene.guid)), record);
 }
 
 /// Builds the preview of `scene` and keeps it in the cache (a failure too, with its reason). The entry of the file,
@@ -520,8 +545,12 @@ pub fn build_scene(project: &Path, scene: &SceneInfo, limits: &Limits) -> Result
     };
     match result {
         Ok(b) => {
-            write_atomic(&preview_path, &b.bytes).map_err(|e| Failure::from(tr!("could not keep it: {error}", error = e)))?;
-            let _ = write_atomic(&dir.join(format!("{}.json", scene.guid)), &serde_json::to_vec_pretty(&record).unwrap_or_default());
+            if let Err(e) = write_atomic(&preview_path, &b.bytes) {
+                let why = tr!("could not keep it: {error}", error = e);
+                UNKEPT.locked().insert(dir.join(format!("{}.json", scene.guid)), Record { error: Some(why.clone()), ..record });
+                return Err(why.into());
+            }
+            keep_record(&dir.join(format!("{}.json", scene.guid)), record);
             let meta = std::fs::metadata(&preview_path).map_err(|e| Failure::from(e.to_string()))?;
             trim(&cache_root());
             Ok(preview::Entry { path: preview_path, modified: meta.modified().unwrap_or_else(|_| SystemTime::now()), size: meta.len(), header: b.header })
@@ -531,7 +560,7 @@ pub fn build_scene(project: &Path, scene: &SceneInfo, limits: &Limits) -> Result
             if stopped {
                 return Err(STOPPED.into());
             }
-            let _ = write_atomic(&dir.join(format!("{}.json", scene.guid)), &serde_json::to_vec_pretty(&record).unwrap_or_default());
+            keep_record(&dir.join(format!("{}.json", scene.guid)), record);
             Err(Failure { why: error.unwrap_or_default(), out_of_time: retry })
         }
     }
@@ -742,6 +771,48 @@ mod tests {
         std::fs::write(&mat, text).unwrap();
         assert!(matches!(built(&cache_dir(p), &scene.guid), Source::Stale(_)), "the material changed");
         let _ = std::fs::remove_dir_all(cache_dir(p));
+    }
+
+    /// A preview that cannot be saved is built once, not at every look: until its scene changes, or its page is opened again.
+    #[test]
+    fn a_preview_that_cannot_be_saved_is_not_built_again_without_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let _assets = prefab::tests::project(p);
+        write(p, "Assets/Scene.unity.meta", &format!("fileFormatVersion: 2\nguid: {}\n", "9".repeat(32)));
+        for (rel, guid) in [("Assets/Rig.fbx", prefab::tests::MODEL_GUID), ("Assets/Avatar.prefab", prefab::tests::PREFAB_GUID), ("Assets/Avatar Variant.prefab", prefab::tests::VARIANT_GUID), ("Assets/Red.mat", prefab::tests::RED_GUID)] {
+            write(p, &format!("{rel}.meta"), &format!("fileFormatVersion: 2\nguid: {guid}\n"));
+        }
+        let scene = scenes(p).remove(0);
+        // A folder where the file goes: nothing can be written there.
+        let cache = cache_dir(p);
+        let taken = cache.join(format!("{}.{}", scene.guid, preview::EXTENSION));
+        std::fs::create_dir_all(taken.join("in the way")).unwrap();
+        let wants = || list(p).remove(0).source.wants_build();
+        assert!(wants());
+        assert!(build_scene(p, &scene, &Limits::default()).is_err());
+        assert!(!wants());
+        forget_unkept(p);
+        assert!(wants(), "its page opened again");
+        assert!(build_scene(p, &scene, &Limits::default()).is_err() && !wants());
+        let text = std::fs::read_to_string(&scene.path).unwrap();
+        std::fs::write(&scene.path, text + "\n").unwrap();
+        assert!(wants(), "its scene was saved");
+        // The one from before is there, damaged, and cannot be written over either.
+        std::fs::remove_dir_all(&taken).unwrap();
+        std::fs::write(&taken, b"half a preview").unwrap();
+        let held = |on: bool| {
+            let mut may = std::fs::metadata(&cache).unwrap().permissions();
+            may.set_readonly(on);
+            std::fs::set_permissions(&cache, may).unwrap();
+        };
+        // (Only there does a folder that is read only keep files from being made in it.)
+        if cfg!(unix) {
+            held(true);
+            assert!(build_scene(p, &scene, &Limits::default()).is_err() && !wants());
+            held(false);
+        }
+        let _ = std::fs::remove_dir_all(cache);
     }
 
     #[test]

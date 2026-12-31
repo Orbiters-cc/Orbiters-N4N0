@@ -232,7 +232,7 @@ pub struct ProcessUsage {
     #[serde(default)]
     pub role: String,
     /// The graphics card: its busiest engine's share (percent) and the dedicated memory it holds (MB), only while a footprint
-    /// panel shows and Windows' counters answer (Task Manager's GPU columns).
+    /// panel shows and Windows' counters answer (Task Manager's GPU columns). A share without the memory: that was counted wrong.
     #[serde(default)]
     pub gpu_percent: Option<f32>,
     #[serde(default)]

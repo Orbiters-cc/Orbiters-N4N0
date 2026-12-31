@@ -1,6 +1,6 @@
 //! The service's side of the usage statistics: each link (window, overlay, desktop panels) is a session, started at its first step
 //! and ended when it goes; its steps wait on disk (`usage/waiting.jsonl` in the local data folder, at most [`MAX_KEPT`]) until
-//! Orbiters takes them at `POST /n4n0/metrics`, a batch every minute. A server that cannot be reached keeps them waiting; one that
+//! Orbiters takes them at `POST /n4n0/metrics`, a batch every ten minutes and one as the app quits ([`EVERY`]). A server that cannot be reached keeps them waiting; one that
 //! refuses them (an older server without the route) has them dropped, without a word: nothing here is ever shown to the person.
 //!
 //! The install is a random id kept beside them, forgotten with them when the statistics are turned off and replaced by a new one after
@@ -35,6 +35,8 @@ pub const BATCH: usize = 500;
 pub const MAX_PERF_KEPT: usize = 1440;
 /// Performance windows per request.
 pub const PERF_BATCH: usize = 120;
+/// How often what waits is sent: it is on disk meanwhile, so nothing is lost by waiting.
+const EVERY: Duration = Duration::from_secs(600);
 const WAITING: &str = "waiting.jsonl";
 const PERF_WAITING: &str = "perf-waiting.jsonl";
 /// The install's id for what was counted before the notice said it is linked to the account; deleted once none of it waits.
@@ -158,6 +160,8 @@ struct Inner {
     agent: bool,
     /// What the service counted by itself, until a window's session takes it along.
     counted: Vec<Step>,
+    /// What sends, once it does ([`Spool::rounds`]).
+    sender: Option<std::thread::Thread>,
 }
 
 /// What a request did with a batch.
@@ -503,7 +507,7 @@ impl Spool {
         done
     }
 
-    /// Every minute while the app runs, the waiting steps go to Orbiters while the `settings` say so (the first a little after the start).
+    /// Every ten minutes while the app runs, and once as it quits ([`Spool::leaving`]), the waiting steps go to Orbiters while the `settings` say so (the first a little after the start).
     /// `origin` says who is using the app now (an agent driving it; the account signed in, with its credential, for the batches
     /// stamped with it), `None` while the account is still being read: a send takes it just before it goes, and the first one waits
     /// for it (at most [`Spool::ORIGIN_WAIT`]), so that the start of a run is not counted as a tester's for want of an answer (PRIV-4).
@@ -514,16 +518,30 @@ impl Spool {
             while origin().is_none() && started.elapsed() < Self::ORIGIN_WAIT {
                 std::thread::sleep(Duration::from_secs(5));
             }
-            loop {
-                self.minute(&settings, &origin, api);
-                std::thread::sleep(Duration::from_secs(60));
-            }
+            self.rounds(&settings, &origin, api)
         }).or_log("a thread could not be started");
+    }
+
+    /// A send at once and every [`EVERY`] after it, or as soon as the app leaves.
+    pub(super) fn rounds(&self, settings: impl Fn() -> UsageSettings, origin: impl Fn() -> Option<(bool, Option<Signed>)>, api: impl Fn() -> orbiters_core::account::Api) -> ! {
+        self.lock().sender = Some(std::thread::current());
+        loop {
+            self.minute(&settings, &origin, &api);
+            std::thread::park_timeout(EVERY);
+        }
+    }
+
+    /// The app quits: what waits goes now, beside the rest of Quit, which does not wait for it. What does not get there is on disk, and a
+    /// batch whose answer came too late is known to Orbiters when it comes again.
+    pub fn leaving(&self) {
+        if let Some(sender) = &self.lock().sender {
+            sender.unpark();
+        }
     }
 
     /// One look of [`Spool::run`]. Turned off, what waits is forgotten; not answered yet, it waits.
     pub(super) fn minute(&self, settings: impl Fn() -> UsageSettings, origin: impl Fn() -> Option<(bool, Option<Signed>)>, api: impl Fn() -> orbiters_core::account::Api) {
-        // A backlog goes a batch after another; a failure waits for the next minute. Before EACH batch the switch, the account signed in
+        // A backlog goes a batch after another; a failure waits for the next look. Before EACH batch the switch, the account signed in
         // and the server are read again: one turned off, signed out or switched meanwhile is never the one a later batch goes as.
         loop {
             let now = settings();

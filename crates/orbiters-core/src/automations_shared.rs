@@ -137,7 +137,7 @@ pub enum Use {
 }
 
 /// What is shared with the member, as [`crate::shares::SharedStatus`] says it of captures.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Status {
     pub latest: Option<Latest>,

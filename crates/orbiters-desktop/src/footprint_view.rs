@@ -320,6 +320,8 @@ pub fn gpu_note(snap: &Snapshot) -> Option<&'static str> {
         Some(tr(if cfg!(windows) { mark("Windows' graphics counters do not answer here: no GPU figures.") } else { mark("GPU figures are given on Windows only.") }))
     } else if !m.watched || snap.n4n0.resources.iter().all(|r| r.gpu_percent.is_none()) {
         Some(tr(mark("Measuring the graphics card…")))
+    } else if snap.n4n0.resources.iter().any(|r| r.gpu_percent.is_some() && r.gpu_mb.is_none()) {
+        Some(tr(mark("“—”: this graphics memory could not be measured.")))
     } else {
         None
     }

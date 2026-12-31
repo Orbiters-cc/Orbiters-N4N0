@@ -67,6 +67,8 @@ pub struct Pages<'a> {
     pub history: &'a mut super::history::State,
     pub events: &'a mut super::events::State,
     pub settings: &'a mut super::settings::State,
+    pub automation: &'a mut super::automation::State,
+    pub chat: &'a mut crate::chat_bar::ChatBar,
     pub gun_pictures: &'a mut Option<crate::worlds::Pictures>,
     pub gun_active: bool,
 }
@@ -96,6 +98,8 @@ pub struct CacheTracker {
     background_since: Option<Instant>,
     /// True once full background shedding has already run for the current hidden/in-VR episode.
     background_shed_done: bool,
+    /// Whether the window was hidden at the last look: what it keeps while it is only not in use goes once it is.
+    was_hidden: bool,
     /// Tracks whether Settings › Appearance was active so leaving it drops preview scenes immediately.
     was_appearance: bool,
     /// Tracks the last active page so switching pages drops unused blur/background targets immediately.
@@ -208,6 +212,10 @@ impl CacheTracker {
             None
         };
 
+        if hidden && !self.was_hidden {
+            (self.background_since, self.background_shed_done) = (None, false);
+        }
+        self.was_hidden = hidden;
         if let Some(limit) = background_limit {
             if !self.background_shed_done && (hidden || !win.foreground_held) {
                 let away = now.saturating_duration_since(*self.background_since.get_or_insert(now));
@@ -215,6 +223,8 @@ impl CacheTracker {
                     snapshot_before(&mut before_tex);
                     out.pages_shed += shed_all_pages(ctx, pages, !hidden && win.page == Page::Home);
                     out.background_shed = true;
+                    // (Beside a game the window is still seen, and these with it.)
+                    out.pages_shed += if hidden { usize::from(pages.chat.let_go_of_pictures()) + usize::from(pages.automation.store.let_go_of_pictures()) } else { 0 };
                     self.background_shed_done = true;
                     self.unseen_since = [None; 8];
                     self.gun_unseen_since = None;

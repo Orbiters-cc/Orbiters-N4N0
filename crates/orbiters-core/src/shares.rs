@@ -107,6 +107,8 @@ pub struct SharedStatus {
     pub vrchat_user_ids: Vec<String>,
     pub latest: Option<SharedLatest>,
     pub unseen: u32,
+    /// The same of the automations, where Orbiters answers both at once (`include=automation`); none from an older one.
+    pub automation: Option<crate::automations_shared::Status>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -741,8 +743,9 @@ impl Api {
         )
     }
     /// What is shared with the member ([`SharedStatus`]). Asking it tells Orbiters that their app knows of it (delivered).
+    /// The automations' come with it where Orbiters can ([`SharedStatus::automation`]); otherwise they are asked for ([`Api::automations_status`]).
     pub fn shared_status(&self, token: &str) -> anyhow::Result<SharedStatus> {
-        json(self.agent().get(&self.url("captures/shared/status")).header("Authorization", &format!("Bearer {token}")).call()?)
+        json(self.agent().get(&self.url("captures/shared/status")).query("include", "automation").header("Authorization", &format!("Bearer {token}")).call()?)
     }
     /// Where the member is in VRChat, as hashes ([`Place`]). An Orbiters older than 2026-12-30 wanted the ids and the name, and
     /// answers this with 400: they are never sent in its stead.

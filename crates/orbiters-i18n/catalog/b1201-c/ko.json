@@ -168,6 +168,7 @@
   "Windows' graphics counters do not answer here: no GPU figures.": "여기서는 Windows 그래픽 카운터가 응답하지 않아 GPU 수치가 없어요.",
   "GPU figures are given on Windows only.": "GPU 수치는 Windows에서만 제공돼요.",
   "Measuring the graphics card…": "그래픽 카드 측정 중…",
+  "“—”: this graphics memory could not be measured.": "“—”: 이 그래픽 메모리는 측정할 수 없었어요.",
   "This computer: {figures}": "이 컴퓨터: {figures}",
   "RAM": "RAM",
   "CPU": "CPU",

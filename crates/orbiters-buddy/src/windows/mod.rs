@@ -298,6 +298,8 @@ pub trait Watch {
 
 pub struct App {
     w: HWND,
+    /// Called home, and on its way.
+    homeward: bool,
     wakes: Arc<AtomicIsize>,
     picture: Option<Picture>,
     load: Load,
@@ -375,6 +377,13 @@ fn window(through: bool) -> HWND {
     }
 }
 
+/// Called home, it is there at once when nobody can see it go any more: a film or a game fills the display since, it is locked or off, or
+/// the graphics card went away under its picture (`lost`; none: it has no picture). Hidden on its way it never got there, and was ended for
+/// not coming (60468).
+fn is_there(homeward: bool, hidden: bool, lost: Option<bool>) -> bool {
+    homeward && (hidden || lost != Some(false))
+}
+
 impl App {
     fn new(how: How, wakes: Arc<AtomicIsize>, watch: Option<Box<dyn Watch>>) -> anyhow::Result<Self> {
         let w = window(true);
@@ -386,7 +395,7 @@ impl App {
             RegisterPowerSettingNotification(w, &windows_sys::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
         }
         let mut app = Self {
-            w, wakes, picture: None, load: how.load, reading: None, since: Instant::now(), held_back: None, door: how.door, says: how.says, comes: false, landed: None, taken: false, there: 1.0, stands: 1.0, ahead: how.ahead, seen: Seen::default(), buddy: None, waits: None, from: None,
+            w, homeward: false, wakes, picture: None, load: how.load, reading: None, since: Instant::now(), held_back: None, door: how.door, says: how.says, comes: false, landed: None, taken: false, there: 1.0, stands: 1.0, ahead: how.ahead, seen: Seen::default(), buddy: None, waits: None, from: None,
             desk: Desk::new(how.game), moves: Places::new(how.means), lets_at: None, asked_icons: false, hand: watch.is_none().then(desk::Hand::default), watch, set: how.set, stays: false, scale: 1.0, at: [i32::MIN; 2], through: true, shown: false, hidden_since: None,
             rests: how.rests, game: how.game, touch: None, held: None, full_at: None, locked: false, dark: false, full: Full::No, beat: 60.0, screen: 0, last: Instant::now(), tries: 0, quit: false, frames: 0,
         };
@@ -743,6 +752,7 @@ impl App {
                 self.waits = self.waits.map(|_| Instant::now());
             }
             Ask::Home => {
+                self.homeward = true;
                 self.set.teases = false;
                 self.chosen(false);
                 self.moves.all_back();
@@ -835,6 +845,10 @@ impl App {
         self.stands = if fades { (self.stands - dt / RESTS_IN).max(0.0) } else if self.hidden() { 1.0 } else { (self.stands + dt / RESTS_IN).min(1.0) };
         if fades && self.stands > 0.0 {
             return self.frame(dt);
+        }
+        if !self.quit && is_there(self.homeward, self.hidden(), self.picture.as_ref().map(|p| p.lost.load(Ordering::Acquire))) {
+            self.quit = true;
+            return (self.says)(Says::Home);
         }
         if self.hidden() {
             return self.hide();
@@ -1075,4 +1089,17 @@ pub fn run(how: How, asked: Asked, watch: Option<Box<dyn Watch>>) -> anyhow::Res
     app.touch = None;
     unsafe { DestroyWindow(app.w) };
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    /// Called home, it does not wait for a way nobody sees; and nothing else ends it.
+    #[test]
+    fn called_home_it_is_there_when_nobody_sees_it_go() {
+        use super::is_there;
+        assert!(!is_there(true, false, Some(false)), "seen, it walks");
+        assert!(is_there(true, true, Some(false)), "a film fills the display");
+        assert!(is_there(true, false, Some(true)) && is_there(true, false, None), "its picture is gone");
+        assert!(!is_there(false, true, None) && !is_there(false, false, Some(true)), "nobody called it");
+    }
 }

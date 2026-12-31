@@ -3289,9 +3289,10 @@ mod tests {
                     walk.step(&mut rig, &moment(&s, Some("one")), || FORWARD, || Some(yaw(0.0)), at(frame * 10));
                 }
                 let gone = Moment { game_running: false, walking_allowed: false, ..moment(&s, None) };
-                // Missed for a moment by the service: nothing is thrown.
-                walk.step(&mut rig, &gone, || None, || None, at(2000));
-                walk.step(&mut rig, &gone, || None, || None, at(2100));
+                // Missed for a moment by the service: the walk slows down and nothing is thrown.
+                for frame in 200..215 {
+                    walk.step(&mut rig, &gone, || None, || None, at(frame * 10));
+                }
                 let held = rig.head_standing();
                 walk.step(&mut rig, &moment(&s, Some("one")), || None, || None, at(2200));
                 assert!(close(rig.head_standing(), held) && length(&minus(held, rig.head)) > 4.0);

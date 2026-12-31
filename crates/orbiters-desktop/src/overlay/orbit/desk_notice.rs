@@ -85,14 +85,15 @@ pub(crate) fn place(client: Vec2, card: Vec2, parts: &[Rect]) -> Option<(Rect, f
 
 /// VRChat's wheel in a window of `client` pixels: its disc.
 pub(crate) fn wheel_rect(client: Vec2) -> Rect {
-    menu_rect(Around::Wheel, super::zones::frame(Around::Wheel, client))
+    menu_rect(Around::Wheel, super::zones::frame(Around::Wheel, client), false)
 }
 
-/// VRChat's wheel or its Quick Menu where its centre and unit in the window are these ([`wheel_rect`], [`quick_menu_rect`]).
-pub(crate) fn menu_rect(menu: Around, (center, unit): (Pos2, f32)) -> Rect {
+/// VRChat's wheel or its Quick Menu, `taller` or not, where its centre and unit in the window are these ([`wheel_rect`], [`quick_menu_rect`]).
+pub(crate) fn menu_rect(menu: Around, (center, unit): (Pos2, f32), taller: bool) -> Rect {
+    let more = if taller { super::zones::VRCHAT_QM_TALLER } else { 0.0 };
     let units = match menu {
         Around::Wheel => Rect::from_center_size(Pos2::ZERO, Vec2::splat(200.0)),
-        _ => Rect::from_min_max(pos2(-352.0, -300.0), pos2(352.0, super::zones::QM_ICONS_Y + 22.0)).expand(4.0),
+        _ => Rect::from_min_max(pos2(-352.0, -300.0 - more), pos2(352.0, super::zones::QM_ICONS_Y + 22.0)).expand(4.0),
     };
     Rect::from_min_max(center + units.min.to_vec2() * unit, center + units.max.to_vec2() * unit)
 }
@@ -100,7 +101,7 @@ pub(crate) fn menu_rect(menu: Around, (center, unit): (Pos2, f32)) -> Rect {
 /// VRChat's Quick Menu itself in a window of `client` pixels: its panels and its row of icons under them (in its units
 /// from its centre, as `zones` has them), a little room around.
 pub(crate) fn quick_menu_rect(client: Vec2) -> Rect {
-    menu_rect(Around::QuickMenu, super::zones::quick_menu(client))
+    menu_rect(Around::QuickMenu, super::zones::quick_menu(client), false)
 }
 
 /// Whether the card at `card` is clear of everything in `parts` (window pixels).

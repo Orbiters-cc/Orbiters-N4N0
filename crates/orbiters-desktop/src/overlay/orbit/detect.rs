@@ -302,6 +302,8 @@ pub struct MenuSight {
     /// What came nearest to each menu, where they were looked for everywhere: for the log.
     pub wheel_near: Option<(Place, Wheel)>,
     pub row_near: Option<(Place, usize)>,
+    /// The Quick Menu found is the taller one or the usual one; `None` where its corner does not say.
+    pub taller: Option<bool>,
 }
 
 // --------------------------------------------------------------------------------------------- VRChat's camera panel on the desktop
@@ -966,15 +968,24 @@ pub struct Watcher {
     anew: Option<Instant>,
     /// Why the last menu went and how long it had been open, once: for the log.
     went: Option<(Around, Went, Duration)>,
+    /// VRChat's Quick Menu is the taller one ([`super::zones::VRCHAT_QM_TALLER`]), and how many looks running said otherwise. It stays so from one opening to the next.
+    taller: bool,
+    otherwise: u32,
 }
 
 impl Default for Watcher {
     fn default() -> Self {
-        Self { seen: Seen::Resting, until: None, candidate: None, standing: None, place: None, known: [None; 2], fresh: None, tried: None, missed: None, hits: 0, misses: 0, last_frame: None, going: None, early: false, confirm_by: None, opened: None, there: None, anew: None, went: None }
+        Self { seen: Seen::Resting, until: None, candidate: None, standing: None, place: None, known: [None; 2], fresh: None, tried: None, missed: None, hits: 0, misses: 0, last_frame: None, going: None, early: false, confirm_by: None, opened: None, there: None, anew: None, went: None, taller: false, otherwise: 0 }
     }
 }
 
 impl Watcher {
+    /// VRChat's Quick Menu is the taller one, as its corner last said.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn taller(&self) -> bool {
+        self.taller
+    }
+
     pub fn seen(&self) -> Seen {
         self.seen
     }
@@ -1059,7 +1070,7 @@ impl Watcher {
     /// [`Watcher::reset`], for `why`.
     fn rest(&mut self, why: Went, now: Instant) {
         self.goes(why, now);
-        *self = Self { went: self.went.take(), missed: self.missed.take(), known: self.known, ..Self::default() };
+        *self = Self { went: self.went.take(), missed: self.missed.take(), known: self.known, taller: self.taller, ..Self::default() };
     }
 
     /// VRChat's log says a room was left or joined: its menus closed for the load, whatever its last frames show.
@@ -1146,8 +1157,14 @@ impl Watcher {
 
     /// A new frame's look, whole ([`super::find_menu::look`]).
     pub fn looked(&mut self, look: MenuSight, now: Instant) -> Seen {
-        let MenuSight { menu: found, place, coming, left, wheel_near, row_near } = look;
+        let MenuSight { menu: found, place, coming, left, wheel_near, row_near, taller } = look;
         self.last_frame = Some(now);
+        // Twice running, as for a menu: one picture of it sliding or fading in says little.
+        self.otherwise = if taller.is_some_and(|t| t != self.taller) { self.otherwise + 1 } else { 0 };
+        if self.otherwise >= LOOKS_TO_OPEN {
+            self.taller = !self.taller;
+            self.otherwise = 0;
+        }
         if let Some(tried) = self.tried.as_mut() {
             tried.looks += 1;
             if let Some(near) = wheel_near.filter(|n| tried.wheel.is_none_or(|w| n.1.of() > w.1.of())) {

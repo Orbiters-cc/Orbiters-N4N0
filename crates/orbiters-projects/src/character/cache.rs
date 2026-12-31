@@ -37,6 +37,9 @@ struct Header {
     asked: Vec<Asked>,
     /// The parts that were read though they are off.
     on: BTreeSet<String>,
+    /// How much of each shape was wanted, where that is not as in the game.
+    #[serde(default)]
+    shapes: Set,
     listed: Vec<Listed>,
     /// How many bytes of [`Binds`] follow the character.
     binds: usize,
@@ -201,10 +204,10 @@ fn character(f: &mut File, size: usize, limits: &Limits) -> Option<Character> {
     Character::read(&bytes).ok()
 }
 
-/// (With parts that are off it is another file: what is read without them stays.)
+/// (With parts that are off, or shapes set by hand, it is another file: what is read without them stays.)
 pub(super) fn path(s: &Source, wearing: &Wearing) -> PathBuf {
     let key = crate::scene::model::xxh64(&serde_json::to_vec(s).unwrap_or_default(), 0);
-    let more = if wearing.on.is_empty() { "" } else { "-more" };
+    let more = if wearing.on.is_empty() && wearing.shapes.is_empty() { "" } else { "-more" };
     crate::scene::cache_root().join("characters").join("files").join(format!("{key:016x}{more}.orb"))
 }
 
@@ -255,9 +258,9 @@ pub(super) fn files_now(s: &Source, wearing: &Wearing) -> Option<u64> {
 }
 
 impl Header {
-    /// It is of the parts that are wanted, and of the game as it is.
+    /// It is of the parts and the shapes that are wanted, and of the game as it is.
     fn is_worn(&self, wearing: &Wearing) -> bool {
-        self.on == wearing.on && answers(&self.asked, wearing).iter().zip(&self.asked).all(|(now, a)| *now == a.yes)
+        self.on == wearing.on && self.shapes == wearing.shapes && answers(&self.asked, wearing).iter().zip(&self.asked).all(|(now, a)| *now == a.yes)
     }
 }
 
@@ -377,6 +380,7 @@ fn write(of: Of, c: &Character, deps: Vec<(PathBuf, Option<Stamp>)>, parts: Part
         meshes: parts.meshes,
         asked: of.asked,
         on: of.wearing.on,
+        shapes: of.wearing.shapes,
         listed: of.listed,
         binds: binds.len(),
     })?;

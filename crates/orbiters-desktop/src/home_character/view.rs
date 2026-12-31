@@ -22,6 +22,7 @@ use orbiters_character::notice::{Face, Notice};
 use orbiters_character::measure::Missing;
 use orbiters_character::player::Player;
 use orbiters_character::rig::Part;
+use orbiters_character::stage::bend::{Bendable, Bent};
 use orbiters_character::stage::{Area, Clothes, Pipes, Shot, Sight, Stage};
 use orbiters_character::touch::Hit;
 use orbiters_core::locks::*;
@@ -641,6 +642,23 @@ impl View {
     /// Counted up with each avatar that came to stand there.
     pub fn came(&self) -> u32 {
         self.came
+    }
+
+    /// What makes a shape of the one that stands there for the graphics card, on a worker. None: none stands there that is to be moved;
+    /// none in it: this one cannot be moved so.
+    pub fn bendable(&self) -> Option<Option<(Bendable, Handles)>> {
+        let made = self.made.as_ref().filter(|m| !m.old)?;
+        Some(made.stage.bendable().zip(self.gpu.clone()))
+    }
+
+    /// So much of these is on it from the next picture on. `fresh`: they were not on it before. `false`: the graphics card does not do it.
+    pub fn bend(&mut self, bent: &[Bent], weight: f32, fresh: bool) -> bool {
+        let (Some(made), Some(gpu)) = (&mut self.made, &self.gpu) else { return false };
+        if fresh {
+            bent.iter().for_each(|b| made.stage.makes_room(b));
+        }
+        made.drawn = None;
+        bent.iter().all(|b| b.to(&gpu.device, &gpu.queue, weight))
     }
 
     /// It may go out, and that takes a moment yet: it shows at once that it heard.

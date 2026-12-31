@@ -852,6 +852,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             "--act" => avatar.act = Some(it.next().context("--act <animation>")?.clone()),
             "--captures" => avatar.captures = Some(it.next().context("--captures <folder>")?.into()),
             "--moving-background" => avatar.moving = true,
+            "--bend" => avatar.bend = it.next().context("--bend <corners>")?.parse()?,
             "--appearance" => appearance = it.next().and_then(|l| crate::appearance::parse(l)).context("--appearance <theme or palette>")?,
             "--surfaces" => of_surfaces = Some(it.next().context("--surfaces <frames>:<elements>/...")?.clone()),
             "--glass" => of_glass = Some(it.next().context("--glass <looks>")?.clone()),

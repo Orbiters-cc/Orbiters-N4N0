@@ -1,0 +1,12 @@
+{
+  "Body shapes": "体型",
+  "Only changes how N4N0 shows your avatar, not how VRChat does.": "只改变 N4N0 中显示的虚拟形象，不会改变它在 VRChat 中的样子。",
+  "Your avatar changes once you let go of the slider.": "松开滑块后，虚拟形象才会改变。",
+  "Search shapes": "搜索形状",
+  "Reading the shapes from your Unity project…": "正在从你的 Unity 项目读取形状…",
+  "This avatar's Unity project isn't on this computer, so its shapes can't be changed here.": "这台电脑上没有这个虚拟形象的 Unity 项目，因此无法在这里更改它的形状。",
+  "The shapes couldn't be read from the Unity project.": "无法从 Unity 项目读取形状。",
+  "This avatar has no shapes you can change.": "这个虚拟形象没有可更改的形状。",
+  "No shape has that name.": "没有叫这个名字的形状。",
+  "Undo this change": "撤销此更改"
+}

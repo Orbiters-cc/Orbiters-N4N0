@@ -34,6 +34,7 @@ pub(crate) mod feedback;
 pub mod arranged;
 mod bar;
 pub mod clothes;
+mod shapes;
 pub mod copies;
 mod counted;
 mod elsewhere_line;
@@ -292,7 +293,7 @@ impl State {
         let before = self.standing.take();
         if !self.itself() {
             figure::open(ui.ctx(), false);
-            self.clothes.close(&mut self.character);
+            self.clothes.leave(&mut self.character);
             self.character.no_door(ctl);
             return;
         }
@@ -364,7 +365,7 @@ impl State {
         self.standing = place.or(before.map(|b| b.0)).filter(|_| moved > 0.004).map(|at| (at, moved));
         if place.is_none() || away {
             figure::open(&ctx, false);
-            self.clothes.close(&mut self.character);
+            self.clothes.leave(&mut self.character);
         }
     }
 
@@ -568,6 +569,7 @@ impl State {
         if let Some(avatars) = self.avatars.as_mut() {
             avatars.release_pictures();
         }
+        self.clothes.leave(&mut self.character);
         self.music.stop();
         self.launcher.left();
         if let Some(host) = self.host.as_mut() {
@@ -895,7 +897,7 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
                 figure::force(ui, cx, at.lane, end + 8.0, moved);
             }
             figure::open(&ctx, false);
-            clothes.close(character);
+            clothes.leave(character);
         } else {
             counted::stands(cx.snap, character.playing(&cx.snap.settings.home));
             still.show(ui, cx, at.lane, moved);

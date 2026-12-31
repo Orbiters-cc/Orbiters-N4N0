@@ -4,6 +4,7 @@
 //! While a game runs ([`Ask::Game`]) it stays on the taskbar and knows nothing of the windows, the keys and the pointer ([`desk::Call`]).
 //! What is pressed on it still reaches it, through a window of its own that has the figure's shape ([`touch`]) and nothing to see.
 pub mod desk;
+mod lift;
 mod touch;
 
 use crate::SIZES;
@@ -11,6 +12,7 @@ use crate::buddy::{Buddy, FADES};
 use crate::draw::{Blit, Card, Figure, LONGEST, Seen, extent, lit, shot};
 use crate::world::{P, Place, Size, p};
 use desk::{Desk, Full, Moves, wide};
+use lift::Lift;
 use orbiters_character::format::Character;
 use std::cell::RefCell;
 use std::mem::{size_of, zeroed};
@@ -381,6 +383,8 @@ impl App {
     fn take(&mut self) {
         let Some(read) = self.reading.as_ref().and_then(|(rx, _)| rx.try_recv().ok()) else { return };
         self.reading = None;
+        // (Until everything of it is there.)
+        let _lift = Lift::new();
         let made = read.and_then(|(c, hidden)| Picture::new(self.w, &c, hidden));
         match made {
             Ok(p) => {
@@ -403,7 +407,10 @@ impl App {
     }
     /// Nothing of it stays on the graphics card.
     fn let_go(&mut self) {
-        self.picture = None;
+        if self.picture.is_some() {
+            let _lift = Lift::new();
+            self.picture = None;
+        }
         self.seen = Seen::default();
         if let Some((_, stop)) = self.reading.take() {
             stop.store(true, Ordering::Relaxed);
@@ -834,11 +841,15 @@ impl App {
     }
     /// The picture of this moment with its clearness, for a rehearsal.
     pub fn taken(&mut self) -> Option<Vec<u8>> {
+        let there = self.there * self.stands;
         let (b, q) = (self.buddy.as_ref()?, self.picture.as_mut()?);
         let (_, s) = shot(b.drawn(), b.base(), q.figure.player.rig.body.height);
         let light = lit(&q.figure.light, b.grounded());
         let f = &mut q.figure;
-        f.stage.taken(&q.card.device, &q.card.queue, &f.player, &light, &s)
+        let mut taken = f.stage.taken(&q.card.device, &q.card.queue, &f.player, &light, &s)?;
+        // (The window has it as faded as it is drawn there.)
+        taken.iter_mut().for_each(|c| *c = (f32::from(*c) * there) as u8);
+        Some(taken)
     }
     /// Where it is pressed beside a game, and its window, for a rehearsal.
     pub fn touched(&self) -> Option<HWND> {

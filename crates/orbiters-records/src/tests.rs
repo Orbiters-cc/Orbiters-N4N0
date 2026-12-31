@@ -108,7 +108,7 @@ fn json_histories_keep_local_progress_and_merge_one_play_once() -> anyhow::Resul
     let mut db = Connection::open_in_memory()?;
     db.execute_batch(include_str!("../../orbiters-core/src/history_store/schema.sql"))?;
     setup(&mut db)?;
-    crate::library::publish(&mut db, &visits, &videos, None)?;
+    crate::library::publish(&mut db, &visits, &videos, None, None)?;
     let delta = crate::library::read(&db, 0)?;
     let mut local = visited::History::default();
     let mut local_videos = video_history::History::default();
@@ -175,7 +175,7 @@ fn social_activity_survives_replay_without_messages_or_pending_actions() -> anyh
     let mut db = Connection::open_in_memory()?;
     db.execute_batch(include_str!("../../orbiters-core/src/history_store/schema.sql"))?;
     setup(&mut db)?;
-    crate::library::publish(&mut db, &Default::default(), &Default::default(), Some(&input))?;
+    crate::library::publish(&mut db, &Default::default(), &Default::default(), Some(&input), None)?;
     let delta = crate::library::read(&db, 0)?;
     let mut out = Log::new("usr_me");
     assert!(delta.merge_activity(&mut out));
@@ -371,7 +371,7 @@ fn an_older_activity_batch_preserves_a_return_already_seen_here() -> anyhow::Res
     remote.saw(id, at(1,1));
     remote.saw(id, at(10,2));
     let mut db=review_db()?;
-    crate::library::publish(&mut db, &Default::default(), &Default::default(), Some(&remote))?;
+    crate::library::publish(&mut db, &Default::default(), &Default::default(), Some(&remote), None)?;
     let delta = crate::library::read(&db, 0)?;
     assert!(delta.merge_activity(&mut local));
     assert_eq!(local.places[id].iter().map(|v| v.at).collect::<Vec<_>>(),[1,10,20]);
@@ -518,7 +518,7 @@ fn only_the_rolling_place_cache_is_bounded_on_both_sides() -> anyhow::Result<()>
         a.execute("INSERT INTO places VALUES(1,?,0,?,1,'World')", rusqlite::params![i, loc])?;
         log.saw(id, Visit { at: i, together: false, seen: Seen::List, place: orbiters_core::launcher_feed::place(&loc, "World").unwrap() });
         if i % 30 == 0 {
-            crate::library::publish(&mut a, &Default::default(), &Default::default(), Some(&log))?;
+            crate::library::publish(&mut a, &Default::default(), &Default::default(), Some(&log), None)?;
             pull_all(&a, &mut b, "a")?;
         }
     }
@@ -1197,4 +1197,322 @@ fn set_up_before_each_page() -> anyhow::Result<()> {
     drop(db);
     std::fs::remove_dir_all(&dir)?;
     Ok(())
+}
+
+/// What the watcher hands over since its last pass leaves the store as a whole pass does, whatever changed in between: here, in what the log
+/// let go, on another computer (deletions too), or the store itself put back. And one friend who moves costs a few rows, also with two
+/// computers that saw the same visits: each whole pass put the places let go for newer ones back, and let them go again.
+#[test]
+fn what_is_new_since_the_last_pass_ends_as_a_whole_pass() -> anyhow::Result<()> {
+    use orbiters_core::{launcher_feed::place, social::*, video_history as video, visited};
+    let person = |p: u64| format!("usr_{p:08x}-0000-4000-8000-000000000000");
+    let world = |w: u64| format!("wrld_{w:08x}-0000-4000-8000-000000000000");
+    let saw = |log: &mut Log, (p, n, late): (u64, u64, i64)| {
+        log.saw(&person(p), Visit { at: 1_000_000 + n as i64 * 20_000 + late, together: false, seen: Seen::List, place: place(&format!("{}:{n}", world(n % 7)), "World").unwrap() })
+    };
+    let play = |n: u64, last: u64, plays: u64| -> video::Played {
+        serde_json::from_value(serde_json::json!({"url": format!("https://example.test/{n}"), "first": 1, "last": last, "plays": plays})).unwrap()
+    };
+    let rows = |db: &Connection| -> anyhow::Result<Vec<String>> {
+        let sql = "SELECT 'log '||json_array(kind,k,v,rev) FROM device_changes UNION ALL SELECT json_array(person,event,activity) FROM device_social \
+            UNION ALL SELECT json_array(world,at,name,instance) FROM device_visits UNION ALL SELECT json_array(canonical,played) FROM device_plays ORDER BY 1";
+        Ok(db.prepare(sql)?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
+    };
+    let mut seed = 7u64;
+    let mut dice = move |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % n
+    };
+    let (mut whole, mut since, mut other) = (review_db()?, review_db()?, review_db()?);
+    let (mut worlds, mut videos, mut given) = (visited::History::default(), video::History::default(), None);
+    let (mut log, mut theirs) = (Log::new("usr_me"), Log::new("usr_me"));
+    // Both computers saw the same visits, three seconds apart: more than a friend's places hold.
+    for (p, n) in (0..3).flat_map(|p| (0..70).map(move |n| (p, n))) {
+        saw(&mut log, (p, n, 0));
+        saw(&mut theirs, (p, n, 3));
+    }
+    for step in 0..400u64 {
+        for _ in 0..dice(4) {
+            let (p, n) = (dice(4), dice(70 + step / 4));
+            let of_theirs = dice(3) == 0;
+            let to = if of_theirs { &mut theirs } else { &mut log };
+            match dice(6) {
+                0 => _ = saw(to, (p, 70 + step, dice(9) as i64)),
+                1 => _ = saw(to, (p, n, dice(9) as i64)),
+                2 => _ = to.name(&person(p), &format!("Name {n}")),
+                3 => _ = to.watched(&person(p), SeenVideo { at: n as i64 * 20_000, url: format!("https://example.test/{n}"), world: "World".into(), exact: true }),
+                4 => _ = to.add(&person(p), Entry { id: format!("not_{n}"), at: n as i64, way: Way::In, kind: Kind::Boop { emoji: None } }),
+                _ => {
+                    worlds.merge_visit(&world(n), n, if dice(2) == 0 { "" } else { "World" }, if dice(2) == 0 { "" } else { "1~region(eu)" });
+                    videos.merge_plays(&[play(n % 9, step / 40, dice(9))]);
+                }
+            }
+        }
+        match dice(12) {
+            // The log lets a friend go.
+            0 => {
+                let (gone, before) = (person(dice(4)), std::mem::replace(&mut log, Log::new("usr_me")));
+                before.places.iter().filter(|(p, _)| **p != gone).for_each(|(p, v)| _ = log.merge_visits(p, v.clone()));
+                before.names.iter().filter(|(p, _)| **p != gone).for_each(|(p, n)| _ = log.name(p, n));
+            }
+            1 => _ = other.execute("DELETE FROM device_social WHERE rowid%11=?", [dice(11) as i64])?,
+            2 => _ = other.execute("DELETE FROM device_visits WHERE rowid%11=?", [dice(11) as i64])?,
+            3..=5 => {
+                let mut played = video::History::default();
+                played.merge_plays(&[play(dice(9), step / 40, dice(9))]);
+                crate::library::publish(&mut other, &Default::default(), &played, Some(&theirs), None)?;
+            }
+            // Put back from a backup of before: what was given is not there.
+            6 => for db in [&whole, &since] {
+                db.execute_batch("DELETE FROM device_social WHERE CAST(substr(event,3) AS INTEGER)/20000%5=0; UPDATE device_given SET mark='before'")?;
+            },
+            _ => {}
+        }
+        if dice(3) == 0 {
+            pull_all(&other, &mut whole, "other")?;
+            pull_all(&other, &mut since, "other")?;
+        }
+        crate::library::publish(&mut whole, &worlds, &videos, Some(&log), None)?;
+        given = Some(crate::library::publish(&mut since, &worlds, &videos, Some(&log), given.take())?);
+        let (a, b) = (rows(&whole)?, rows(&since)?);
+        assert!(a == b, "step {step}, whole {:?}, since {:?}", a.iter().find(|r| !b.contains(r)), b.iter().find(|r| !a.contains(r)));
+    }
+    // Again a night both saw, and then one visit.
+    for (p, n) in (0..3).flat_map(|p| (800..870).map(move |n| (p, n))) {
+        saw(&mut log, (p, n, 0));
+        saw(&mut theirs, (p, n, 3));
+    }
+    crate::library::publish(&mut other, &Default::default(), &Default::default(), Some(&theirs), None)?;
+    for db in [&mut whole, &mut since] {
+        pull_all(&other, db, "other")?;
+    }
+    crate::library::publish(&mut whole, &worlds, &videos, Some(&log), None)?;
+    given = Some(crate::library::publish(&mut since, &worlds, &videos, Some(&log), given.take())?);
+    let changed = |db: &Connection| db.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0));
+    let (all, new) = (changed(&whole)?, changed(&since)?);
+    assert!(saw(&mut log, (0, 900, 0)));
+    crate::library::publish(&mut whole, &worlds, &videos, Some(&log), None)?;
+    crate::library::publish(&mut since, &worlds, &videos, Some(&log), given)?;
+    assert!(rows(&whole)? == rows(&since)?);
+    let (all, new) = (changed(&whole)? - all, changed(&since)? - new);
+    assert!(new <= 12 && all > 100, "{new} rows changed for one visit, {all} by a whole pass");
+    Ok(())
+}
+
+/// A store put back to before the last pass gets again what that pass gave it, once another table has brought its numbers up to where they
+/// were: put back before the watermark's next turn, after it, or with the watermark's file.
+#[test]
+fn a_store_put_back_to_before_the_last_pass_is_given_it_again() -> anyhow::Result<()> {
+    use orbiters_core::social::Log;
+    let friend = "usr_00000000-0000-0000-0000-000000000123";
+    for (turn, watermark) in [(false, false), (true, false), (true, true)] {
+        let dir = tmp(&format!("put-back-{turn}-{watermark}"));
+        let (path, mark, saved) = (dir.join("history.sqlite3"), dir.join("history.device-watermark"), dir.join("saved.sqlite3"));
+        let mut db = history_store::open(&path)?;
+        setup(&mut db)?;
+        let mut log = Log::new("usr_me");
+        let given = crate::library::publish(&mut db, &Default::default(), &Default::default(), Some(&log), None)?;
+        setup(&mut db)?;
+        db.execute("VACUUM INTO ?", [saved.to_string_lossy()])?;
+        let old = std::fs::read(&mark)?;
+        log.name(friend, "Moon");
+        let given = crate::library::publish(&mut db, &Default::default(), &Default::default(), Some(&log), Some(given))?;
+        if turn {
+            setup(&mut db)?;
+        }
+        drop(db);
+        for x in ["sqlite3-wal", "sqlite3-shm"] {
+            let _ = std::fs::remove_file(dir.join(format!("history.{x}")));
+        }
+        std::fs::copy(&saved, &path)?;
+        if watermark {
+            std::fs::write(&mark, old)?;
+        }
+        let mut db = history_store::open(&path)?;
+        db.execute_batch("INSERT INTO stays VALUES(1,'w',0,1,'W','1'),(2,'w',0,1,'W','1')")?;
+        setup(&mut db)?;
+        crate::library::publish(&mut db, &Default::default(), &Default::default(), Some(&log), Some(given))?;
+        let n: i64 = db.query_row("SELECT count(*) FROM device_social", [], |r| r.get(0))?;
+        assert_eq!(n, 1, "the watermark had its turn {turn}, was put back {watermark}");
+        drop(db);
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
+/// The watcher's own beat: a row taken from the store unseen comes back with a whole pass alone. A longer file is none; the setting off and on,
+/// another account and back, and a shorter file are.
+#[test]
+fn the_watcher_gives_everything_again_after_a_doubt_and_not_for_a_longer_file() -> anyhow::Result<()> {
+    use orbiters_core::{paths, social, visited};
+    let dir = tmp("watcher");
+    // This crate's one test that asks for the app's own folders.
+    paths::set_roots(paths::Roots { config: dir.join("config"), local_data: dir.join("local"), cache: dir.join("cache"), documents: dir.join("documents") })?;
+    let [a, b] = [1, 2].map(|n| format!("usr_00000000-0000-0000-0000-00000000000{n}"));
+    let mut log = social::Log::new(&a);
+    log.name("usr_00000000-0000-0000-0000-000000000123", "Moon");
+    social::save(&social::file(&a), &log)?;
+    let worlds = |visits: u64| {
+        let mut worlds = visited::History::default();
+        (0..visits).for_each(|at| _ = worlds.merge_visit("wrld_00000000-0000-0000-0000-000000000001", at, "World", ""));
+        worlds.save(&visited::history_file())
+    };
+    worlds(20)?;
+    let mut watcher = crate::library::Watcher::default();
+    // Two answers: the first may be of a pass that began before what the test changed.
+    let mut beat = |account: &str, single: bool| {
+        let mut answers = 0;
+        for _ in 0..6000 {
+            answers += watcher.poll(account, single).is_some() as u32;
+            if answers == 2 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("no pass ended");
+    };
+    let there = || -> anyhow::Result<bool> { Ok(history_store::open_account(&a)?.query_row("SELECT EXISTS(SELECT 1 FROM device_social)", [], |r| r.get(0))?) };
+    let take = || -> anyhow::Result<()> {
+        history_store::open_account(&a)?.execute_batch("BEGIN IMMEDIATE; UPDATE device_stream SET applying=1; DELETE FROM device_social; UPDATE device_stream SET applying=0; COMMIT")?;
+        Ok(())
+    };
+    beat(&a, true);
+    assert!(there()?);
+    take()?;
+    worlds(30)?;
+    beat(&a, true);
+    assert!(!there()?, "a longer file gave everything again");
+    beat(&a, false);
+    assert!(there()?, "the setting off");
+    take()?;
+    beat(&a, true);
+    assert!(there()?, "the setting on");
+    take()?;
+    beat(&b, true);
+    beat(&a, true);
+    assert!(there()?, "another account and back");
+    take()?;
+    worlds(10)?;
+    beat(&a, true);
+    assert!(there()?, "a shorter file");
+    // (A pass may still run in its thread.)
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+/// 10WH: a pass of the watcher after one friend moved, on made-up logs in a folder of its own: its time by part, the rows it changed and what
+/// it wrote to the disk. `both`: a second computer saw the same visits three seconds later, and the two have copied each other.
+/// `cargo test --release -p orbiters-records --lib a_pass_after_one_friend_moved -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn a_pass_after_one_friend_moved() -> anyhow::Result<()> {
+    use orbiters_core::{launcher_feed::place, social::{self, *}, video_history as video, visited};
+    use std::time::Instant;
+    let me = "usr_00000000-0000-0000-0000-000000000001";
+    let person = |p: usize| format!("usr_{p:08x}-0000-4000-8000-000000000000");
+    let at = |p: usize, v: usize| 1_790_000_000 + (p * 7 + v * 5400) as i64;
+    let visit = |p: usize, v: usize, late: i64| {
+        let loc = format!("wrld_{:08x}-0000-4000-8000-000000000000:{:05}~hidden({})~region(eu)", (p * 31 + v) % 5000, v, person(p));
+        Visit { at: at(p, v) + late, together: false, seen: Seen::List, place: place(&loc, "A made-up world to meet in").unwrap() }
+    };
+    let changes = |db: &Connection| db.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0));
+    for (people, both) in [(300, false), (300, true), (1000, false), (1000, true), (3000, false)] {
+        let dir = tmp(&format!("pass-{people}-{both}"));
+        let path = social::file_in(&dir, me);
+        std::fs::create_dir_all(path.parent().unwrap())?;
+        let files = [dir.join("worlds.json"), dir.join("videos.json"), social::journal_file(&path), path.clone()];
+        // The person's own two libraries: 1,500 worlds of 4 visits and 1,000 videos.
+        let (mut worlds, mut videos) = (visited::History::default(), video::History::default());
+        for w in 0..6000u64 {
+            worlds.merge_visit(&format!("wrld_{:08x}-0000-4000-8000-000000000000", w % 1500), 1_780_000_000 + w * 3000, "A made-up world", &format!("{w}~region(eu)"));
+        }
+        let plays: Vec<video::Played> = (0..1000u64)
+            .map(|n| serde_json::from_value(serde_json::json!({"url": format!("https://example.test/watch/{n}"), "title": "A made-up video", "first": 1_780_000_000 + n, "last": 1_780_000_000 + n * 60, "world": "A made-up world"})))
+            .collect::<Result<_, _>>()?;
+        videos.merge_plays(&plays);
+        worlds.save(&files[0])?;
+        videos.save(&files[1])?;
+        let fill = |late: i64| {
+            let mut log = Log::new(me);
+            for p in 0..people {
+                log.name(&person(p), &format!("Made up {p}"));
+                log.merge_visits(&person(p), (0..PLACES_KEPT).map(|v| visit(p, v, late)).collect());
+                for n in 0..5 {
+                    log.watched(&person(p), SeenVideo { at: at(p, n * 9), url: format!("https://example.test/watch/{}", p + n), world: "A made-up world".into(), exact: true });
+                    log.add(&person(p), Entry { id: format!("not_{p}_{n}"), at: at(p, n), way: Way::In, kind: Kind::Boop { emoji: None } });
+                }
+            }
+            log
+        };
+        let mut log = fill(0);
+        let mut given = None;
+        let mut db = history_store::open(&dir.join("a.sqlite3"))?;
+        setup(&mut db)?;
+        let mut after = 0;
+        if both {
+            let mut other = history_store::open(&dir.join("b.sqlite3"))?;
+            setup(&mut other)?;
+            crate::library::publish(&mut other, &Default::default(), &Default::default(), Some(&fill(3)), None)?;
+            crate::library::publish(&mut db, &worlds, &videos, Some(&log), None)?;
+            pull_all(&other, &mut db, "b")?;
+        }
+        // Until the log and the store have nothing new for each other, as the app's turns go.
+        for _ in 0..5 {
+            given = Some(crate::library::publish(&mut db, &worlds, &videos, Some(&log), given.take())?);
+            let mut learnt = false;
+            loop {
+                let delta = crate::library::read(&db, after)?;
+                if delta.next == after {
+                    break;
+                }
+                after = delta.next;
+                learnt |= delta.merge_activity(&mut log);
+            }
+            if !learnt {
+                break;
+            }
+        }
+        social::save(&path, &log)?;
+        let mut log = social::load(&path, me);
+        for moved in [true, false] {
+            let mut parts: [Vec<f64>; 4] = Default::default();
+            let (mut rows, mut bytes) = (Vec::new(), Vec::new());
+            for n in 0..11 {
+                if moved {
+                    assert!(log.saw(&person(n), visit(n, PLACES_KEPT + n, 0)));
+                    let (result, written) = log.writing(&path).write(&path);
+                    result?;
+                    log.written(written);
+                }
+                db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+                let had = changes(&db)?;
+                let mut t = Instant::now();
+                let mut lap = |i: usize| parts[i].push(std::mem::replace(&mut t, Instant::now()).elapsed().as_secs_f64() * 1e3);
+                setup(&mut db)?;
+                lap(0);
+                let (w, v, friends) = (visited::History::load(&files[0]), video::History::load(&files[1]), social::load(&path, me));
+                lap(1);
+                given = Some(crate::library::publish(&mut db, &w, &v, Some(&friends), given.take())?);
+                lap(2);
+                after = crate::library::read(&db, after)?.next;
+                lap(3);
+                rows.push(changes(&db)? - had);
+                bytes.push(std::fs::metadata(dir.join("a.sqlite3-wal")).map_or(0, |m| m.len()) / 1024);
+            }
+            let mid = |v: &mut Vec<f64>| { v.sort_by(f64::total_cmp); (v[5], v[10]) };
+            let mut whole: Vec<f64> = (0..11).map(|i| parts.iter().map(|p| p[i]).sum()).collect();
+            let held = 6000 + 1000 + friends_rows(&log);
+            let ((all, worst), [s, l, p, r]) = (mid(&mut whole), parts.each_mut().map(|v| mid(v).0));
+            rows.sort();
+            bytes.sort();
+            println!("{people} friends, two computers {both}, one moved {moved}: {held} rows held, {} changed; pass median {all:.1} ms, worst {worst:.1} (set-up {s:.1}, files {l:.1}, store {p:.1}, read {r:.1}); written {} kB, worst {}", rows[5], bytes[5], bytes[10]);
+        }
+        drop(db);
+        std::fs::remove_dir_all(&dir)?;
+    }
+    Ok(())
+}
+
+fn friends_rows(log: &orbiters_core::social::Log) -> usize {
+    log.names.len() + log.places.values().map(Vec::len).sum::<usize>() + log.videos.values().map(Vec::len).sum::<usize>() + log.entries.values().map(Vec::len).sum::<usize>()
 }

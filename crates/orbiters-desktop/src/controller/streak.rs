@@ -146,10 +146,10 @@ fn offline_io(e: &std::io::Error) -> bool {
     matches!(e.raw_os_error(), Some(11001 | 11002 | 10050 | 10051 | 10065)) || matches!(e.kind(), NetworkDown | NetworkUnreachable | HostUnreachable)
 }
 
-/// Whether VRChat gave no answer: not in time, not reached, its servers' own trouble. The person is told where they asked.
+/// Whether VRChat gave no answer: not in time, not reached, its servers' own trouble, or its word to wait (its rate limit). The person is told where they asked.
 pub(crate) fn vrchat_unanswered(e: &anyhow::Error) -> bool {
     use orbiters_core::vrchat_api::Error;
-    matches!(e.downcast_ref::<Error>(), Some(Error::DeadlineExceeded | Error::Unavailable)) || offline(e) || passing(e)
+    matches!(e.downcast_ref::<Error>(), Some(Error::DeadlineExceeded | Error::Unavailable | Error::RateLimited(_))) || offline(e) || passing(e)
 }
 
 /// Whether a request never reached the server, or its answer never came: what waits for the next time says nothing of the server. (A
@@ -173,6 +173,42 @@ pub(crate) fn or_log_unless_passing<T>(result: Result<T, ureq::Error>, what: &'s
     use orbiters_core::app_log::OrLog as _;
     match result {
         Err(e) if passing_ureq(&e) => orbiters_core::log_info!("{what}: {e}", what = orbiters_core::app_log::Word(what), e = e),
+        result => result.or_log(what),
+    }
+}
+
+/// Whether what is fetched to this computer's disk failed for want of Orbiters or the line: [`passing`], where a fault of the disk is an
+/// `io::Error` too and none of that, and a download the line was lost of.
+pub(crate) fn away(e: &anyhow::Error) -> bool {
+    use orbiters_core::transfer::Ended;
+    let has = |what: fn(&(dyn std::error::Error + 'static)) -> bool| e.chain().any(what);
+    let disk = has(|c| c.is::<std::io::Error>()) && !has(|c| c.is::<ureq::Error>()) && !orbiters_core::account::connection_lost(e) && !offline(e);
+    has(|c| matches!(c.downcast_ref(), Some(Ended::Lost { .. }))) || (passing(e) && !disk)
+}
+
+/// Rounds of one thing, minutes apart, of which so many in a row that found Orbiters [`away`] are worth one report.
+pub(crate) struct Rounds {
+    pub(crate) away: u32,
+    pub(crate) said_at: u32,
+}
+
+impl Rounds {
+    /// Whether the round that ended so is to be a report, not a line of the log. (This computer offline never is, as in [`Quiet::warns`].)
+    pub(crate) fn says<T>(&mut self, made: &anyhow::Result<T>) -> bool {
+        self.away = if made.as_ref().is_err_and(|e| away(e) && !offline(e)) { self.away + 1 } else { 0 };
+        match made {
+            Ok(_) => false,
+            Err(e) => !away(e) || self.away == self.said_at,
+        }
+    }
+}
+
+/// [`or_log_unless_passing`] of what is fetched to the disk ([`away`]).
+#[track_caller]
+pub(crate) fn any_or_log_unless_passing<T>(result: anyhow::Result<T>, what: &'static str) {
+    use orbiters_core::app_log::OrLog as _;
+    match result {
+        Err(e) if away(&e) => orbiters_core::log_info!("{what}: {e:#}", what = orbiters_core::app_log::Word(what), e = e),
         result => result.or_log(what),
     }
 }
@@ -343,6 +379,14 @@ mod tests {
         assert_eq!(streak.count(), 1);
     }
 
+    /// 60416: VRChat's rate limit after a few avatars chosen in a minute was a report. An answer that says no is none of these.
+    #[test]
+    fn vrchat_s_word_to_wait_is_no_answer_of_its_own() {
+        use orbiters_core::vrchat_api::Error;
+        assert!(vrchat_unanswered(&Error::RateLimited(Duration::from_secs(9)).into()));
+        assert!(!vrchat_unanswered(&Error::NotFound.into()) && !vrchat_unanswered(&Error::InvalidResponse.into()));
+    }
+
     fn isolated(what: &'static str) -> Quiet {
         Quiet::with_outage(what, Box::leak(Box::new(std::sync::Mutex::new(None))))
     }
@@ -395,6 +439,20 @@ mod tests {
         assert!(!passing(&api(400)) && !passing(&api(403)) && !passing(&api(500)));
         assert!(!passing(&ureq::Error::StatusCode(404).into()));
         assert!(!passing(&anyhow::anyhow!("an answer that could not be read")));
+    }
+
+    /// The light copies: Orbiters away is a report once it was so in every round, a fault of this computer's disk at once.
+    #[test]
+    fn a_disk_s_fault_is_said_at_once_and_orbiters_away_after_all_rounds() {
+        use std::io::ErrorKind::*;
+        let io = |kind: std::io::ErrorKind| anyhow::Error::from(std::io::Error::from(kind));
+        let lost = || anyhow::Error::from(orbiters_core::transfer::Ended::Lost { kept: false });
+        assert!(away(&api(503)) && away(&io(TimedOut)) && away(&ureq::Error::Io(PermissionDenied.into()).into()) && away(&lost()));
+        assert!(!away(&io(PermissionDenied)) && !away(&io(StorageFull)) && !away(&io(NotFound)) && !away(&api(500)));
+        let mut rounds = Rounds { away: 0, said_at: 3 };
+        let mut says = |e: anyhow::Error| rounds.says(&Err::<(), _>(e));
+        assert_eq!([says(api(503)), says(io(PermissionDenied)), says(api(503)), says(lost()), says(api(502)), says(api(502))], [false, true, false, false, true, false]);
+        assert!(![0; 4].map(|_| says(ureq::Error::HostNotFound.into())).contains(&true), "offline");
     }
 
     /// Production 12-12..12-14 (issues cycle 2): 78 reports from 15 accounts were a computer offline, a timeout or Orbiters

@@ -17,7 +17,7 @@ use orbiters_i18n::{tr, tr_n};
 use orbiters_ui::anim::{self, Spring};
 use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
-use orbiters_ui::widgets::{self, Button, Size, Variant};
+use orbiters_ui::widgets::{self, Button, IconButton, Size, Variant};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -327,12 +327,20 @@ fn choice_id() -> Id {
 
 /// Home's compact tile.
 pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+    tile(ui, cx, index, rect, false);
+}
+
+/// The same in `rect`, among the panels of Home somebody arranged: where it is narrow its buttons are their signs alone.
+pub fn card_in(ui: &mut Ui, cx: &mut Cx, index: usize, rect: Rect) {
+    tile(ui, cx, index, rect, rect.width() < 560.0);
+}
+
+fn tile(ui: &mut Ui, cx: &mut Cx, index: usize, rect: Rect, narrow: bool) {
     let ctx = ui.ctx().clone();
     let status = cx.snap.quick_clean.clone();
     // Measured once when the tile first shows (a walk of the folders: never on every frame).
     ensure_measured(&ctx, &cx.ctl, &status);
-    let w = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
     let (rect, alpha) = super::entering(ui, cx, index, rect);
     let mut p = ui.painter().clone();
     p.multiply_opacity(alpha);
@@ -343,16 +351,20 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
     // The buttons first: the words get what is left.
     let mut x = rect.right() - 12.0;
     let move_button = Button::new(tr("Move VRC pics…")).icon(icons::FOLDER_OPEN).variant(Variant::Ghost).size(Size::Sm).id_salt("home-move-pictures").hint(tr("Moves VRChat's pictures to another folder: none is ever deleted"));
-    let mw = move_button.desired_width(ui);
+    let mw = if narrow { 32.0 } else { move_button.desired_width(ui) };
     x -= mw;
-    if move_button.show_at(ui, Rect::from_min_size(pos2(x, rect.center().y - 16.0), vec2(mw, 32.0))).clicked() {
+    let at = Rect::from_min_size(pos2(x, rect.center().y - 16.0), vec2(mw, 32.0));
+    let moves = if narrow { IconButton::new(icons::FOLDER_OPEN, orbiters_i18n::mark("Move VRC pics…")).size(32.0, 15.0).id_salt("home-move-pictures").show_at(ui, at) } else { move_button.show_at(ui, at) };
+    if moves.clicked() {
         ctx.data_mut(|d| d.insert_temp(dialog_id(), Dialog::Move));
     }
     let busy = matches!(status.state, State::Measuring | State::Cleaning);
     let clean_button = Button::new(tr("Quick clean…")).icon(icons::BROOM).variant(Variant::Secondary).size(Size::Sm).enabled(!busy).id_salt("home-quick-clean");
-    let cw = clean_button.desired_width(ui);
+    let cw = if narrow { 32.0 } else { clean_button.desired_width(ui) };
     x -= cw + 8.0;
-    if clean_button.show_at(ui, Rect::from_min_size(pos2(x, rect.center().y - 16.0), vec2(cw, 32.0))).clicked() {
+    let at = Rect::from_min_size(pos2(x, rect.center().y - 16.0), vec2(cw, 32.0));
+    let cleans = if narrow { IconButton::new(icons::BROOM, orbiters_i18n::mark("Quick clean…")).size(32.0, 15.0).id_salt("home-quick-clean").show_at(ui, at) } else { clean_button.show_at(ui, at) };
+    if cleans.clicked() && !busy {
         close_title_popup(&ctx);
         ctx.data_mut(|d| d.insert_temp(dialog_id(), Dialog::Clean));
     }

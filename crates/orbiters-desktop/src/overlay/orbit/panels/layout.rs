@@ -347,6 +347,12 @@ pub enum Look {
     PeekWord,
     /// The head's way to VRChat's own menus: a round button beside its close.
     HeadPeek,
+    /// All tools' way to arrange it, in its head.
+    HeadArrange,
+    /// While it is arranged: the look, Undo and Done there, with their words or their signs alone.
+    HeadDo { does: ArrangeDo, named: bool },
+    /// A part of a widget of an arranged All tools ([`super::all_tools`]).
+    Widget(all_tools::Piece),
     /// Free space shortcut pill floating above the page's top-right edge beside the status chip (`Zone::SheetCorner`).
     /// `compact` draws the broom icon alone (when nothing is freeable or the line is narrow).
     FreeSpacePill { compact: bool },
@@ -683,7 +689,11 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
                 out.push(Item { action: Action::Peek, rect: head.peek, look: Look::HeadPeek });
             }
             // All tools' corner (batch 1201 C), laid before the head's tabs go into the list.
-            let corner = if facts.sheet == Some(Sheet::All) { corner_items(facts, &head) } else { Vec::new() };
+            let corner = match facts.sheet {
+                Some(Sheet::All) => corner_items(facts, &head),
+                Some(Sheet::Arrange) => arrange_ways(facts, &head),
+                _ => Vec::new(),
+            };
             out.extend(head.tabs);
             // While a recording runs, its Stop on every sheet's head, laid with the rest of it by measure (Enzo, F13).
             if let Some(rect) = head.stop {
@@ -789,12 +799,50 @@ pub(super) fn corner_laid(facts: &Facts, head: &Head, compact_quit: bool) -> Vec
     };
     // Quit everything (batch 1201 C) left All tools' head for the wing, over its caption (batch 1214 item 22: [`Zone::QmQuit`]).
     let _ = (compact_quit, &font, high);
+    lay(Action::ArrangeTools, Look::HeadArrange, high);
     if !corner_floats(facts) {
-        for (action, look, wide) in corner_pills(facts, (head.end - title_end).max(0.0)) {
+        for (action, look, wide) in corner_pills(facts, (head.end - high - 6.0 - title_end).max(0.0)) {
             lay(action, look, wide);
         }
     }
     out
+}
+
+/// What an arrangement is left and changed by, at the head's end: Done last. Their words; the first two their signs alone where the page's name leaves no more.
+pub(super) fn arrange_ways(facts: &Facts, head: &Head) -> Vec<Item> {
+    let font = head_pill_font(facts);
+    let (top, high) = (head.close.top(), head.close.height());
+    let start = head.title_x + 28.0 + measure(sheet_name(&facts.sheet_title), &head_title_font()) + 12.0;
+    let wide = |does: ArrangeDo, named: bool| if named { (measure(does.words(), &font) + 26.0 + HEAD_PILL_PAD * 2.0).ceil() } else { high };
+    let all = [ArrangeDo::Look, ArrangeDo::Undo, ArrangeDo::Done];
+    let named = head.end - start >= all.iter().map(|d| wide(*d, true) + 6.0).sum::<f32>();
+    let mut end = head.end;
+    all.into_iter().rev().map(|does| {
+        let named = named || does == ArrangeDo::Done;
+        let w = wide(does, named);
+        let rect = r(end - w, top, w, high);
+        end -= w + 6.0;
+        let action = if does == ArrangeDo::Undo && !facts.can_undo { Action::Idle } else { Action::Arranging(does) };
+        Item { action, rect, look: Look::HeadDo { does, named } }
+    }).collect()
+}
+
+impl ArrangeDo {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Look => tr_ctx("menus", "Look"),
+            Self::Undo => tr("Undo"),
+            Self::Done => tr("Done"),
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Look => icons::PALETTE,
+            Self::Undo => icons::ARROW_COUNTER_CLOCKWISE,
+            Self::Done => icons::CHECK,
+        }
+    }
 }
 
 /// What the Free space chip shows when there is something to free (same formatted bytes as the sheet's footer).
@@ -879,10 +927,12 @@ pub fn corner_float_items(facts: &Facts, w: f32, h: f32) -> Vec<Item> {
 
 /// Where what the head says (a status, what is pointed at) must end on All tools: before what its corner keeps in the head.
 pub(super) fn said_end(facts: &Facts, head: &Head) -> f32 {
-    if facts.sheet != Some(Sheet::All) {
-        return head.end;
-    }
-    corner_items(facts, head).iter().map(|i| i.rect.left() - 10.0).fold(head.end, f32::min)
+    let kept = match facts.sheet {
+        Some(Sheet::All) => corner_items(facts, head),
+        Some(Sheet::Arrange) => arrange_ways(facts, head),
+        _ => return head.end,
+    };
+    kept.iter().map(|i| i.rect.left() - 10.0).fold(head.end, f32::min)
 }
 
 /// What the usage pill says: Orbiters' processor share, and its graphics card's when it is known (else the processor alone).
@@ -908,7 +958,7 @@ pub fn playing_link_chip(tile: Rect, facts: &Facts) -> Option<Rect> {
 /// menu's row), Call (N4N0's own menu, and asking N4N0), VRChat cache (Home's card, which SteamVR's dashboard shows), FPS booster
 /// (Settings here, as in the window, and asking N4N0) and Open Orbiters (the tray; SteamVR's dashboard is Home). Enzo, 2026-12-08: Mirror
 /// ("I don't see what it does and nothing happens when you click on it. You can remove it"); N4N0's own menu on the avatar keeps its mirror page.
-pub(super) fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
+pub(in crate::overlay::orbit) fn accessories(facts: &Facts) -> Vec<(Action, &'static str, &'static str)> {
     let mut small: Vec<(Action, &'static str, &'static str)> = Vec::new();
     if facts.can_states {
         small.push((Action::Page(Target::States), icons::BOOKMARKS_SIMPLE, tr("Avatar state")));
@@ -1195,7 +1245,7 @@ pub fn head(facts: &Facts, w: f32) -> Head {
     end -= 6.0;
     let start = back.right() + 6.0;
     // All tools has the tools as large tiles right under its head: its name after the Back.
-    if facts.sheet == Some(Sheet::All) {
+    if matches!(facts.sheet, Some(Sheet::All | Sheet::Arrange)) {
         return Head { back, close, peek, hide_view, small_view, stop, transport: None, tabs: Vec::new(), title_x: back.right() + 8.0, end };
     }
     // ONE row of tabs on every page (Enzo, 2026-11-13: "the page tabs at the top doesn't look the same depending on which page we are on (e.g. youtube vs settings),
@@ -1222,7 +1272,7 @@ pub fn tab_lit(facts: &Facts, action: Action) -> bool {
         return true;
     }
     // (Home is no tool: All tools is one of what it leads to.)
-    if matches!(facts.sheet, Some(Sheet::FreeSpace | Sheet::Problem | Sheet::Launcher)) {
+    if matches!(facts.sheet, Some(Sheet::FreeSpace | Sheet::Problem | Sheet::Launcher | Sheet::Arrange)) {
         return false;
     }
     let a_tools_page = facts.sheet.is_some() && !HEAD_TOOLS.iter().any(|t| tool_is_open(facts, t.0));
@@ -1402,61 +1452,64 @@ pub fn sheet_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
     items
 }
 
+/// All tools as it comes, which nobody arranged.
+pub(super) fn usual_tools(facts: &Facts) -> Vec<Item> {
+    // A little less air between its rows than at first: the accessories' rows take it, for two whole lines of what each does at a size that reads (round 18's judges).
+    let (x0, y0, gap) = (24.0, 8.0, 10.0);
+    let width = 1024.0 - x0 * 2.0;
+    // Who comes here has the main features on the wing already, and came for the rest: those have real room and say what they do. The main features stay the largest.
+    let small = accessories(facts);
+    // Worlds in 3D leads (round 15's judges, mockup-opus-1): the first row taller, what plays in a row of its own controls under its timeline, all of them still
+    // there (request 10).
+    // What plays a little taller for its row of real buttons, the accessories taller for their larger words (round 16's judges).
+    // The first row taller, for its cards' larger words (round 17's judges: Instances' about 10 px).
+    let (first_h, second_h) = (182.0, 172.0);
+    // One grid for both their rows: four columns on a screen, a short last row ending where its tiles do, so every edge stays on the grid (round 18's judges:
+    // three tiles under four, no column lining up). None takes two columns: an accessory would then be larger than a main feature. A headset's many: two
+    // even rows.
+    // Social is a live tile two columns wide down all their rows (batch 1202: its friends' faces want the room); the accessories fill
+    // the columns after it, two rows of them, three past eight (a headset's nine: each keeps the width its words need in every language).
+    let small_rows_n = if small.len() <= 8 { 2 } else { 3 };
+    let per_row = small.len().div_ceil(small_rows_n).max(1);
+    let small_rows = small_rows_n as f32;
+    let small_gap = 8.0;
+    let small_h = (576.0 - y0 * 2.0 - gap * 2.0 - first_h - second_h - gap - (small_rows - 1.0) * small_gap) / small_rows;
+    // Worlds in 3D largest, then what people come for; what plays with all its controls, there, with no page of its own.
+    // Instances wider than YouTube: its places' names want the room (round 18's judges: a long one fell to 9 px), YouTube's two lines and a button do not.
+    let first_w = ((width - gap * 2.0) * 0.46).round();
+    let tube_w = ((width - gap * 2.0) * 0.22).round();
+    let rest_w = width - gap * 2.0 - first_w - tube_w;
+    let hero = |action, rect, icon, label, line, badge| Item { action, rect, look: Look::Hero { icon, label, line, badge, tint: tool_tint(action) } };
+    let row2 = y0 + first_h + gap;
+    let mut out = vec![
+        hero(Action::Worlds, r(x0, y0, first_w, first_h), icons::GLOBE_HEMISPHERE_WEST, tr("Worlds in 3D"), tr("Search any world. See the ones captured in 3D."), true),
+        hero(Action::Page(Target::YouTube), r(x0 + first_w + gap, y0, tube_w, first_h), icons::YOUTUBE_LOGO, "YouTube", if facts.before.is_some() { tr(before_draw::FIND_A_VIDEO) } else { tr("Find a video for this world's player") }, false),
+        hero(Action::Page(Target::Instances), r(x0 + first_w + gap * 2.0 + tube_w, y0, rest_w, first_h), icons::CLOCK, tr("Instances"), tr("Where you were lately: go back"), false),
+    ];
+    let playing = r(x0, row2, first_w + gap + tube_w, second_h);
+    out.push(Item { action: Action::Idle, rect: playing, look: Look::NowPlaying });
+    out.extend(now_playing_controls(playing, facts));
+    out.push(hero(Action::Pictures, r(playing.right() + gap, row2, rest_w, second_h), icons::IMAGES, tr(MEDIA), tr("Your pictures and 3D captures"), false));
+    let top = row2 + second_h + gap;
+    let columns = per_row + 2;
+    let w = (width - small_gap * (columns as f32 - 1.0)) / columns as f32;
+    let social = r(x0, top, w * 2.0 + small_gap, small_h * small_rows + small_gap * (small_rows - 1.0));
+    out.extend(social_sheet::tile_items(social, facts));
+    let x1 = social.right() + small_gap;
+    for (i, row) in small.chunks(per_row).enumerate() {
+        let y = top + i as f32 * (small_h + small_gap);
+        for (c, (action, icon, label)) in row.iter().enumerate() {
+            // With our own menus their number is odd at times: the last one takes the empty places after it, its edges on the grid.
+            let takes = if facts.before.is_some() && c + 1 == row.len() { per_row - c } else { 1 } as f32;
+            out.push(Item { action: *action, rect: r(x1 + c as f32 * (w + small_gap), y, w * takes + small_gap * (takes - 1.0), small_h), look: Look::Small { icon, label, tint: tool_tint(*action) } });
+        }
+    }
+    out
+}
+
 pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
     match sheet {
-        Sheet::All => {
-            // A little less air between its rows than at first: the accessories' rows take it, for two whole lines of what each does at a size that reads (round 18's judges).
-            let (x0, y0, gap) = (24.0, 8.0, 10.0);
-            let width = 1024.0 - x0 * 2.0;
-            // Who comes here has the main features on the wing already, and came for the rest: those have real room and say what they do. The main features stay the largest.
-            let small = accessories(facts);
-            // Worlds in 3D leads (round 15's judges, mockup-opus-1): the first row taller, what plays in a row of its own controls under its timeline, all of them still
-            // there (request 10).
-            // What plays a little taller for its row of real buttons, the accessories taller for their larger words (round 16's judges).
-            // The first row taller, for its cards' larger words (round 17's judges: Instances' about 10 px).
-            let (first_h, second_h) = (182.0, 172.0);
-            // One grid for both their rows: four columns on a screen, a short last row ending where its tiles do, so every edge stays on the grid (round 18's judges:
-            // three tiles under four, no column lining up). None takes two columns: an accessory would then be larger than a main feature. A headset's many: two
-            // even rows.
-            // Social is a live tile two columns wide down all their rows (batch 1202: its friends' faces want the room); the accessories fill
-            // the columns after it, two rows of them, three past eight (a headset's nine: each keeps the width its words need in every language).
-            let small_rows_n = if small.len() <= 8 { 2 } else { 3 };
-            let per_row = small.len().div_ceil(small_rows_n).max(1);
-            let small_rows = small_rows_n as f32;
-            let small_gap = 8.0;
-            let small_h = (576.0 - y0 * 2.0 - gap * 2.0 - first_h - second_h - gap - (small_rows - 1.0) * small_gap) / small_rows;
-            // Worlds in 3D largest, then what people come for; what plays with all its controls, there, with no page of its own.
-            // Instances wider than YouTube: its places' names want the room (round 18's judges: a long one fell to 9 px), YouTube's two lines and a button do not.
-            let first_w = ((width - gap * 2.0) * 0.46).round();
-            let tube_w = ((width - gap * 2.0) * 0.22).round();
-            let rest_w = width - gap * 2.0 - first_w - tube_w;
-            let hero = |action, rect, icon, label, line, badge| Item { action, rect, look: Look::Hero { icon, label, line, badge, tint: tool_tint(action) } };
-            let row2 = y0 + first_h + gap;
-            let mut out = vec![
-                hero(Action::Worlds, r(x0, y0, first_w, first_h), icons::GLOBE_HEMISPHERE_WEST, tr("Worlds in 3D"), tr("Search any world. See the ones captured in 3D."), true),
-                hero(Action::Page(Target::YouTube), r(x0 + first_w + gap, y0, tube_w, first_h), icons::YOUTUBE_LOGO, "YouTube", if facts.before.is_some() { tr(before_draw::FIND_A_VIDEO) } else { tr("Find a video for this world's player") }, false),
-                hero(Action::Page(Target::Instances), r(x0 + first_w + gap * 2.0 + tube_w, y0, rest_w, first_h), icons::CLOCK, tr("Instances"), tr("Where you were lately: go back"), false),
-            ];
-            let playing = r(x0, row2, first_w + gap + tube_w, second_h);
-            out.push(Item { action: Action::Idle, rect: playing, look: Look::NowPlaying });
-            out.extend(now_playing_controls(playing, facts));
-            out.push(hero(Action::Pictures, r(playing.right() + gap, row2, rest_w, second_h), icons::IMAGES, tr(MEDIA), tr("Your pictures and 3D captures"), false));
-            let top = row2 + second_h + gap;
-            let columns = per_row + 2;
-            let w = (width - small_gap * (columns as f32 - 1.0)) / columns as f32;
-            let social = r(x0, top, w * 2.0 + small_gap, small_h * small_rows + small_gap * (small_rows - 1.0));
-            out.extend(social_sheet::tile_items(social, facts));
-            let x1 = social.right() + small_gap;
-            for (i, row) in small.chunks(per_row).enumerate() {
-                let y = top + i as f32 * (small_h + small_gap);
-                for (c, (action, icon, label)) in row.iter().enumerate() {
-                    // With our own menus their number is odd at times: the last one takes the empty places after it, its edges on the grid.
-                    let takes = if facts.before.is_some() && c + 1 == row.len() { per_row - c } else { 1 } as f32;
-                    out.push(Item { action: *action, rect: r(x1 + c as f32 * (w + small_gap), y, w * takes + small_gap * (takes - 1.0), small_h), look: Look::Small { icon, label, tint: tool_tint(*action) } });
-                }
-            }
-            out
-        }
+        Sheet::All => all_tools::items(facts).unwrap_or_else(|| usual_tools(facts)),
         Sheet::Results => {
             let (columns, width, height, top) = video_grid();
             let mut out = Vec::new();
@@ -1620,7 +1673,7 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
         Sheet::Booster => booster_items(facts),
         Sheet::Closing => closing_sheet::items(facts),
         // Home's own controls are its own ([`super::super::launcher`]).
-        Sheet::Launcher => Vec::new(),
+        Sheet::Launcher | Sheet::Arrange => Vec::new(),
         Sheet::Translate => translate_items(facts),
         Sheet::VideoHistory => history_sheet::items(facts),
         Sheet::AvatarGun => avatar_gun_sheet::items(facts),

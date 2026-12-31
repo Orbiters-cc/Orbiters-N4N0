@@ -81,7 +81,7 @@ pub fn on_home(out: &Path, name: &str, worn: Worn, hand: usize, home: &[u8]) -> 
     quick_menu_with(out, name, &facts, hand, None, Some(home))
 }
 
-pub(super) fn quick_menu_with(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Option<usize>, home: Option<&[u8]>) -> anyhow::Result<()> {
+pub fn quick_menu_with(out: &Path, name: &str, facts: &Facts, hand: usize, hover: Option<usize>, home: Option<&[u8]>) -> anyhow::Result<()> {
     let mut parts = vr::quick_menu_places(hand);
     vr::own_places(Open::QuickMenu(hand), &mut parts);
     parts.retain(|p| !p.zone.only_while_needed() || panels::needed(p.zone, facts));

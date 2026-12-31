@@ -200,7 +200,9 @@ pub(crate) fn setup(db: &mut Connection) -> Result<()> {
     }
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS device_deferred(kind TEXT,k TEXT,v TEXT,rev INTEGER NOT NULL,PRIMARY KEY(kind,k)) WITHOUT ROWID; -- i18n: not shown (SQL)
-        CREATE TABLE IF NOT EXISTS device_place_dirty(person TEXT PRIMARY KEY) WITHOUT ROWID;",
+        CREATE TABLE IF NOT EXISTS device_place_dirty(person TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS device_given(seq INTEGER NOT NULL, mark TEXT NOT NULL);
+        INSERT INTO device_given SELECT -1,lower(hex(randomblob(16))) WHERE NOT EXISTS(SELECT 1 FROM device_given);",
     )?;
     let actual = tx
         .prepare("SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND name GLOB 'device_*'")? // i18n: not shown (SQL)

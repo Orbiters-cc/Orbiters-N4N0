@@ -74,6 +74,8 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("surface", &[
         // Batch 1291: where Home leads that the menus have too (an enum), said by the page and gone to by the menus.
         "home_ways",
+        // Batch 1314: the map a board's panels are arranged on (egui and the core), for Home and the menus' All tools.
+        "arrange_map",
         // Batch 1239: how far a download or an upload is, its words and its strip, for the pages and the menus.
         "transfer_view",
         // Batch 1260: the desktop seen behind the window: what the system can do, for the window, its settings and the service.

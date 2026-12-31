@@ -492,11 +492,8 @@ struct Marks {
 impl egui_wgpu::CallbackTrait for Marks {
     fn prepare(&self, device: &wgpu::Device, queue: &wgpu::Queue, screen: &egui_wgpu::ScreenDescriptor, _encoder: &mut wgpu::CommandEncoder, resources: &mut egui_wgpu::CallbackResources) -> Vec<wgpu::CommandBuffer> {
         // Made the first time a graph shows, not at the window's start.
-        if resources.get::<Gpu>().is_none() {
-            let Some(target) = resources.get::<orbiters_ui::RenderTarget>().copied() else { return Vec::new() };
-            resources.insert(Gpu::new(device, target));
-        }
-        let Some(gpu) = resources.get::<Gpu>() else { return Vec::new() };
+        let Some(target) = resources.get::<orbiters_ui::RenderTarget>().copied() else { return Vec::new() };
+        let Some(gpu) = orbiters_ui::tries::there(device, resources, "graph", move |d| Gpu::new(d, target)) else { return Vec::new() }; // i18n: not shown (the log)
         let mut shared = self.canvas.locked();
         let shared = &mut *shared;
         if shared.laid.as_ref().is_some_and(|l| l.of != gpu.id) {

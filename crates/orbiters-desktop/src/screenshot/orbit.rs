@@ -32,7 +32,7 @@ fn stand_in_names() -> Vec<String> {
     paths.iter().filter_map(|p| Some(p.file_stem()?.to_string_lossy().split_once(' ')?.1.to_string())).collect()
 }
 
-fn stand_in(seed: u8) -> ColorImage {
+pub(super) fn stand_in(seed: u8) -> ColorImage {
     // Real pictures where there are some to hand: dots and colours are judged on those.
     static REAL: std::sync::OnceLock<Vec<ColorImage>> = std::sync::OnceLock::new();
     let real = REAL.get_or_init(|| {
@@ -2325,6 +2325,7 @@ fn sheet_picture_pointed(sheet: panels::Sheet, facts: &Facts, px: [u32; 2], poin
     for (n, video) in facts.videos.iter_mut().enumerate() {
         video.picture = Some(textures[n % textures.len()].id());
     }
+    let _widgets = if sheet == panels::Sheet::All && (facts.widgets.is_some() || facts.hero_capture_names == [super::b1314_home::PICTURES]) { super::b1314_home::pictures(canvas.ctx(), &mut facts) } else { Vec::new() };
     let _closing = if sheet == panels::Sheet::Closing { super::b1235_effects::pictures(&canvas, &mut facts) } else { Vec::new() };
     if let Some((_, size)) = facts.problem.shot.as_mut() {
         facts.problem.picture = Some(textures[1].id());

@@ -653,9 +653,9 @@ const CARD_READS: [&str; 3] = ["group card", "explored group", "friend's groups"
 const RIGHTS_LIST: &str = "rights list"; // i18n: not shown (the log)
 
 /// Reads of a group's page or picture where HTTP 404/403 is an expected VRChat state (a deleted, left, or private group
-/// opened from cache/link, or an image URL VRChat no longer serves), or a friend who does not share their friends in common, handled cleanly by the UI (N22 / G78).
+/// opened from cache/link, or an image URL VRChat no longer serves), or a friend who does not share their friends in common or whose profile is not shown (they are asked again in two weeks), handled cleanly by the UI (N22 / G78).
 /// The rights list is refused as a whole to some accounts (production 12-28): the groups then show without it.
-const PAGE_ABSENCE_READS: [&str; 4] = ["group page", "group picture", friends::WHAT, RIGHTS_LIST]; // i18n: not shown (the log)
+const PAGE_ABSENCE_READS: [&str; 5] = ["group page", "group picture", friends::WHAT, bios::WHAT, RIGHTS_LIST]; // i18n: not shown (the log)
 
 /// A read failure that is a state of the session, not a problem: signed out, another account or a change of what shows
 /// (the window asks again with what shows now), or VRChat's rate limit or its servers' own trouble, waited out; and for a

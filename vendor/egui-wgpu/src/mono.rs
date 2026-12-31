@@ -17,6 +17,7 @@ pub struct Mono {
 
 thread_local! {
     static NOW: RefCell<Option<Mono>> = const { RefCell::new(None) };
+    static REFUSED: RefCell<Refused> = RefCell::default();
 }
 
 /// What this thread paints from now on.
@@ -27,6 +28,27 @@ pub fn set(mono: Option<Mono>) {
 /// What this thread paints now.
 pub fn now() -> Option<Mono> {
     NOW.with(|n| n.borrow().clone())
+}
+
+#[derive(Default)]
+struct Refused {
+    until: Option<std::time::Instant>,
+    times: u32,
+    news: Option<wgpu::Error>,
+}
+
+/// What was refused on this thread since the last call: the one colour's pipeline, and why.
+pub fn take_refused() -> Option<(&'static str, wgpu::Error)> {
+    REFUSED.with(|r| r.borrow_mut().news.take()).map(|e| ("one colour", e))
+}
+
+/// What a future that is ready says.
+fn answer<T>(f: impl Future<Output = Option<T>>) -> Option<T> {
+    let mut f = std::pin::pin!(f);
+    match f.as_mut().poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+        std::task::Poll::Ready(v) => v,
+        std::task::Poll::Pending => None,
+    }
 }
 
 /// Whether the texture `id` is drawn in one colour now. (egui's own atlas, its first texture, holds the letters: never.)
@@ -84,13 +106,43 @@ impl Painter {
         Self { pipeline, buffer, group, color }
     }
 
+    /// [`Self::new`] under error scopes: one refused pipeline in the pass would cost the window its whole frame. Asked for again after a pause
+    /// that grows; the pictures keep their own colours until then.
+    fn try_new(device: &wgpu::Device, format: wgpu::TextureFormat, options: crate::RendererOptions, groups: [&wgpu::BindGroupLayout; 2], color: [u8; 3]) -> Option<Self> {
+        if REFUSED.with(|r| r.borrow().until.is_some_and(|t| std::time::Instant::now() < t)) {
+            return None;
+        }
+        let scopes = [wgpu::ErrorFilter::Validation, wgpu::ErrorFilter::OutOfMemory, wgpu::ErrorFilter::Internal].map(|f| device.push_error_scope(f));
+        let made = Self::new(device, format, options, groups, color);
+        // (wgpu notes an error in its scope as it happens: nothing is waited for.)
+        let mut errors = scopes.into_iter().rev().filter_map(|s| answer(s.pop()));
+        let first = errors.next();
+        errors.for_each(drop);
+        REFUSED.with(|r| {
+            let r = &mut *r.borrow_mut();
+            let Some(error) = first else {
+                *r = Refused::default();
+                return Some(made);
+            };
+            r.until = Some(std::time::Instant::now() + std::time::Duration::from_secs((5 << r.times.min(6)).min(300)));
+            if r.times == 0 {
+                r.news = Some(error);
+            }
+            r.times += 1;
+            None
+        })
+    }
+
     /// Before a frame is painted: made, given its colour or let go, as is asked for now.
     pub(crate) fn follow(this: &mut Option<Self>, device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat, options: crate::RendererOptions, groups: [&wgpu::BindGroupLayout; 2]) {
         let Some(color) = color() else {
             *this = None;
             return;
         };
-        let mine = this.get_or_insert_with(|| Self::new(device, format, options, groups, color));
+        if this.is_none() {
+            *this = Self::try_new(device, format, options, groups, color);
+        }
+        let Some(mine) = this else { return };
         if mine.color != color {
             queue.write_buffer(&mine.buffer, 0, bytemuck::cast_slice(&floats(color)));
             mine.color = color;

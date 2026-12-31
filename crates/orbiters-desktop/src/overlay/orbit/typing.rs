@@ -78,7 +78,7 @@ impl Panels {
             Sheet::Social => self.social.typing.then_some(if self.social.finding { Which::SocialSearch } else { Which::SocialMessage }),
             Sheet::PublicAvatars => self.avatars_typing.then_some(Which::PublicAvatars),
             Sheet::Problem => self.problem.typing.then_some(Which::Problem),
-            Sheet::Launcher => self.launcher.as_ref().is_some_and(|page| page.typing()).then_some(Which::Launcher),
+            Sheet::Launcher | Sheet::Arrange => self.launcher.as_ref().is_some_and(|page| page.typing()).then_some(Which::Launcher),
             _ => None,
         }
     }

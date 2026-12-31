@@ -277,7 +277,7 @@ impl Running {
 
     fn make(&mut self, k: usize) {
         let made = self.stage.engine.make(&shown::closings()[k]);
-        self.shows[k] = Some(made.map_err(|e| log_warn!("fireworks in the headset: one is left out: {e}", e = e)).ok());
+        self.shows[k] = Some(made.map_err(|e| log_warn!("fireworks in the headset: one is left out: {e}", e = crate::closing_look::refusal(&e))).ok());
     }
 
     /// Firework `k` of what closed. Whether any of it was seen.

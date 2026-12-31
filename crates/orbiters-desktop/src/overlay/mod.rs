@@ -1450,7 +1450,9 @@ fn await_steamvr(expected: bool) -> anyhow::Result<Option<vr::Client>> {
     if HEADSET.get().is_some() {
         return connect_steamvr();
     }
-    let Some(server) = crate::steamvr_start::arrives(if expected { COMES_WITHIN } else { Duration::ZERO }) else { return Ok(None) };
+    use crate::steamvr_start::app_quits;
+    crate::steamvr_start::hear_quit();
+    let Some(server) = crate::steamvr_start::arrives(if expected { COMES_WITHIN } else { Duration::ZERO }, app_quits) else { return Ok(None) };
     // (One started for a SteamVR that was there: as it was started.)
     let now = std::time::SystemTime::now();
     #[cfg(windows)]
@@ -1459,6 +1461,9 @@ fn await_steamvr(expected: bool) -> anyhow::Result<Option<vr::Client>> {
     std::thread::sleep(crate::steamvr_start::admission(server));
     let began = Instant::now();
     loop {
+        if app_quits() {
+            return Ok(None);
+        }
         match ask_steamvr()? {
             Asked::Answers(client) => return Ok(Some(client)),
             Asked::NotYet if began.elapsed() < TAKES_US_WITHIN => std::thread::sleep(Duration::from_millis(250)),
@@ -1506,12 +1511,20 @@ fn ask_steamvr() -> anyhow::Result<Asked> {
 pub(crate) fn steamvr_refused(e: vr::Error) -> anyhow::Error {
     let (what, code) = match &e {
         vr::Error::NotInstalled => ("SteamVR: not installed", None), // i18n: not shown (the log)
-        vr::Error::Init(code) => ("SteamVR: refused the connection, EVRInitError", Some(i64::from(*code))), // i18n: not shown (the log)
+        vr::Error::Init(code) => (REFUSED, Some(i64::from(*code))),
         vr::Error::Interface(_, code) => ("SteamVR: an interface is missing, EVRInitError", Some(i64::from(*code))), // i18n: not shown (the log)
         vr::Error::Load(_) => ("SteamVR: its client could not be loaded", None), // i18n: not shown (the log)
     };
     orbiters_core::app_log::fault(what, code, e)
 }
+
+/// Whether the overlay ended because SteamVR has no headset (`EVRInitError` 108, `Init_HmdNotFound`): one that is off or unplugged, no fault of
+/// the app. It still ends with an error's exit code, by which the service waits longer before each new try.
+pub fn no_headset(e: &anyhow::Error) -> bool {
+    orbiters_core::app_log::fault_of(e).is_some_and(|f| f.what == REFUSED && f.code == Some(108))
+}
+
+const REFUSED: &str = "SteamVR: refused the connection, EVRInitError"; // i18n: not shown (the log)
 
 /// SteamVR's server process, watched for its end: it can end without a quit event (a crash), and the service, which
 /// looks at the processes every few seconds, may not see it go when SteamVR comes straight back.
@@ -1818,6 +1831,10 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // Before anything else: what an overlay that died left in SteamVR's settings comes back.
     if orbiters_core::here::HERE.steam_vr {
         booster::recover_first(&steamvr);
+    }
+    // The app quits meanwhile: what it had to put back is back, and SteamVR is let go of as this returns.
+    if crate::steamvr_start::app_quits() {
+        return Ok(Ended::Closed);
     }
     // Apart from the link to the service, which comes next: "linked" 2 s late could be either (59123).
     orbiters_core::start_trace::stage("restored");
@@ -3168,5 +3185,10 @@ mod steamvr_refused_tests {
         assert_eq!(e.plain(), "SteamVR: refused the connection, EVRInitError 108");
         assert_eq!(e.to_string(), refused.to_string());
         assert_eq!(super::steamvr_refused(orbiters_openvr::Error::NotInstalled).plain(), "SteamVR: not installed");
+        // 60382: no headset is no report; any other refusal, or that number of an interface, still is one.
+        assert!(super::no_headset(&e));
+        for other in [orbiters_openvr::Error::Init(110), orbiters_openvr::Error::Interface("IVROverlay", 108)] {
+            assert!(!super::no_headset(&super::steamvr_refused(other)));
+        }
     }
 }

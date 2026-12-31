@@ -40,7 +40,7 @@ use orbiters_reconstruct::gpu::{Confidence, ConfidenceMode, DepthOfField, FarFie
 use orbiters_reconstruct::sky::SkyMap;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, IconButton, SegOption, Variant};
-use orbiters_ui::{format, icons};
+use orbiters_ui::{format, icons, tries};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -1455,13 +1455,14 @@ fn fs_mono(v: V) -> @location(0) vec4<f32> {
 /// The blit pipeline for the renderer's target (created on first use, kept in its callback resources).
 pub(super) struct Blit {
     pipeline: wgpu::RenderPipeline,
-    /// The one of Retro's one colour, made when it is first asked for.
-    mono: std::sync::OnceLock<wgpu::RenderPipeline>,
     target: orbiters_ui::RenderTarget,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     params: wgpu::Buffer,
 }
+
+/// [`Blit`]'s of Retro's one colour, made when it is first asked for.
+pub(super) struct Mono(wgpu::RenderPipeline);
 
 impl Blit {
     fn new(device: &wgpu::Device, target: orbiters_ui::RenderTarget) -> Self {
@@ -1505,7 +1506,7 @@ impl Blit {
             contents: bytemuck::cast_slice(&[linear, 0.0, 0.0, 0.0]),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        Self { pipeline, mono: Default::default(), target, layout, sampler, params }
+        Self { pipeline, target, layout, sampler, params }
     }
 
     fn pipeline(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, target: orbiters_ui::RenderTarget, entry: &str) -> wgpu::RenderPipeline {
@@ -1534,21 +1535,21 @@ impl Blit {
     }
 
     /// Before it draws: the one colour pictures are in now, if they are.
-    pub(super) fn follow(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+    fn follow(&self, queue: &wgpu::Queue) {
         let Some(mono) = egui_wgpu::mono::now() else { return };
-        self.mono.get_or_init(|| Self::pipeline(device, &self.layout, self.target, "fs_mono")); // i18n: not shown
         let [r, g, b] = mono.color.map(|v| f32::from(v) / 255.0);
         let linear = if self.target.format.is_srgb() { 1.0f32 } else { 0.0 };
         queue.write_buffer(&self.params, 0, bytemuck::cast_slice(&[linear, r, g, b]));
     }
 
-    /// The window's, made on first use.
-    pub(super) fn of<'a>(device: &wgpu::Device, resources: &'a mut egui_wgpu::CallbackResources) -> Option<&'a Blit> {
-        if resources.get::<Blit>().is_none() {
-            let target = resources.get::<orbiters_ui::RenderTarget>().copied()?;
-            resources.insert(Blit::new(device, target));
+    /// The window's, made on first use, for a frame that draws with it. None where the GPU refused it: the view stays empty until there is one.
+    pub(super) fn of<'a>(device: &wgpu::Device, queue: &wgpu::Queue, resources: &'a mut egui_wgpu::CallbackResources) -> Option<&'a Blit> {
+        let target = resources.get::<orbiters_ui::RenderTarget>().copied()?;
+        let layout = tries::there(device, resources, "3D view", move |d| Blit::new(d, target))?.layout.clone(); // i18n: not shown (the log)
+        if egui_wgpu::mono::now().is_some() {
+            tries::there(device, resources, "3D view in one colour", move |d| Mono(Self::pipeline(d, &layout, target, "fs_mono"))); // i18n: not shown (the log)
         }
-        resources.get::<Blit>()
+        resources.get::<Blit>().inspect(|b| b.follow(queue))
     }
 
     /// What draws `view` (an RGBA8 image of encoded sRGB) over the callback's rectangle.
@@ -1564,9 +1565,10 @@ impl Blit {
         })
     }
 
-    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'static>, bind_group: &wgpu::BindGroup) {
-        let mono = self.mono.get().filter(|_| egui_wgpu::mono::now().is_some());
-        pass.set_pipeline(mono.unwrap_or(&self.pipeline));
+    /// `resources`: those it is in.
+    pub(super) fn draw(&self, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources, bind_group: &wgpu::BindGroup) {
+        let mono = resources.get::<Mono>().filter(|_| egui_wgpu::mono::now().is_some());
+        pass.set_pipeline(mono.map_or(&self.pipeline, |m| &m.0));
         pass.set_bind_group(0, bind_group, &[]);
         pass.draw(0..3, 0..1);
     }
@@ -1595,8 +1597,7 @@ impl egui_wgpu::CallbackTrait for SplatCallback {
         _encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        let Some(blit) = Blit::of(device, resources) else { return Vec::new() };
-        blit.follow(device, queue);
+        let Some(blit) = Blit::of(device, queue, resources) else { return Vec::new() };
         let mut r = self.renderer.locked();
         let size = (self.camera.width, self.camera.height);
         if r.target.as_ref().is_none_or(|t| t.size != size) {
@@ -1664,7 +1665,7 @@ impl egui_wgpu::CallbackTrait for SplatCallback {
     fn paint(&self, _info: egui::PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &egui_wgpu::CallbackResources) {
         let (Some(blit), r) = (resources.get::<Blit>(), self.renderer.locked()) else { return };
         let Some(t) = r.target.as_ref() else { return };
-        blit.draw(pass, &t.bind_group);
+        blit.draw(pass, resources, &t.bind_group);
     }
 }
 

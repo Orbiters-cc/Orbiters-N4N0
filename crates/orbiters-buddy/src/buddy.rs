@@ -698,8 +698,14 @@ impl Buddy {
                 }
                 Next::Prank(k) => {
                     let there = self.ledge().is_some_and(|i| k.is_there(&self.ledges[i], &self.sides, at.x, self.size));
-                    // (Nor while somebody has a button down, or what it moves could not be written down.)
-                    if !there || self.down || !self.kept || !self.teases {
+                    // (Nor where a window has come before an icon or its way since. And not while somebody has a button down, or where what
+                    // it moves could not be written down.)
+                    let seen = match k {
+                        Prank::Carry { icon, to, .. } => prank::seen_along(&self.world, icon.mid, self.carries_at(ctx, at.y), to, icon.half),
+                        Prank::Swap { a, b, .. } => prank::seen_round(&self.world, a.mid, b.mid, a.half),
+                        _ => true,
+                    };
+                    if !there || !seen || self.down || !self.kept || !self.teases {
                         self.todo.clear();
                         self.due = self.brain.dice().between(prank::AGAIN[0], prank::AGAIN[1]);
                         continue;
@@ -1098,6 +1104,25 @@ impl Buddy {
             }
         }
     }
+    /// How high on the desktop it has what it carries over this ground.
+    fn carries_at(&self, ctx: &Ctx, ground: f32) -> f32 {
+        ground - (ctx.body.shoulders - prank::HOLDS) * self.size.hip
+    }
+    /// A window has come before the icon it has, or before where that goes: its hands would look empty.
+    fn hides(&self, ctx: &Ctx) -> bool {
+        if let Doing::Swaps { a, b } = self.doing {
+            return self.t < SWAPPED && !prank::seen_round(&self.world, a.mid, b.mid, a.half);
+        }
+        let to = self.todo.iter().find_map(|n| if let Next::Put { to, .. } = n { Some(*to) } else { None });
+        let (icon, to, ground) = match (self.doing, to) {
+            (Doing::Takes { icon, ground, .. }, Some(to)) => (icon, to, self.here().y - self.rel.y + ground),
+            (Doing::Carries { icon, .. }, Some(to)) => (icon, to, self.here().y),
+            (Doing::Puts { icon, to, .. }, _) if self.t < PUT => (icon, to, self.here().y),
+            _ => return false,
+        };
+        let from = self.held.iter().find(|h| h.0 == icon.id).map_or(icon.mid, |h| h.1);
+        !prank::seen_along(&self.world, from, self.carries_at(ctx, ground), to, icon.half)
+    }
     /// In the middle of a leap for something it comes down first, and looks like that after.
     fn drops_down(&mut self, after: Option<Mood>) -> bool {
         let flies = self.doing.pranks() && !self.doing.on_ground(self.t);
@@ -1128,7 +1153,13 @@ impl Buddy {
         }
     }
     /// Every few minutes it feels like it; and somebody may be quicker.
-    fn teases(&mut self, dt: f32) {
+    fn teases(&mut self, ctx: &Ctx, dt: f32) {
+        // (Back where it was with it, and it is surprised.)
+        if self.hides(ctx) && !self.drops_down(Some(Mood::Startled)) {
+            self.todo.clear();
+            self.todo.push_back(Next::Do(Doing::Stand { hobby: None, secs: 5.0 }));
+            self.begin(Doing::Mood(Mood::Startled), 0.12);
+        }
         let has: Vec<Thing> = self.doing.holds(self.t).into_iter().flatten().collect();
         if self.down && !has.is_empty() {
             let on = |t: &Thing| match (t, self.pointer) {
@@ -1157,7 +1188,7 @@ impl Buddy {
 
     fn go_on(&mut self, ctx: &Ctx, dt: f32) {
         self.watches(ctx, dt);
-        self.teases(dt);
+        self.teases(ctx, dt);
         let h = self.size.hip;
         if self.hurry && matches!(self.doing, Doing::Stand { .. } | Doing::Sit { .. } | Doing::Sleep { .. } | Doing::Lean { .. }) {
             return self.next(ctx);
@@ -1637,6 +1668,7 @@ mod tests {
                 assert!(far < 0.45 * h, "it jumps {far} pixels, {}", b.doing.name());
                 // It is in its hands, or as good as that.
                 assert!((at - (b.base - p(0.0, 1.2 * h))).long() < 2.3 * h, "nobody is at it, {}", b.doing.name());
+                assert!(prank::seen(&self.t.w, at, at, i.half), "its hands look empty at {at:?}, {}", b.doing.name());
                 i.mid = at;
             }
             for (was, is) in panes.panes.iter().zip(&self.t.w.panes).filter(|(a, b)| a != b) {
@@ -1718,6 +1750,36 @@ mod tests {
                 assert!(!taken || !s.done.contains(&thing) && !s.drops.contains(&thing), "theirs is not put anywhere");
                 // An icon that is nowhere yet goes back; a window stays where it was let go of, until everything is put back.
                 assert!(taken || if matches!(thing, Thing::Icon(_)) { s.drops.contains(&thing) } else { s.done.contains(&thing) });
+            }
+        }
+    }
+    /// A window comes before what it carries, before its way or before where it goes: it lets go, and the icon goes back. Before it had it,
+    /// it does not even take it.
+    #[test]
+    fn no_icon_goes_behind_a_window() {
+        for kind in [2, 3] {
+            for wait in [None, Some(0.0), Some(0.6), Some(1.0), Some(1.5)] {
+                let (mut s, prank) = Teases::at(kind);
+                let (icon, over) = match prank {
+                    Prank::Carry { icon, to, .. } => (icon, to),
+                    Prank::Swap { a, b, .. } => (a, (a.mid + b.mid) * 0.5),
+                    _ => unreachable!(),
+                };
+                if let Some(wait) = wait {
+                    s.until("at it", |b| b.doing.pranks());
+                    for _ in 0..(wait / DT) as usize {
+                        s.step();
+                    }
+                }
+                s.t.w.panes.push(Pane { id: 77, r: r(over.x - 30.0, over.y - 30.0, over.x + 30.0, over.y + 30.0), moves: false });
+                let had = s.t.b.doing.holds(s.t.b.t)[0].is_some();
+                let icons = s.icons.clone();
+                for _ in 0..60 * 20 {
+                    s.step();
+                }
+                assert_eq!(s.icons, icons, "{prank:?} after {wait:?}");
+                assert!(!s.t.b.pranks());
+                assert_eq!(s.drops.contains(&Thing::Icon(icon.id)), had, "{prank:?} after {wait:?}: {:?} {:?}", s.done, s.drops);
             }
         }
     }

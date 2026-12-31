@@ -504,7 +504,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             let (i, place) = (usize::from(menu == Around::Wheel), watcher.place_of(menu));
             if found_said[i].is_none_or(|said| !said.same(&place)) {
                 found_said[i] = Some(place);
-                crate::mismatch::menu_event(&format!("desktop: VRChat's {menu:?} found {place}. Window {} x {}, VRChat's {}", size.x, size.y, super::vr::menus_on_screen_settings())); // i18n: not shown (the log)
+                crate::mismatch::menu_event(&format!("desktop: VRChat's {menu:?} found {place}{}. Window {} x {}, VRChat's {}", if i == 0 && watcher.taller() { ", the taller one" } else { "" }, size.x, size.y, super::vr::menus_on_screen_settings())); // i18n: not shown (the log)
             }
         }
         let [quick_menu_at, wheel_at] = menus_at.map(|place| place.frame(size));
@@ -634,13 +634,13 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         let camera_shown = panel.filter(|_| open == Some(Around::Camera));
         let places = match (open, panel) {
             (Some(Around::Camera), Some(panel)) => zones::camera_on_screen(panel, size),
-            (Some(menu), _) => zones::layout_at(menu, size, snap.settings.orbit.layout == orbiters_core::settings::OrbitLayout::Strip, if menu == Around::Wheel { wheel_at } else { quick_menu_at }),
+            (Some(menu), _) => zones::layout_at(menu, size, snap.settings.orbit.layout == orbiters_core::settings::OrbitLayout::Strip, if menu == Around::Wheel { wheel_at } else { quick_menu_at }, watcher.taller()),
             (None, _) => Vec::new(),
         };
-        (panels.takeover_place, panels.back_place) = zones::sheet_places_at(size, quick_menu_at, snap.settings.orbit.page_size(true));
+        (panels.takeover_place, panels.back_place) = zones::sheet_places_at(size, quick_menu_at, watcher.taller(), snap.settings.orbit.page_size(true));
         panels.hint_place = zones::place_in(Zone::SheetHint, size, quick_menu_at);
         panels.set_peek_client(Some(size));
-        panels.set_peek_menus([quick_menu_at, wheel_at]);
+        panels.set_peek_menus([quick_menu_at, wheel_at], watcher.taller());
         if panels.open_menu() != open {
             crate::mismatch::menu_event(&format!("desktop menu {:?} -> {open:?} capture {seen:?} swapped {} {}", panels.open_menu(), swapped.is_some(), watcher.why())); // i18n: not shown (diagnostics)
         }
@@ -709,8 +709,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
             if any_card_active {
                 let mut parts: Vec<egui::Rect> = panels.all().filter(|p| p.shown).map(|p| p.placed.rect).collect();
                 match seen {
-                    Seen::Open(Around::QuickMenu) => parts.push(super::desk_notice::menu_rect(Around::QuickMenu, quick_menu_at)),
-                    Seen::Open(Around::Wheel) => parts.push(super::desk_notice::menu_rect(Around::Wheel, wheel_at)),
+                    Seen::Open(Around::QuickMenu) => parts.push(super::desk_notice::menu_rect(Around::QuickMenu, quick_menu_at, watcher.taller())),
+                    Seen::Open(Around::Wheel) => parts.push(super::desk_notice::menu_rect(Around::Wheel, wheel_at, false)),
                     _ => {}
                 }
                 parts.extend(corner.shown_at());

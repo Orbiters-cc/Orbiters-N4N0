@@ -1030,6 +1030,8 @@ pub(super) fn b1201c_shots(out: &Path) -> anyhow::Result<()> {
     let walking = Facts { fast_walk: true, ..vr.clone() };
     qm_scene("b1201c-vr-qm", out, hd, &vr, None, None)?;
     qm_scene("b1201c-vr-qm-walking", out, hd, &walking, None, None)?;
+    qm_scene("b1315-vr-qm-walk-left", out, hd, &Facts { walk_left: Some(12), ..vr.clone() }, None, None)?;
+    qm_scene("b1315-vr-strip-walk-left", out, hd, &strip(&Facts { walk_left: Some(12), ..vr.clone() }), None, None)?;
     qm_scene("b1201c-vr-qm-strip", out, hd, &strip(&vr), None, None)?;
     let all = |f: &Facts| Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), beside_wing: true, ..f.clone() };
     let with = |c: Corner| Facts { corner: c, ..vr.clone() };

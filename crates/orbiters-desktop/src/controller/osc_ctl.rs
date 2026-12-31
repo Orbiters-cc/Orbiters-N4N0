@@ -344,6 +344,8 @@ impl Controller {
             self.want_camera_marks(false);
             self.set_headset(None);
             self.set_avatar_in_vr(false, Default::default());
+            // It gave back what it carried, or the driver does.
+            self.set_walk_left(None);
         }
     }
 

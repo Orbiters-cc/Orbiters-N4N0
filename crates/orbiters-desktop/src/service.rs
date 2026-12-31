@@ -1155,6 +1155,7 @@ impl Service {
             ToService::VrSpace { status } => ctl.set_vr_space(status),
             ToService::VrSpaceAsk { ask } => ctl.ask_vr_space(ask),
             ToService::AvatarInVr { worn, face } => ctl.set_avatar_in_vr(worn, face),
+            ToService::WalkLeft { metres } => ctl.set_walk_left(metres),
             ToService::WalkPath { path } => ctl.set_walk_path(crate::tracking::walk_path_said(path, self.smoothing.locked().previous_loaded)),
             // Which Talk button is held matters: the service lets it go when that window or overlay goes away.
             ToService::N4n0 { command: N4n0Command::Talk { down, stamp, press } } => {

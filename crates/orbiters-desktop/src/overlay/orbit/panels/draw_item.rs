@@ -1508,6 +1508,14 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             let (glyph, ink) = if facts.playing_link_copied { (icons::CHECK, look::on_accent()) } else { (PLAYING_CHIP_GLYPH, look::label()) };
             widgets::icon(p, drawn.center(), glyph, drawn.width() * 0.56, ink);
         }
+        Look::WalkBack => {
+            let drawn = rect.shrink(if pressed { 3.5 } else { 2.0 });
+            p.circle_filled(drawn.center(), drawn.width() / 2.0, if hovered { look::accent() } else { theme::mix(look::tile(), Color32::BLACK, 0.35) });
+            if hovered {
+                p.circle_stroke(drawn.center(), drawn.width() / 2.0 - 0.75, Stroke::new(1.5, Color32::WHITE));
+            }
+            widgets::icon(p, drawn.center(), icons::ARROW_COUNTER_CLOCKWISE, drawn.width() * 0.6, if hovered { look::on_accent() } else { look::label() });
+        }
         Look::Transport(glyph) => {
             if let Some((ring, center)) = shape.ring {
                 let tint = cell_tint(Action::Page(Target::Music));

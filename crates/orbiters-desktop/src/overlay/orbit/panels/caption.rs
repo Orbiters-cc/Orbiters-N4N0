@@ -218,6 +218,10 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         Action::Page(Target::Suggest) => (tr("Suggest").into(), tr("Tell the Orbiters team what you would like.").into()),
         Action::Page(_) => return None,
         Action::Set(_) | Action::Booster | Action::Closing | Action::Translate => return None,
+        Action::Set(Pick::Space(SpacePick::Ask(crate::vr_space::Ask::WalkBack))) => {
+            let metres = facts.walk_left?;
+            (tr("Back to my place").into(), orbiters_i18n::tr!("Fast walk left you about {metres} m from where you really stand.", metres = metres))
+        }
         Action::FastWalk => (tr("Fast walk").into(), if let Some(words) = facts.fast_walk_lesser.filter(|_| facts.fast_walk) { format!("{} {}", tr(words), tr("Press to turn it off.")) } else if facts.fast_walk { tr("On: you walk faster. Press to turn it off.").into() } else { tr("Walk faster than VRChat lets you.").to_string() }),
         Action::PlayPause => match &facts.music {
             Some((title, playing)) => (title.clone(), if *playing { tr("Playing on your computer. Press to pause.").into() } else { tr("Paused on your computer. Press to play.").to_string() }),

@@ -503,6 +503,8 @@ pub enum Look {
     Transport(&'static str),
     /// The wing's Now playing's link chip: YouTube's mark, the link to the clipboard ([`playing_link_chip`]).
     PlayingChip,
+    /// Fast walk's way back, on its tile ([`with_walk_back`]).
+    WalkBack,
     /// All tools' corner: VRChat's servers, Orbiters' memory, Quit everything.
     QuitPill,
     /// The update button; its icon alone in the strip's first column.
@@ -654,7 +656,7 @@ pub fn items(zone: Zone, size: Vec2, facts: &Facts) -> Vec<Item> {
             let (action, icon, label) = before_draw::side(&facts.before.unwrap_or_default());
             tile(action, icon, label, false)
         }
-        Zone::WingTalk if !facts.desktop && !facts.mac_headset => tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false),
+        Zone::WingTalk if !facts.desktop && !facts.mac_headset => with_walk_back(tile(Action::FastWalk, icons::PERSON_SIMPLE_RUN, tr("Fast walk"), false), facts),
         Zone::WingTalk => with_assistant_switch(vec![Item { action: Action::Talk, rect: whole, look: Look::Talk }], facts),
         Zone::WingAll => tile(Action::All, icons::SQUARES_FOUR, tr_ctx("tile", "All tools"), false),
         Zone::WingPlaying => {
@@ -1310,7 +1312,25 @@ pub(super) fn strip(w: f32, h: f32, facts: &Facts) -> Vec<Item> {
     if hide {
         items.push(Item { action: Action::Hide, rect: r(w - PAD - HIDE_TILES, PAD, HIDE_TILES, h - PAD * 2.0), look: Look::HideWord });
     }
-    with_assistant_switch(items, facts)
+    with_walk_back(with_assistant_switch(items, facts), facts)
+}
+
+/// Fast walk's tiles with the way back to one's place at their end, while it is off and left the person away from it: on a tile about as tall as wide its
+/// top right corner, on a wide low one its right end. A band round it takes presses and does nothing, as round the assistant's switch.
+pub(super) fn with_walk_back(mut items: Vec<Item>, facts: &Facts) -> Vec<Item> {
+    if facts.walk_left.is_none() || facts.fast_walk {
+        return items;
+    }
+    let tiles: Vec<Rect> = items.iter().filter(|i| i.action == Action::FastWalk).map(|i| i.rect).collect();
+    for tile in tiles {
+        let side = (tile.width().min(tile.height()) * 0.44).clamp(30.0, 48.0).round();
+        let low = tile.width() >= tile.height() * 2.5;
+        let center = if low { pos2(tile.right() - 8.0 - side / 2.0, tile.center().y) } else { pos2(tile.right() - side / 2.0, tile.top() + side / 2.0) };
+        let chip = Rect::from_center_size(center, Vec2::splat(side));
+        items.push(Item { action: Action::Idle, rect: chip.expand(assistant_guard(chip)).intersect(tile), look: Look::Blank });
+        items.push(Item { action: space_sheet::pick(SpacePick::Ask(crate::vr_space::Ask::WalkBack)), rect: chip, look: Look::WalkBack });
+    }
+    items
 }
 
 /// Where the assistant's switch is on a tile of Ask N4N0. On a tile about as tall as wide (the wing's, the strip's): its top right

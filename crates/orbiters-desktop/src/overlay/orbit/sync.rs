@@ -789,6 +789,7 @@ impl Panels {
             // What the tile shows is what its press flips (the menu's switch, the setting with a press not yet saved): one value
             // (batch 1203: the tile was lit from the setting while its press flipped the menu's own copy).
             fast_walk: menu.fast_walk,
+            walk_left: snap.steamvr.walk_left,
             fast_walk_lesser: snap.steamvr.walk_path.and_then(crate::state::WalkPath::lesser_short),
             n4n0: snap.settings.n4n0.enabled,
             assistant_off: !self.assistant_now(snap),

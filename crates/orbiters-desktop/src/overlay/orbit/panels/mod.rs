@@ -1206,21 +1206,56 @@ fn hero_search(rect: Rect) -> Rect {
     search_in(hero_body_rect(rect))
 }
 
+/// A Japanese line's phrases: each ends with the hiragana that closes it, so none is broken inside a word.
+fn phrases(text: &str) -> Vec<&str> {
+    let hiragana = |c: char| ('\u{3041}'..='\u{309f}').contains(&c);
+    let (mut out, mut from, mut last) = (Vec::new(), 0, None);
+    for (i, c) in text.char_indices() {
+        if last.is_some_and(hiragana) && !hiragana(c) && !"\u{3001}\u{3002}\u{30fc}".contains(c) {
+            out.push(&text[from..i]);
+            from = i;
+        }
+        last = Some(c);
+    }
+    out.push(&text[from..]);
+    out
+}
+
+/// `text` with its lines ended between its phrases, as many on each as fit; none: it is not of such phrases, or one is wider than a line.
+fn lines_between_phrases(text: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
+    let all = phrases(text);
+    if all.len() < 2 {
+        return None;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for phrase in all {
+        match lines.last_mut() {
+            Some(line) if fits(&format!("{line}{phrase}")) => line.push_str(phrase),
+            _ if fits(phrase) => lines.push(phrase.to_string()),
+            _ => return None,
+        }
+    }
+    Some(lines.join("\n"))
+}
+
 /// What a large tile of All tools holds under its name.
 fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts) {
     let words = |p: &Painter, at: Pos2, text: &str, rows: usize, width: f32| {
         // (Smaller rather than cut, where somebody made the tile small.)
-        let laid = |size: f32| {
-            let mut job = egui::text::LayoutJob::simple(text.to_string(), look::font(size, weight::MEDIUM), look::muted(), width);
+        let laid = |text: String, size: f32| {
+            let mut job = egui::text::LayoutJob::simple(text, look::font(size, weight::MEDIUM), look::muted(), width);
             job.wrap.max_rows = rows;
             job.wrap.overflow_character = Some('\u{2026}');
             p.layout_job(job)
         };
-        let mut size = 17.5;
-        while size > 13.0 && laid(size).elided {
-            size -= 0.5;
-        }
-        p.galley(at, laid(size), look::muted());
+        let sizes = || (0..=9).map(|i| 17.5 - 0.5 * i as f32);
+        // (Japanese ends its lines between its phrases, where that fits.)
+        let between = |size: f32| {
+            let fits = |s: &str| p.layout_no_wrap(s.to_string(), look::font(size, weight::MEDIUM), look::muted()).size().x <= width;
+            lines_between_phrases(text, fits).map(|text| laid(text, size)).filter(|g| !g.elided)
+        };
+        let galley = sizes().find_map(between).or_else(|| sizes().map(|size| laid(text.to_string(), size)).find(|g| !g.elided)).unwrap_or_else(|| laid(text.to_string(), 13.0));
+        p.galley(at, galley, look::muted());
     };
     let radii = [theme::squircle(10.0); 4];
     match action {
@@ -1344,13 +1379,19 @@ fn hero_body(p: &Painter, body: Rect, action: Action, line: &str, facts: &Facts)
                 }
                 (None, _) => {
                     // Whole, at the largest size at which it is (French's three lines at 18 ran into the pill), and no smaller than 16.
-                    let whole_at = |size: f32| {
-                        let job = egui::text::LayoutJob::simple(line.to_string(), look::font(size, weight::SEMIBOLD), look::label(), room.width() - 20.0);
+                    let whole_at = |text: &str, size: f32| {
+                        let job = egui::text::LayoutJob::simple(text.to_string(), look::font(size, weight::SEMIBOLD), look::label(), room.width() - 20.0);
                         p.layout_job(job).size().y <= room.height()
                     };
-                    let size = [18.0, 17.5, 17.0, 16.5, 16.0, 15.0, 14.0, 13.0].into_iter().find(|s| whole_at(*s)).unwrap_or(13.0);
+                    let sizes = [18.0, 17.5, 17.0, 16.5, 16.0, 15.0, 14.0, 13.0];
+                    // (Japanese ends its lines between its phrases, where that fits.)
+                    let between = |size: f32| {
+                        let fits = |s: &str| p.layout_no_wrap(s.to_string(), look::font(size, weight::SEMIBOLD), look::label()).size().x <= room.width() - 20.0;
+                        lines_between_phrases(line, fits).filter(|text| whole_at(text, size)).map(|text| (text, size))
+                    };
+                    let (line, size) = sizes.into_iter().find_map(between).unwrap_or_else(|| (line.to_string(), sizes.into_iter().find(|s| whole_at(line, *s)).unwrap_or(13.0)));
                     let high = p.layout_no_wrap("Ag".to_string(), look::font(size, weight::SEMIBOLD), look::label()).size().y; // i18n: not shown (measures a line's height)
-                    lines(p, room.min, line, size, weight::SEMIBOLD, look::label(), ((room.height() / high).floor() as usize).max(1));
+                    lines(p, room.min, &line, size, weight::SEMIBOLD, look::label(), ((room.height() / high).floor() as usize).max(1));
                 }
             }
         }

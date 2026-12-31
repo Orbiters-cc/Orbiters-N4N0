@@ -17,6 +17,8 @@ const TWO_FROM: f32 = 354.0;
 const HALF_MIN: f32 = 296.0;
 /// The line the two ways in stand on where no heading is beside them.
 const WAYS_H: f32 = 32.0;
+/// What the Play heading takes of its line, in the longest language.
+const PLAY_HEAD_W: f32 = 260.0;
 
 const SECTION: &[(Wide, f32)] = &[(Wide::Half, 220.0), (Wide::Whole, 220.0)];
 const PLAY: &[(Wide, f32)] = &[(Wide::Half, 160.0), (Wide::Whole, 120.0)];
@@ -192,7 +194,13 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, panels: &[Panel], h: &mut Parts) {
 
     // The two ways in: at the end of the heading in the top right corner, or on a line of their own over the panels.
     let ways = Ways::of(ui);
-    let corner = (0..shown.len()).find(|&i| rows[i].top <= 0.0 && at[i].first + at[i].span == cols && matches!(shown[i].id, "wearing" | "where"));
+    let headed = |i: usize| match shown[i].id {
+        "wearing" | "where" => true,
+        // (Its heading leaves the rest of its line free.)
+        "play" => at[i].span as f32 * col - PANEL_GAP >= ways.width() + PLAY_HEAD_W && launcher::destinations::play_head_shows(h.launcher),
+        _ => false,
+    };
+    let corner = (0..shown.len()).find(|&i| rows[i].top <= 0.0 && at[i].first + at[i].span == cols && headed(i));
     let mut ends = None;
     if corner.is_none() {
         let (line, _) = ui.allocate_exact_size(vec2(w, WAYS_H), Sense::hover());
@@ -202,7 +210,9 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, panels: &[Panel], h: &mut Parts) {
     let (area, _) = ui.allocate_exact_size(vec2(w, all), Sense::hover());
     let mut changed = false;
     for (i, panel) in shown.iter().enumerate() {
-        let rect = Rect::from_min_size(area.min + vec2(at[i].first as f32 * col, rows[i].top), vec2(at[i].span as f32 * col - PANEL_GAP, rows[i].high));
+        // (A tile fills what is left under it, but not a whole column: twice its height at most.)
+        let high = if fills(panel.id) { rows[i].high.min(highs[i].0 * 2.0) } else { rows[i].high };
+        let rect = Rect::from_min_size(area.min + vec2(at[i].first as f32 * col, rows[i].top), vec2(at[i].span as f32 * col - PANEL_GAP, high));
         let mut child = ui.new_child(UiBuilder::new().max_rect(rect).id_salt(("home-panel", panel.id)));
         child.spacing_mut().item_spacing = vec2(0.0, 20.0);
         let kept = if corner == Some(i) { ways.width() + 8.0 } else { 0.0 };
@@ -247,8 +257,9 @@ fn panel_ui(ui: &mut Ui, cx: &mut Cx, h: &mut Parts, id: &'static str, index: us
         "wearing" => return super::wearing::section(ui, cx, h.wearing, index, h.said, kept),
         "where" => return launcher::destinations::row_alone(ui, cx, h.launcher, index, kept),
         "play" => {
-            launcher::destinations::play_head(ui, cx, h.launcher, index);
+            let end = launcher::destinations::play_head(ui, cx, h.launcher, index);
             launcher::hero(ui, cx, h.launcher, index);
+            return end;
         }
         "profile" => launcher::mine_card(ui, cx, h.launcher, index),
         "groups" => crate::pages::groups::home_section(ui, cx, h.groups),
@@ -259,7 +270,10 @@ fn panel_ui(ui: &mut Ui, cx: &mut Cx, h: &mut Parts, id: &'static str, index: us
             let avatars = id == "avatars";
             let face = face(id);
             let says = if avatars { mark("Avatars anyone can wear") } else { mark("Every tool of N4N0's menu") };
-            let entry = crate::pages::automation::card::Entry { icon: face.icon, color: face.color, name: face.name, says: tr(says).to_string(), on: false };
+            // N4N0 listens: said on the way to its tools, which no Home is without.
+            let listens = !avatars && h.menu.listening;
+            let says = if listens { layout::text(h.menu, Content::Status) } else { tr(says).to_string() };
+            let entry = crate::pages::automation::card::Entry { icon: face.icon, color: face.color, name: face.name, says, on: listens, dot: listens };
             if crate::pages::automation::card::entry(ui, cx, Id::unique(("home-way", id)), index, rect, low, &entry) {
                 h.acts.push(if avatars { Act::Avatars } else { Act::Tools(true) });
             }
@@ -578,8 +592,8 @@ fn block(ui: &Ui, r: Rect, face: &Known, pictures: &[egui::TextureHandle], alpha
     }
     let side = (r.height() - 18.0).clamp(24.0, 52.0);
     let fit = (((r.width() - 16.0 - 28.0 - name_w - 24.0) / (side + 6.0)).floor().max(0.0) as usize).min(pictures.len()).min(4);
-    // With pictures at its end the name stands at its start, alone it is in the middle.
-    let x = if fit > 0 { r.left() + 16.0 } else { r.center().x - (name_w.min(r.width() - 46.0) + 28.0) / 2.0 };
+    // (All of them begin at the left, those with pictures at their end and those without: one line down the page.)
+    let x = r.left() + 16.0;
     widgets::icon(&p, pos2(x + 10.0, r.center().y), face.icon, 20.0, icon);
     widgets::text_truncated(&p, pos2(x + 28.0, r.center().y), Align2::LEFT_CENTER, &name, r.right() - 8.0 - x - 28.0);
     for (i, t) in pictures.iter().take(fit).enumerate() {

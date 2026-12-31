@@ -208,7 +208,7 @@ impl Controller {
     ///
     /// Pressed while another is on its way, this one takes its place: that one asks nothing more, and this one is asked for once it has
     /// ended, so that VRChat never has two of them at a time and the last one pressed is the one worn.
-    fn public_avatar_equip(self: &Shared, id: String, name: String, undo_of: Option<String>) {
+    pub(super) fn public_avatar_equip(self: &Shared, id: String, name: String, undo_of: Option<String>) {
         if !orbiters_core::contracts::avatar_gun::is_avatar_id(&id) {
             return;
         }
@@ -231,9 +231,16 @@ impl Controller {
             s.public_avatars.equip = Some(Equip { id: id.clone(), name: name.clone(), state, serial, previous, undo_of: undo_of.clone(), account: account_named(s) });
             let user = s.vrchat_login.user.as_ref().filter(|_| go != Some(Route::Osc)).map(|u| u.id.clone());
             s.public_avatars.pressed = Some(Pressed { serial, user, game: s.n4n0.avatar_id.clone() });
+            super::not_worn::taken_back(s);
             true
         });
-        let Some(route) = go else { return };
+        let Some(route) = go else {
+            if let Some(EquipState::Failed(why)) = self.view().public_avatars.equip.as_ref().map(|e| &e.state) {
+                log_info!("public avatars: not equipped, refused at the press: {why}", why = orbiters_core::app_log::Word(why.kind())); // i18n: not shown (a log's line)
+            }
+            self.not_worn_said(serial);
+            return;
+        };
         let ctl = self.clone();
         let account = self.view().vrchat_login.user.as_ref().filter(|_| route != Route::Osc).map(|u| u.id.clone());
         let by = account.clone();
@@ -261,6 +268,7 @@ impl Controller {
                     let wears = by.as_ref().filter(|_| matches!(state, EquipState::Worn | EquipState::Chosen));
                     if let Some(user) = wears {
                         orbiters_core::vrchat_api::note_wears(user, &id);
+                        ctl.wears_is_said();
                         s.public_avatars.wears = Some(crate::parts::public_avatars::Wears { user: Some(user.clone()), avatar: id.clone() });
                     }
                     let last = s.public_avatars.equip.as_mut().filter(|e| e.serial == serial);
@@ -271,6 +279,7 @@ impl Controller {
                     news
                 });
                 ctl.wears_kept();
+                ctl.not_worn_said(serial);
             })
             .ok();
     }
@@ -380,7 +389,8 @@ impl Controller {
             let snap = self.view();
             snap.public_avatars.equip.as_ref().is_some_and(|e| e.serial == serial) && snap.vrchat_login.user.as_ref().map(|u| u.id.clone()) == account && route(&snap) == Ok(Route::InGame)
         };
-        if self.avatar_wear_until(id, permitted, || !self.equip_is_last(serial)) {
+        let (since, started) = (orbiters_core::clock::now_ns(), std::time::Instant::now());
+        if self.avatar_wear_until(id, permitted, || !self.equip_is_last(serial)) || self.avatar_comes_late(id, since, started, permitted) {
             EquipState::Worn
         } else if !permitted() {
             // What changed meanwhile says why.
@@ -859,6 +869,112 @@ mod tests {
             assert_eq!(settled(&ctl).state, state);
             assert_eq!(both(), [then, then]);
         }
+    }
+
+    /// The avatar the app started with is pressed again, the game closed, after another was put on in the game: once VRChat said yes it
+    /// stays the one worn. The record of those worn has the other one as its newest, and each look at the list used to put that back,
+    /// each boop (as any answer of VRChat's) to show the chosen one again for a moment; the switch had never failed.
+    #[test]
+    fn an_avatar_chosen_stays_worn_through_boops_and_looks_at_the_list() {
+        use crate::parts::public_avatars::{drawn, worn_now, Wears};
+        use orbiters_core::launcher::{Friend, Source};
+        const FRIEND: &str = "usr_00000000-0000-4000-8000-000000000002";
+        for (me, game) in [("usr_00000000-0000-4000-8000-0000000b1316", true), ("usr_00000000-0000-4000-8000-0000000b1317", false)] {
+            let (fake, ctl) = (Fake::new(&[]), crate::controller::Controller::new(orbiters_core::settings::Settings::default()));
+            ctl.test_account_with_user("1");
+            ctl.test_vrchat_for_member(Some(me), Arc::new(move |sent| if sent.url.ends_with("/boop") { Routed::Answer(200, serde_json::json!({})) } else { fake.answer(sent) }));
+            let started = Wears { user: Some(me.into()), avatar: PICKED.into() };
+            *ctl.wears_before.lock().unwrap() = Some((started.clone(), 100));
+            ctl.update(|s| {
+                s.public_avatars.wears = Some(started);
+                s.launcher.friends = vec![Friend { id: FRIEND.into(), ..Default::default() }];
+                s.launcher.source = Source::SignedIn { user_id: me.into(), name: String::new() };
+            });
+            if game {
+                ctl.wears_in_game(WORE);
+            }
+            let look = || ctl.wears_by_history(Some(me), WORE.into(), 200);
+            look();
+            assert_eq!(worn_now(&ctl.view()), Some(WORE), "put on in the game since the start");
+            ctl.public_avatars_command(Command::Equip { id: PICKED.into(), name: "Paper Robot".into() });
+            assert_eq!(settled(&ctl).state, EquipState::Chosen);
+            let mut seen = vec![];
+            let mut now = |what: &str| seen.push((what.to_string(), [drawn(&ctl.view()), worn_now(&ctl.view())].map(|a| a == Some(PICKED))));
+            now("VRChat said yes");
+            look();
+            now("the list looked at");
+            let boop = orbiters_core::launcher::Action::Boop { to: FRIEND.into(), emoji: None };
+            let sent = ctl.launcher_do(orbiters_core::launcher::Action::As { account: me.into(), action: Box::new(boop) });
+            assert!(matches!(sent, Some(orbiters_core::launcher::Notice::Sent { .. })), "{sent:?}");
+            now("a boop");
+            look();
+            now("the list looked at again");
+            assert!(seen.iter().all(|(_, worn)| *worn == [true, true]), "{seen:?}");
+        }
+    }
+
+    fn warned(ctl: &Shared) -> Option<crate::controller::avatar_gun::Card> {
+        use crate::controller::avatar_gun::CardKind;
+        ctl.view().avatar_gun.card.clone().filter(|c| matches!(c.kind, CardKind::NotWorn(_)))
+    }
+
+    /// The game did not follow: which avatar, why, what is worn still and Try again are said, whatever shows; the next press takes that
+    /// away, and so does the game naming the avatar late. Where nothing would help there is no button.
+    #[test]
+    fn a_switch_that_failed_is_told_and_one_that_came_late_is_not() {
+        use crate::controller::avatar_gun::{CardKind, Command as OnCard, Helps, NotWorn};
+        let g = Game::new(true, false);
+        g.ctl.update(|s| s.vrchat_login.user = playing().vrchat_login.user);
+        assert_eq!(g.press(PICKED).state, EquipState::Failed(Why::DidNotFollow));
+        assert!(until(|| warned(&g.ctl).is_some()));
+        let card = warned(&g.ctl).unwrap();
+        assert!(card.title().contains("Paper Robot") && card.up(crate::controller::unix_ms()), "{card:?}");
+        assert_eq!(card.kind, CardKind::NotWorn(NotWorn { why: Why::DidNotFollow.says(), worn: "Copper Owl".into(), helps: Some(Helps::TryAgain) }));
+        // Try again: the same one is asked for, and nothing says that it failed meanwhile.
+        g.ctl.avatar_gun_command(OnCard::Main { card: card.id });
+        let e = g.ctl.view().public_avatars.equip.clone().unwrap();
+        assert_eq!((e.id.as_str(), e.serial, warned(&g.ctl)), (PICKED, 2, None));
+        assert!(until(|| warned(&g.ctl).is_some()));
+        // The game names it after all.
+        g.ctl.wears_in_game(PICKED);
+        assert_eq!((settled(&g.ctl).state, warned(&g.ctl)), (EquipState::Worn, None));
+        g.press(PRIVATE);
+        assert!(until(|| warned(&g.ctl).is_some()));
+        assert!(matches!(warned(&g.ctl).unwrap().kind, CardKind::NotWorn(NotWorn { helps: None, .. })));
+    }
+
+    /// VRChat's web service said yes and the game is long to load it: that is waited for, and nothing says it failed. (Named in the
+    /// game's log alone, OSC off, it is put on too.)
+    #[test]
+    fn an_avatar_long_to_load_is_waited_for() {
+        let g = Game::new(true, false);
+        g.ctl.update(|s| s.vrchat_login.user = playing().vrchat_login.user);
+        g.ctl.avatar_gun.lock().unwrap().change_wait = Some(std::time::Duration::from_millis(400));
+        g.ctl.public_avatars_command(Command::Equip { id: PICKED.into(), name: "Paper Robot".into() });
+        // Asked for over the web, then over OSC, each with its wait over.
+        assert!(until(|| g.asked() == [PICKED]));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert_eq!(g.ctl.view().public_avatars.equip.as_ref().unwrap().state, EquipState::Busy);
+        g.ctl.update(|s| s.n4n0.avatar_id = Some(PICKED.into()));
+        assert_eq!((settled(&g.ctl).state, warned(&g.ctl)), (EquipState::Worn, None));
+    }
+
+    /// Where the card cannot be: a shooter's question stays up and the window says it; no window and no game, the system says it.
+    #[test]
+    fn a_switch_that_failed_is_told_where_the_card_cannot_be() {
+        use crate::controller::avatar_gun::{Card, CardKind, Hint};
+        let g = Game::new(true, false);
+        let ask = Card { id: 900, kind: CardKind::Ask, from: "Kite".into(), avatar_id: THIRD.into(), avatar: "Moss Fox".into(), thumbnail: String::new(), until_ms: u64::MAX, for_ms: 1, hint: Hint::None };
+        g.ctl.update(|s| s.avatar_gun.card = Some(ask.clone()));
+        g.ctl.take_notices();
+        g.press(PICKED);
+        assert!(until(|| g.ctl.take_notices().iter().any(|n| matches!(n, crate::controller::Notice::Toast { message, .. } if message.contains("Paper Robot")))));
+        assert_eq!(g.ctl.view().avatar_gun.card, Some(ask));
+
+        let (ctl, _) = signed_in(&Fake::new(&[]));
+        ctl.public_avatars_command(Command::Equip { id: PRIVATE.into(), name: "Quiet Fox".into() });
+        assert!(until(|| !crate::system_notice::take_shown_of("Quiet Fox").is_empty()));
+        assert_eq!(warned(&ctl), None);
     }
 
     /// Another is pressed before VRChat has answered: it is drawn at once, VRChat is asked for it alone, and it is the one worn.

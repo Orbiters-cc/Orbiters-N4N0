@@ -1,0 +1,2 @@
+# Batch 1316: the warning of an avatar that was not put on.
+# The files are covered by avatar-gun and coverage-1214; this area holds their new translations.

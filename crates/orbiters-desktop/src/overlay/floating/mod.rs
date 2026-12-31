@@ -429,7 +429,7 @@ impl Floating {
         } else if let (Some(p), Some(n)) = (self.prompt.as_mut(), notice.as_ref()) {
             p.fit(cx.overlay, prompt::Face::World { earns_one: n.earns == Some(1.0), on: None, tall: n.switch.is_some() });
         } else if let (Some(p), Some(c)) = (self.prompt.as_mut(), gun.as_ref()) {
-            p.fit(cx.overlay, prompt::Face::Gun { ask: c.kind == crate::controller::avatar_gun::CardKind::Ask, tall: c.hinted() });
+            p.fit(cx.overlay, prompt::Face::Gun { ask: c.kind == crate::controller::avatar_gun::CardKind::Ask, px: crate::avatar_gun_ui::vr_px(c) });
         } else if let (Some(p), Some(_)) = (self.prompt.as_mut(), alert.as_ref()) {
             p.fit(cx.overlay, prompt::Face::Watch);
         } else if let Some(p) = self.prompt.as_mut().filter(|_| band.is_some()) {

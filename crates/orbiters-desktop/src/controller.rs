@@ -60,6 +60,7 @@ pub enum Notice {
 ///   takes it with `account_runtime` or `snapshot` held.
 /// - `account_runtime` is let go before the account is published; its generation is read under `snapshot` through
 ///   `account_generation` (C-7).
+/// - `snapshot` -> `wears_before`, and nothing under it.
 /// - `devices_said` -> `notices` (`devices_says`); never with `account_runtime` held, and nothing slow under it: an account
 ///   change waits for it.
 pub struct Controller {
@@ -83,6 +84,9 @@ pub struct Controller {
     osc_values: Mutex<OscValues>,
     worker_log: Mutex<VecDeque<String>>,
     notices: Mutex<Vec<Notice>>,
+    /// The avatar the app started with, kept by the one before it, and since when it was worn: until VRChat or the game says which
+    /// is worn (`controller/wearing.rs`).
+    wears_before: Mutex<Option<(crate::parts::public_avatars::Wears, i64)>>,
     /// The source of the running capture, reused when a world change starts a new segment.
     last_source: Mutex<Option<SourceSpec>>,
     /// Bumped when the session library changes.
@@ -542,6 +546,7 @@ pub mod quit_all;
 pub(crate) mod video_cacher;
 pub mod notice_switch;
 pub mod public_avatars;
+mod not_worn;
 mod wearing;
 pub mod avatar_cache;
 pub use account::{open_motion_settings, open_url};
@@ -584,6 +589,7 @@ impl Controller {
             osc_values: Mutex::new(OscValues::default()),
             worker_log: Mutex::new(VecDeque::new()),
             notices: Mutex::new(Vec::new()),
+            wears_before: Mutex::new(None),
             last_source: Mutex::new(None),
             library_version: AtomicU64::new(0),
             repaint: Mutex::new(None),

@@ -1,0 +1,7 @@
+{
+  "Couldn't put on {avatar}": "Nie udało się założyć: {avatar}",
+  "You're still wearing {avatar}": "Nadal masz na sobie: {avatar}",
+  "Your avatar stays as it was": "Twój awatar się nie zmienił",
+  "VRChat didn't switch to it. Its OSC may be off, or the avatar isn't in your favorites.": "VRChat się na niego nie przełączył. Może OSC jest tam wyłączone albo tego awatara nie ma w ulubionych.",
+  "VRChat's OSC may be off, or the avatar isn't in your favorites. Sign in to switch without either.": "Może OSC jest wyłączone albo awatara nie ma w ulubionych. Po zalogowaniu nie są potrzebne."
+}

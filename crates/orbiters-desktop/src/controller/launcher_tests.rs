@@ -5224,21 +5224,27 @@ fn a_start_waits_for_the_driver_of_the_vrchat_just_quit() {
     assert_eq!(other.started.lock().unwrap().len(), 1);
 }
 
-/// 60339: "Quit everything" while VRChat is still starting. The start is over, with no failure told and nothing started again by itself.
+/// 60339: "Quit everything" closed the VRChat a start had brought: that start is over with no failure told. One that failed by itself is told, whatever was closed beside it.
 #[test]
-fn a_start_ended_by_quit_everything_is_no_failure() {
-    use orbiters_core::anticheat::{Driver, Logged, Look};
-    let machine = Arc::new(Pretend { installed: true, ..Default::default() });
-    let c = controller(machine.clone());
-    *machine.eac.lock().unwrap() = Some(Look { launcher: true, ..Default::default() });
-    let there: Arc<dyn Machine> = machine.clone();
-    *c.launcher_started.lock().unwrap() = Some(Instant::now());
-    c.anticheat_follow(&there, Errand::plain(LaunchMode::Desktop, None), orbiters_core::visited::now() as i64, vec![]);
-    c.anticheat_closed();
-    let ended = Logged { opened: orbiters_core::visited::now() as i64 + 5, finished: Some((206, "EAC unload timeout".into())) };
-    *machine.eac.lock().unwrap() = Some(Look { logged: Some(ended), driver: Driver::Loaded, ..Default::default() });
-    eventually_so(|| c.launcher_started.lock().unwrap().is_none());
-    std::thread::sleep(Duration::from_millis(60));
-    assert_eq!(c.view().launcher.start_held, None, "nothing is said to have failed");
-    assert!(machine.started.lock().unwrap().is_empty(), "and it does not start again");
+fn only_a_start_whose_vrchat_quit_everything_closed_is_no_failure() {
+    use orbiters_core::anticheat::{Failure, Kind};
+    let c = controller(Arc::new(Pretend { installed: true, ..Default::default() }));
+    let there: Arc<dyn Machine> = Arc::new(Pretend { installed: true, ..Default::default() });
+    let told = |kind, closed: Vec<u32>| {
+        c.anticheat_closed(closed);
+        c.anticheat_failed(&there, Errand::plain(LaunchMode::Desktop, None), &[7], Failure { kind, code: None, words: String::new() }, 0, true);
+        c.view().launcher.start_held.as_ref().is_some_and(|h| h.why.as_ref().is_some_and(|why| why.kind == kind))
+    };
+    assert!(!told(Kind::Closed, vec![9]), "the one it brought");
+    for kind in [Kind::Restart, Kind::Repair, Kind::Connection, Kind::Refused, Kind::Unloading, Kind::AnotherGame] {
+        assert!(told(kind, vec![9]), "{kind:?}");
+    }
+    assert!(told(Kind::Closed, vec![7]), "one that ran before it");
+    // Closed, then started anew.
+    c.anticheat_closed(vec![9]);
+    let looks = Arc::new(Pretend { installed: true, ..Default::default() });
+    *looks.eac.lock().unwrap() = Some(Default::default());
+    let looks: Arc<dyn Machine> = looks;
+    c.anticheat_follow(&looks, Errand::plain(LaunchMode::Desktop, None), orbiters_core::visited::now() as i64, vec![7]);
+    assert!(c.launcher.lock().unwrap().eac.closed.is_empty());
 }

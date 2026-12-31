@@ -459,9 +459,10 @@ impl Controller {
                 let here = Here;
                 // Identified at the confirmation, from the system itself (never the app's view, which can be late).
                 let targets = targets(&here.processes()).only(selection);
+                let vrchats: Vec<u32> = targets.vrchat.iter().map(|p| p.pid).collect();
                 let mut told = |state: State| {
                     if state == State::ClosingVrchat {
-                        ctl.anticheat_closed();
+                        ctl.anticheat_closed(vrchats.clone());
                     }
                     ctl.update(|s| s.quit_all.state = state);
                 };

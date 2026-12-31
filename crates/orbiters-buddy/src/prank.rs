@@ -81,6 +81,23 @@ pub const FAR: [f32; 2] = [80.0, 250.0];
 pub const PANES: usize = 3;
 pub const ICONS: usize = 6;
 
+/// Icons lie on the desktop, and the desktop is behind all windows: whether one as large as this is seen all the way from `a` to `b`.
+pub fn seen(w: &World, a: P, b: P, half: f32) -> bool {
+    let q = r(a.x.min(b.x) - half, a.y.min(b.y) - half, a.x.max(b.x) + half, a.y.max(b.y) + half);
+    !w.panes.iter().map(|b| &b.r).chain(w.bars.iter().map(|b| &b.r)).any(|b| b.over(&q))
+}
+/// The same for its whole way: from where it is to the height `y` it is carried at, along there, and to where it goes.
+pub fn seen_along(w: &World, from: P, y: f32, to: P, half: f32) -> bool {
+    seen(w, from, p(from.x, y), half) && seen(w, p(from.x, y), p(to.x, y), half) && seen(w, p(to.x, y), to, half)
+}
+/// And for two that go half round each other.
+pub fn seen_round(w: &World, a: P, b: P, half: f32) -> bool {
+    let mid = (a + b) * 0.5;
+    seen(w, mid, mid, 0.5 * (a - b).long() + half)
+}
+/// So much more room than an icon needs there has to be when it chooses, hip heights: it sways as it walks.
+const SPARE: f32 = 0.08;
+
 /// What it knows when it chooses.
 pub struct Sight<'a> {
     pub world: &'a World,
@@ -149,10 +166,15 @@ impl Sight<'_> {
     fn clear(&self, at: P, half: f32) -> bool {
         self.free(at, at, half)
     }
-    /// Nor before any of it on its way from `a` to `b`: the desktop is behind all windows, and so is what lies on it.
+    /// Nor before any of it on its way from `a` to `b`.
     fn free(&self, a: P, b: P, half: f32) -> bool {
         let q = r(a.x.min(b.x) - half, a.y.min(b.y) - half, a.x.max(b.x) + half, a.y.max(b.y) + half);
-        self.world.screens.iter().any(|s| s.all.covers(&q)) && !self.world.panes.iter().any(|b| b.r.over(&q)) && !self.world.bars.iter().any(|b| b.r.over(&q))
+        self.world.screens.iter().any(|s| s.all.covers(&q)) && seen(self.world, a, b, half)
+    }
+    /// Nor before its name, under it.
+    fn named(&self, at: P, half: f32) -> bool {
+        let c = self.icons.cell;
+        self.clear(at, half) && [-1.0, 1.0].iter().all(|k| seen(self.world, at + p(k * (0.42 * c.x - half).max(0.0), 0.0), at + p(0.0, (0.62 * c.y - half).max(0.0)), half))
     }
     fn carries(&self, dice: &mut Dice) -> Ways {
         let (h, cell, mut ways): (f32, P, Ways) = (self.size.hip, self.icons.cell, vec![]);
@@ -171,7 +193,8 @@ impl Sight<'_> {
                     }
                     // Before its chest, it goes along at this height.
                     let held = |x: f32, dir: f32| p(x + dir * self.reach.ahead * h, l.y - (self.reach.shoulders - HOLDS) * h);
-                    if !self.free(i.mid, held(x, dir), i.half) {
+                    let room = i.half + SPARE * h;
+                    if !seen(self.world, i.mid, held(x, dir), room) {
                         continue;
                     }
                     let Some((w, jumps)) = self.way(k, x) else { continue };
@@ -183,14 +206,14 @@ impl Sight<'_> {
                             let up = (l.y - at.y) / h;
                             let free = |o: &Icon| o.id == i.id || (o.mid.x - at.x).abs() > 0.6 * cell.x || (o.mid.y - at.y).abs() > 0.6 * cell.y;
                             let near = (at - i.mid).long() / h;
-                            if n.abs() < 2 || !(1.2..9.0).contains(&near) || !self.icons.all.iter().all(free) || !self.clear(at, i.half) {
+                            if n.abs() < 2 || !(1.2..9.0).contains(&near) || !self.icons.all.iter().all(free) || !self.named(at, i.half) {
                                 continue;
                             }
                             let puts = (n as f32).signum();
                             if let Some((far, rise)) = self.reach.of(up) && rise <= 0.0
                                 && on(at.x - puts * far * h)
-                                && self.free(held(x, dir), held(at.x - puts * far * h, puts), i.half)
-                                && self.free(held(at.x - puts * far * h, puts), at, i.half)
+                                && seen(self.world, held(x, dir), held(at.x - puts * far * h, puts), room)
+                                && seen(self.world, held(at.x - puts * far * h, puts), at, room)
                             {
                                 to.push((1.0, (at, at.x - puts * far * h, puts)));
                             }
@@ -214,7 +237,7 @@ impl Sight<'_> {
             for b in &of[n + 1..] {
                 let (d, mid) = (b.mid - a.mid, (a.mid + b.mid) * 0.5);
                 // (Nothing between them: they are next to each other, or as good as that.)
-                if d.long() < 0.35 * h || d.long() > (1.7 * self.reach.arm * h).min(1.7 * self.icons.cell.long()) || out + more(a) + more(b) > ICONS {
+                if d.long() < 0.35 * h || d.long() > (1.7 * self.reach.arm * h).min(1.7 * self.icons.cell.long()) || out + more(a) + more(b) > ICONS || !seen_round(self.world, a.mid, b.mid, a.half.max(b.half) + 2.0) {
                     continue;
                 }
                 for (k, l) in self.ledges.iter().enumerate().filter(|(_, l)| l.stand) {
@@ -326,7 +349,9 @@ mod tests {
                     assert!(icons.all.iter().all(|i| i.id == icon.id || (i.mid - to).long() > 50.0), "the place is free");
                     let n = p((to.x - icon.mid.x) / icons.cell.x, (to.y - icon.mid.y) / icons.cell.y);
                     assert!((n.x - n.x.round()).abs() < 0.01 && (n.y - n.y.round()).abs() < 0.01, "of the same grid");
-                    assert!(!w.panes.iter().any(|q| q.r.has(to)) && to.y < 1392.0);
+                    // All of it is seen, there and on its way.
+                    let on = on.y - (REACH.shoulders - HOLDS) * Z.hip;
+                    assert!(seen_along(&w, icon.mid, on, to, icon.half) && seen(&w, to, to + p(0.0, 0.4 * icons.cell.y), icon.half), "{icon:?} to {to:?}");
                 }
                 Prank::Swap { a, b, .. } => assert!(a.id != b.id && (a.mid - b.mid).long() < 1.8 * icons.cell.long()),
             }
@@ -358,6 +383,34 @@ mod tests {
         assert!(under.iter().all(|t| matches!(t, Thing::Pane(_))), "{under:?}");
         // Nowhere it gets to: nothing.
         assert!(chosen(&|w| w.panes.clear(), None, &none, &[]).is_empty());
+    }
+    /// Two are swapped where both hands get to them from between them, and are not even tried where they do not: icons as far from each
+    /// other as Windows puts them, for each of its sizes and for short arms and long ones.
+    #[test]
+    fn it_swaps_what_it_reaches_with_both_hands() {
+        let cell = p(93.0, 98.0);
+        let w = World { panes: vec![], ..desk() };
+        let mut can = vec![];
+        for arm in [0.62, 0.85, 1.05] {
+            for hip in crate::SIZES {
+                let z = Size { hip, ..Z };
+                let (ledges, sides) = (w.ledges(z), w.sides(z));
+                // (A block of them, from its feet to over its head.)
+                let all: Vec<Icon> = (0..40).map(|k| Icon { id: 100 + k, mid: p(900.0 + (k % 4) as f32 * cell.x, 1340.0 - (k / 4) as f32 * cell.y), half: 24.0 }).collect();
+                let icons = Icons { all, cell };
+                let s = Sight { size: z, reach: Reach { arm, ..REACH }, ..sight(&w, &ledges, &sides, &icons, &[]) };
+                let ways = s.swaps();
+                for (_, _, prank) in &ways {
+                    let Prank::Swap { a, b, x } = prank else { panic!("{prank:?}") };
+                    for i in [a, b] {
+                        let off = p(i.mid.x - x, 1392.0 - REACH.shoulders * hip - i.mid.y);
+                        assert!(off.long() < arm * hip, "{prank:?} at {hip} with arms of {arm}");
+                    }
+                }
+                can.push(!ways.is_empty());
+            }
+        }
+        assert_eq!(can, [false, true, true, true, false, true, true, true, true, true, true, true]);
     }
     /// Where it stands for an icon at any height, its arm reaches it.
     #[test]

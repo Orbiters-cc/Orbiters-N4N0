@@ -32,10 +32,12 @@ with the same event when another program moves the play space. So a jump of the 
 taken for one: the distance is given back, and the recenter asked again once the headset's poses show it. In the VR sandbox (31 December 2026) a
 driver's offset of 1000 / -500 mm became a centre of 997 / -498 mm in SteamVR's setup. Its chaperone file had not been written three seconds later.
 
-**Hiding a preview reads that file again** (batch 1316), so a recenter made under our preview is lost with it (the head was 503 mm from the centre):
-it is asked again once the poses show the preview gone, a second at most, and then counts (the head 0.7 mm from the centre, simulator).
-**Known limit:** through the play space, a recenter made before the walk and not in SteamVR's file yet is lost when the walk is given back or N4N0
-ends: the person stands where the centre was before that recenter, until they recenter again.
+**Hiding a preview reads that file again** (batch 1316), so a recenter of this session is lost with it. Through the play space, *Back to my place* left the
+person 354 mm beside where the walk began, and a recenter made in a walk did not count (the head 503 mm from the centre). It also hides late: what is
+read at once is still the walk's, what is shown at once is lost. So once the poses show it hidden (a second at most), the play space SteamVR
+gives is compared with where the walk began, and that is shown when they differ (`WalkBoost::settle`), and a reset told of meanwhile is taken for our own; a recenter under our preview is asked again once
+the preview is gone. **Known limit:** when N4N0 ends, SteamVR drops our preview and goes by its
+file, which we never write: after a recenter that is not in it yet, the person stands where the centre was before that recenter, until they recenter again.
 
 ## Walking and turning before there is a world
 

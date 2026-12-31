@@ -91,8 +91,7 @@ fn look(ctx: &egui::Context) {
         let does = |e: &Event| matches!(e, Event::PointerButton { .. } | Event::Key { pressed: true, .. } | Event::MouseWheel { .. } | Event::Text(_) | Event::WindowFocused(true));
         i.pointer.delta() != egui::Vec2::ZERO || i.events.iter().any(does)
     };
-    if UNSEEN.load(Ordering::Acquire) && ctx.input(used) {
-        orbiters_buddy::windows::unseen::used();
+    if UNSEEN.load(Ordering::Acquire) && ctx.input(used) && orbiters_buddy::windows::unseen::used() {
         UNSEEN.store(false, Ordering::Release);
     }
     static WATCHED: std::sync::Once = std::sync::Once::new();

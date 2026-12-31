@@ -109,7 +109,7 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             }
             let size = (rect.height() * 0.42).clamp(18.0, 32.0);
             let top = rect.center().y - (size + 3.0 + 11.0) / 2.0;
-            let at = pos2(rect.center().x, top + size / 2.0);
+            let at = pos2(tile_icon_x(rect, size, item.action, facts), top + size / 2.0);
             widgets::icon(p, at, icon, size, ink);
             if has_badge {
                 badge(p, at, size, look::accent(), look::on_accent());
@@ -1520,6 +1520,14 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             // What a press does, a copy (batch 1213: YouTube's mark read as "open YouTube"); a tick once it is copied.
             let (glyph, ink) = if facts.playing_link_copied { (icons::CHECK, look::on_accent()) } else { (PLAYING_CHIP_GLYPH, look::label()) };
             widgets::icon(p, drawn.center(), glyph, drawn.width() * 0.56, ink);
+        }
+        Look::WalkBack => {
+            let drawn = rect.shrink(if pressed { 3.5 } else { 2.0 });
+            p.circle_filled(drawn.center(), drawn.width() / 2.0, if hovered { look::accent() } else { theme::mix(look::tile(), Color32::BLACK, 0.35) });
+            if hovered {
+                p.circle_stroke(drawn.center(), drawn.width() / 2.0 - 0.75, Stroke::new(1.5, Color32::WHITE));
+            }
+            widgets::icon(p, drawn.center(), icons::ARROW_COUNTER_CLOCKWISE, drawn.width() * 0.6, if hovered { look::on_accent() } else { look::label() });
         }
         Look::Transport(glyph) => {
             if let Some((ring, center)) = shape.ring {

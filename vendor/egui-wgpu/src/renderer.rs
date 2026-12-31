@@ -289,7 +289,7 @@ pub struct Renderer {
     staging_failed: bool,
 
     /// Orbiters - N4N0: pictures in one colour, while that is asked for (`mono.rs`).
-    mono: Option<crate::mono::Painter>,
+    pub(crate) mono: crate::mono::Mine,
     uniform_bind_group_layout: wgpu::BindGroupLayout,
     output_color_format: wgpu::TextureFormat,
 }
@@ -582,7 +582,7 @@ impl Renderer {
             options,
             callback_resources: CallbackResources::default(),
             staging_failed: !filled,
-            mono: None,
+            mono: Default::default(),
             uniform_bind_group_layout,
             output_color_format,
         }
@@ -666,7 +666,7 @@ impl Renderer {
 
                     if let Some(Texture { bind_group, .. }) = self.textures.get(&mesh.texture_id) {
                         // Orbiters - N4N0: a picture in one colour; egui's own pipeline comes back for what follows it.
-                        if crate::mono::Painter::begin(&self.mono, render_pass, mesh.texture_id) {
+                        if crate::mono::Painter::begin(&self.mono.painter, render_pass, mesh.texture_id) {
                             needs_reset = true;
                         }
                         render_pass.set_bind_group(1, bind_group, &[]);

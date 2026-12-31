@@ -479,3 +479,10 @@ fn an_install_keeps_its_id_for_less_than_thirteen_months() {
     assert_eq!(id(&dir), second);
     std::fs::remove_dir_all(dir).ok();
 }
+
+/// A trial in a sandbox is nobody's use of the app.
+#[test]
+fn a_sandbox_sends_no_statistics() {
+    use super::spool::sends;
+    assert!(sends(false, false) && !sends(true, false) && sends(true, true));
+}

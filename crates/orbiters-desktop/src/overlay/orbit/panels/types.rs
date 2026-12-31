@@ -930,6 +930,8 @@ pub struct Facts {
     pub fast_walk: bool,
     /// What would make it the better way, when it is on and goes through the play space.
     pub fast_walk_lesser: Option<&'static str>,
+    /// How far (metres) from their place Fast walk, switched off, leaves the person: its tile has the way back.
+    pub walk_left: Option<u16>,
     /// N4N0 is on: Ask has someone to talk to.
     pub n4n0: bool,
     /// The person switched N4N0's assistant off (listening, answers): the switch on Ask N4N0's tiles.

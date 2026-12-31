@@ -848,6 +848,9 @@ impl Service {
             log_info!("service quit waiting for child processes");
             for (pid, what) in crate::children::end_all(leave_within) {
                 log_warn!("quitting: {what} (process {pid}) had not left; ended", what = orbiters_core::app_log::Word(what), pid = pid); // i18n: not shown (a log's line)
+                if what == crate::controller::kept_projects::ROLE {
+                    log_warn!("quitting: the round was at: {at}", at = orbiters_core::app_log::Word(crate::controller::kept_projects::was_making())); // i18n: not shown (a log's line)
+                }
             }
             crate::quit_times::step("the programs"); // i18n: not shown (the log)
             crate::quit_times::done(programs.map(crate::children::Following::seen).unwrap_or_default());
@@ -1176,6 +1179,7 @@ impl Service {
             ToService::VrSpace { status } => ctl.set_vr_space(status),
             ToService::VrSpaceAsk { ask } => ctl.ask_vr_space(ask),
             ToService::AvatarInVr { worn, face } => ctl.set_avatar_in_vr(worn, face),
+            ToService::WalkLeft { metres } => ctl.set_walk_left(metres),
             ToService::WalkPath { path } => ctl.set_walk_path(crate::tracking::walk_path_said(path, self.smoothing.locked().previous_loaded)),
             // Which Talk button is held matters: the service lets it go when that window or overlay goes away.
             ToService::N4n0 { command: N4n0Command::Talk { down, stamp, press } } => {

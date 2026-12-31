@@ -183,6 +183,22 @@ fn the_walk_reaches_every_device_through_the_hook() {
         assert!(distance(in_room(send_pose(0, pose), origin)) < 1e-5);
     }
     assert_eq!(send_pose(0, pose).vec_world_from_driver_translation, [0.0; 3]);
+    // An overlay that died and was not started again: what it carried is given back, and the next one starts from nothing.
+    again.send(&moving);
+    control.block().walk_pid.store(u32::MAX - 3, Ordering::Release);
+    std::thread::sleep(PAST_THE_COAST);
+    frame();
+    assert!(send_pose(0, pose).vec_world_from_driver_translation[0] > 10.0, "held for the one that may start again");
+    driver_orbiters_smooth::give_the_walk_back_after_for_tests(0);
+    frame();
+    assert_eq!(send_pose(0, pose).vec_world_from_driver_translation, [0.0; 3], "given back");
+    let mut again = WalkLink::open_named(&name).unwrap();
+    assert_eq!(again.current(), WalkNow::default());
+    again.send(&WalkNow { offset: [2.0, 0.0, 0.0], velocity: [0.0; 3] });
+    frame();
+    assert_eq!(send_pose(0, pose).vec_world_from_driver_translation, [2.0, 0.0, 0.0], "and carries again");
+    again.send(&WalkNow::default());
+
     unsafe { (vtable.cleanup)(provider) };
     assert_eq!(host_pose_entry(), unhooked, "Cleanup put the host's original back");
 

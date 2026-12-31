@@ -119,3 +119,101 @@ fn a_window_refused_its_pipelines_shows_its_page_and_gets_them_later() {
     }
     assert_eq!(asked(&mut window, 400), 0, "and nothing is asked for any more");
 }
+
+/// Only the glass has no memory: what is behind it is copied and there, and the panel is the plain one until the glass is made.
+#[test]
+fn a_panel_refused_its_glass_alone_is_plain_and_gets_it_later() {
+    let Some(mut whole) = Window::open() else { return };
+    let wanted = whole.settled();
+    let glass = Rect::from_min_max(pos2(310.0, 210.0), pos2(690.0, 490.0));
+    // (What it is seen through is made when the window opens, the glass with the first panel.)
+    let mut window = Window::open().expect("a GPU, as before");
+    seam::short_for("fn fs_inside_away(");
+    let plain = window.settled();
+    assert!(crate::backdrop::there(window.gpu.textures()), "what is behind it can be copied");
+    assert!(differ([&wanted[1], &plain[1]], glass) > 100, "no glass");
+    let marked = plain[1].pixels[MARKED.x as usize + MARKED.y as usize * SIZE.x as usize];
+    assert!(marked.g() > 60 && marked.r() < 20, "the page, darkened: {marked:?}");
+    seam::short(false);
+    seam::pass(Duration::from_secs(6));
+    window.settled();
+    whole.time = window.time;
+    assert_eq!(differ([&whole.settled()[1], &window.settled()[1]], glass), 0, "it is glass");
+}
+
+/// What production said, in the words of an English and a French Windows, is short memory; what is wrong in a shader is not.
+#[test]
+fn short_memory_is_told_from_a_mistake_in_any_language() {
+    let of = |said: &str| Refusal::from_words(said.into());
+    for said in [
+        "Internal error in ID3D12Device::CreateGraphicsPipelineState: Not enough memory resources are available to complete this operation. (0x8007000E)",
+        "Les ressources mémoire disponibles sont insuffisantes pour exécuter cette opération. (0x8007000E)",
+    ] {
+        assert_eq!((of(said).short, of(said).code), (true, Some(0x8007_000E)), "{said}");
+    }
+    let mistake = of("Validation Error\n\nCaused by:\n  In Device::create_render_pipeline, label = 'orbiters glass'\n    ShaderModule with 'orbiters glass' label is invalid");
+    assert_eq!((mistake.short, mistake.code), (false, None));
+}
+
+/// On their threads, as in the window: one is made at a time, the next when it is done, and each is put where it belongs.
+#[test]
+fn retries_take_turns_on_their_thread() {
+    struct Put(u32);
+    let Some(gpu) = Offscreen::new().ok() else { return };
+    let (ctx, textures) = (Context::default(), gpu.textures().clone());
+    let tries = Tries::of(&mut textures.write().callback_resources);
+    tries.all().at_once = false;
+    let (began, begins) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    // (Neither answers before it is let: what one look finds is certain.)
+    let wait = Arc::new(Mutex::new(wait));
+    let waits = wait.clone();
+    let short = || Refusal { short: true, code: None, said: String::new(), told: false };
+    let b = began.clone();
+    tries.put_off("first", short(), move || {
+        b.send("first").unwrap();
+        wait.lock().unwrap().recv().unwrap();
+        Ok(Box::new(|r: &mut CallbackResources| drop(r.insert(Put(1)))))
+    });
+    tries.put_off("second", short(), move || {
+        began.send("second").unwrap();
+        waits.lock().unwrap().recv().unwrap();
+        Err(short())
+    });
+    assert_eq!(look(&ctx, &textures).len(), 2);
+    seam::pass(Duration::from_secs(6));
+    assert_eq!(look(&ctx, &textures), []);
+    assert_eq!(begins.recv(), Ok("first"));
+    assert_eq!(look(&ctx, &textures), []);
+    assert!(begins.try_recv().is_err(), "the second waits its turn");
+    go.send(()).unwrap();
+    // (Until its thread has answered.)
+    let next = || std::iter::repeat_with(|| look(&ctx, &textures)).inspect(|_| std::thread::yield_now()).find(|n| !n.is_empty()).unwrap();
+    assert_eq!(next(), [News::Back { what: "first", times: 1 }]);
+    assert_eq!(textures.read().callback_resources.get::<Put>().map(|p| p.0), Some(1));
+    go.send(()).unwrap();
+    assert_eq!(next(), [News::Still { what: "second", times: 1, next: Duration::from_secs(10) }]);
+    assert_eq!(begins.recv(), Ok("second"));
+}
+
+/// One that panics on its thread is asked for again later, and the next has its turn.
+#[test]
+fn a_retry_that_panics_does_not_stop_the_next() {
+    let Some(gpu) = Offscreen::new().ok() else { return };
+    let (ctx, textures) = (Context::default(), gpu.textures().clone());
+    let tries = Tries::of(&mut textures.write().callback_resources);
+    tries.all().at_once = false;
+    let short = || Refusal { short: true, code: None, said: String::new(), told: false };
+    tries.put_off("first", short(), || panic!("on purpose, for the test"));
+    tries.put_off("second", short(), || Ok(done()));
+    assert_eq!(look(&ctx, &textures).len(), 2);
+    seam::pass(Duration::from_secs(6));
+    let began = Instant::now();
+    let mut news = Vec::new();
+    while news.len() < 2 {
+        assert!(began.elapsed() < Duration::from_secs(20), "it waits for good: {news:?}");
+        news.extend(look(&ctx, &textures));
+        std::thread::yield_now();
+    }
+    assert_eq!(news, [News::Still { what: "first", times: 1, next: Duration::from_secs(10) }, News::Back { what: "second", times: 1 }]);
+}

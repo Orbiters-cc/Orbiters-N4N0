@@ -3,7 +3,7 @@
 //!
 //! The desktop's list of icons may take its time, and so may the disk: both are a thread's own ([`Places::hands`]), which also carries
 //! everything back, one after the other; the avatar's pictures wait for none of it.
-use super::desk::{Call, held, may, set_window, whole_rect};
+use super::desk::{Call, answers, born, held, is_away, may, set_window, whole_rect};
 use super::icons::{List, View};
 use crate::prank::{Icons, Thing};
 use crate::world::P;
@@ -22,6 +22,9 @@ struct Place {
     on: Way,
     /// Whose window it is, and since when that program runs: numbers of windows are used again.
     of: (u32, u64),
+    /// It was left in the middle of what `on` says, and nobody has looked since where it really is: by a program before this one, or it did
+    /// not answer on its way back. (Not on the disk: whatever is read from there is that.)
+    before: bool,
 }
 /// What is done with it now: what a crash leaves behind is somewhere near that.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,16 +70,16 @@ fn read(file: &str) -> Out {
                 "icon" => Thing::Icon(id),
                 _ => return None,
             };
-            Some((thing, Place { was: to(a, b)?, left: to(c, d)?, on: match on { 0 => Way::None, 1 => Way::Held, 2 => Way::Back, _ => return None }, of: (u32::try_from(process).ok()?, born as u64) }))
+            Some((thing, Place { was: to(a, b)?, left: to(c, d)?, on: match on { 0 => Way::None, 1 => Way::Held, 2 => Way::Back, _ => return None }, of: (u32::try_from(process).ok()?, born as u64), before: true }))
         })
         .collect()
 }
-/// Whether something that is at `now` is where the avatar left it: if not, somebody has moved it since. `after`: a program ended in the
-/// middle of it.
-fn is_ours(t: Thing, q: &Place, now: [i32; 2], after: bool) -> bool {
+/// Whether something that is at `now` is where the avatar left it: if not, somebody has moved it since. What was left in
+/// the middle of it is near that, or on its way back.
+fn is_ours(t: Thing, q: &Place, now: [i32; 2]) -> bool {
     let far = |a: [i32; 2], by: [i32; 2]| (a[0] - now[0]).abs() <= by[0] && (a[1] - now[1]).abs() <= by[1];
     far(q.left, [2; 2])
-        || after && match (q.on, t) {
+        || q.before && match (q.on, t) {
             (Way::None, _) => false,
             // (Windows only ever along the ground.)
             (Way::Held, Thing::Pane(_)) => far(q.left, [2 * STEP[1] + 20, 2]),
@@ -112,8 +115,8 @@ enum Do {
     /// It has let go of this icon: where Windows has it now is where it was left.
     Rests(u64),
     Keep,
-    /// Each to where it was, softly or at once; `after` a program that ended in the middle of it.
-    Back { of: Vec<Thing>, softly: bool, after: bool },
+    /// Each to where it was, softly or at once.
+    Back { of: Vec<Thing>, softly: bool },
     End,
 }
 struct Hands {
@@ -181,8 +184,18 @@ impl Worker {
     }
     fn at(&self, t: Thing, q: &Place) -> Option<[i32; 2]> {
         match t {
-            Thing::Pane(id) => whole_rect(id).filter(|_| super::desk::born(id) == Some(q.of)),
+            Thing::Pane(id) => whole_rect(id).filter(|_| born(id) == Some(q.of)),
             Thing::Icon(id) => self.list.as_ref()?.place(id),
+        }
+    }
+    /// Whether it is gone for good; and whether nobody can say now where it is or will be: it does not answer, or is down on the taskbar.
+    fn is_gone(&self, t: Thing, q: &Place) -> bool {
+        matches!(t, Thing::Pane(id) if born(id) != Some(q.of))
+    }
+    fn is_silent(&self, t: Thing) -> bool {
+        match t {
+            Thing::Pane(id) => is_away(id) || !answers(id, 1000),
+            Thing::Icon(id) => self.list.as_ref().is_none_or(|l| l.place(id).is_none()),
         }
     }
     fn put(&self, t: Thing, to: [i32; 2]) {
@@ -195,7 +208,7 @@ impl Worker {
             }
         }
     }
-    fn back(&mut self, mut of: Vec<Thing>, softly: bool, after: bool) {
+    fn back(&mut self, mut of: Vec<Thing>, softly: bool) {
         if of.iter().any(|t| matches!(t, Thing::Icon(_))) {
             // (Anew: the desktop may have started again since, and the list from before says nothing then.)
             self.look();
@@ -209,17 +222,17 @@ impl Worker {
         for t in of {
             let Some(q) = self.shared.with(|o| o.get(&t).copied()) else { continue };
             // (Nobody sees where it is now: once it is back on the desktop.)
-            if let Thing::Pane(id) = t && super::desk::born(id) == Some(q.of) && super::desk::is_away(id) {
+            if let Thing::Pane(id) = t && born(id) == Some(q.of) && is_away(id) {
                 continue;
             }
             match self.at(t, &q) {
-                Some(now) if is_ours(t, &q, now, after) => ways.push((ways.len() as f32 * APART, t, q, now)),
+                Some(now) if is_ours(t, &q, now) => ways.push((ways.len() as f32 * APART, t, q, now)),
                 _ => self.shared.with(|o| { o.remove(&t); }),
             }
         }
         self.shared.with(|o| {
             for (_, t, _, now) in &ways {
-                o.entry(*t).and_modify(|q| (q.left, q.on) = (*now, Way::Back));
+                o.entry(*t).and_modify(|q| (q.left, q.on, q.before) = (*now, Way::Back, false));
             }
         });
         if !ways.is_empty() {
@@ -232,8 +245,8 @@ impl Worker {
             if self.stopped() {
                 // (A game: what is on its way waits where it is.)
                 self.shared.with(|o| {
-                    for (_, t, _, from) in &ways {
-                        o.entry(*t).and_modify(|q| (q.left, q.on) = (last.get(t).copied().unwrap_or(*from), Way::None));
+                    for (_, t, ..) in &ways {
+                        o.entry(*t).and_modify(|q| (q.on, q.before) = (Way::Back, true));
                     }
                 });
                 break;
@@ -253,17 +266,27 @@ impl Worker {
                 }
                 let k = { let x = x.min(1.0); x * x * (3.0 - 2.0 * x) };
                 let to = [0, 1].map(|i| from[i] + ((q.was[i] - from[i]) as f32 * k).round() as i32);
-                // Taken on the way.
-                let taken = last.get(thing).is_some_and(|l| self.at(*thing, q).is_none_or(|now| (now[0] - l[0]).abs().max((now[1] - l[1]).abs()) > 60));
-                if !taken {
+                let off = |by: [i32; 2], most: i32| self.at(*thing, q).is_none_or(|now| (now[0] - by[0]).abs().max((now[1] - by[1]).abs()) > most);
+                // Taken on the way, or slow to follow.
+                let astray = last.get(thing).is_some_and(|l| off(*l, 60));
+                if !astray {
                     self.put(*thing, to);
                     last.insert(*thing, to);
+                    if x < 1.0 {
+                        return true;
+                    }
                 }
-                if taken || x >= 1.0 {
-                    self.shared.with(|o| { o.remove(thing); });
+                // It is forgotten once it is seen there, is gone, or is somebody's: one that does not answer is kept in mind.
+                if (astray || off(q.was, 2)) && !self.is_gone(*thing, q) && self.is_silent(*thing) {
+                    self.shared.with(|o| { o.entry(*thing).and_modify(|q| (q.on, q.before) = (Way::Back, true)); });
                     return false;
                 }
-                true
+                // (It has answered: whatever it had yet to do is done.)
+                if astray && last.get(thing).is_some_and(|l| !off(*l, 60)) {
+                    return true;
+                }
+                self.shared.with(|o| { o.remove(thing); });
+                false
             });
             std::thread::sleep(Duration::from_millis(7));
         }
@@ -292,7 +315,7 @@ impl Worker {
                         }
                     }
                     Do::Keep => self.keep(),
-                    Do::Back { of, softly, after } => self.back(of, softly, after),
+                    Do::Back { of, softly } => self.back(of, softly),
                     Do::Put(..) => {}
                     Do::End => return,
                 }
@@ -372,14 +395,14 @@ impl Places {
             Thing::Icon(_) => at.map(|q| [q.x.round() as i32, q.y.round() as i32]),
         };
         let Some(now) = now else { return };
-        let of = if let Thing::Pane(id) = t { super::desk::born(id).unwrap_or_default() } else { (0, 0) };
+        let of = if let Thing::Pane(id) = t { born(id).unwrap_or_default() } else { (0, 0) };
         self.shared.with(|o| {
-            let q = o.entry(t).or_insert(Place { was: now, left: now, on: Way::Held, of });
+            let q = o.entry(t).or_insert(Place { was: now, left: now, on: Way::Held, of, before: false });
             // (Somebody put it elsewhere since: that is its place now.)
-            if !is_ours(t, q, now, false) {
-                *q = Place { was: now, left: now, on: Way::Held, of };
+            if !is_ours(t, q, now) {
+                *q = Place { was: now, left: now, on: Way::Held, of, before: false };
             }
-            (q.left, q.on) = (now, Way::Held);
+            (q.left, q.on, q.before) = (now, Way::Held, false);
         });
         self.keep();
     }
@@ -430,27 +453,23 @@ impl Places {
         if of.is_empty() || !self.any() {
             return;
         }
-        for t in &of {
-            self.shared.with(|o| { o.entry(*t).and_modify(|q| q.on = Way::None); });
-        }
+        self.lets_go(&of);
         if !may(Call::Move) {
             self.owed.extend(of);
             return;
         }
-        self.ask(Do::Back { of, softly: true, after: false });
+        self.ask(Do::Back { of, softly: true });
     }
-    /// What a program before this one left elsewhere as it ended in the middle of it.
-    pub fn recovers(&mut self) {
-        let of = self.out();
-        if of.is_empty() {
-            return;
-        }
-        if may(Call::Move) {
-            self.ask(Do::Back { of, softly: true, after: true });
-        } else {
-            self.owed = of;
-        }
+    /// The avatar has these in its hands no more. (What a program before this one had in its own stays as that wrote it, until it was seen
+    /// where it is: how far from there it may be hangs on it.)
+    fn lets_go(&self, of: &[Thing]) {
+        self.shared.with(|o| {
+            for q in o.iter_mut().filter(|(t, q)| of.contains(t) && !q.before) {
+                q.1.on = Way::None;
+            }
+        });
     }
+    /// Also what a program before this one left elsewhere, as it ended in the middle of it.
     pub fn all_back(&mut self) {
         self.back(self.out());
     }
@@ -480,10 +499,8 @@ impl Places {
     pub fn ends(&mut self) {
         if self.any() && may(Call::Move) && !self.shared.game.load(Ordering::Acquire) {
             let all = self.out();
-            for t in &all {
-                self.shared.with(|o| { o.entry(*t).and_modify(|q| q.on = Way::None); });
-            }
-            self.ask(Do::Back { of: all, softly: false, after: false });
+            self.lets_go(&all);
+            self.ask(Do::Back { of: all, softly: false });
         }
         let Some(mut h) = self.hands.take() else { return };
         let _ = h.to.send(Do::End);
@@ -509,7 +526,7 @@ pub fn put_back(means: Means) -> (usize, usize) {
     let all = p.out();
     let n = all.len();
     let mut w = Worker { shared: p.shared.clone(), means: p.means.clone(), list: None, com: false, wrote: HashMap::new() };
-    w.back(all, true, true);
+    w.back(all, true);
     (n, p.out().len())
 }
 
@@ -518,7 +535,7 @@ mod tests {
     use super::*;
 
     fn place(was: [i32; 2], left: [i32; 2], on: Way) -> Place {
-        Place { was, left, on, of: (4711, 133_801_234_567_890_123) }
+        Place { was, left, on, of: (4711, 133_801_234_567_890_123), before: true }
     }
     #[test]
     fn what_is_out_of_its_place_is_written_down_and_read_again() {
@@ -531,20 +548,94 @@ mod tests {
     /// What somebody moved since is theirs: it is not put back.
     #[test]
     fn only_what_is_where_it_was_left_is_put_back() {
+        // (After a program that ended in the middle of it; and in this one's own time.)
+        let ours = |t: Thing, q: &Place, now| (is_ours(t, q, now), is_ours(t, &Place { before: false, ..*q }, now));
+        let (pane, icon) = (Thing::Pane(1), Thing::Icon(1));
         let q = place([100, 50], [220, 50], Way::None);
-        assert!(is_ours(Thing::Pane(1), &q, [220, 50], false) && is_ours(Thing::Pane(1), &q, [221, 49], true));
+        assert_eq!((ours(pane, &q, [220, 50]), ours(pane, &q, [221, 49])), ((true, true), (true, true)));
         for now in [[260, 50], [220, 90], [100, 50]] {
-            assert!(!is_ours(Thing::Pane(1), &q, now, false) && !is_ours(Thing::Pane(1), &q, now, true), "{now:?}");
+            assert_eq!(ours(pane, &q, now), (false, false), "{now:?}");
         }
         // The program ended with it in the avatar's hands: near where that was written last, or it is somebody's.
         let q = place([100, 50], [220, 50], Way::Held);
-        assert!(is_ours(Thing::Pane(1), &q, [300, 50], true) && !is_ours(Thing::Pane(1), &q, [300, 50], false));
-        assert!(!is_ours(Thing::Pane(1), &q, [420, 50], true) && !is_ours(Thing::Pane(1), &q, [260, 90], true));
-        assert!(is_ours(Thing::Icon(1), &q, [240, 80], true) && !is_ours(Thing::Icon(1), &q, [296, 50], true), "the next place of the grid is somebody's");
+        assert_eq!(ours(pane, &q, [300, 50]), (true, false));
+        assert!(!is_ours(pane, &q, [420, 50]) && !is_ours(pane, &q, [260, 90]));
+        assert!(is_ours(icon, &q, [240, 80]) && !is_ours(icon, &q, [296, 50]), "the next place of the grid is somebody's");
         // Or as it glided back: on that way.
         let q = place([100, 50], [500, 450], Way::Back);
-        assert!(is_ours(Thing::Icon(1), &q, [300, 250], true) && is_ours(Thing::Icon(1), &q, [100, 50], true));
-        assert!(!is_ours(Thing::Icon(1), &q, [300, 300], true) && !is_ours(Thing::Icon(1), &q, [540, 490], true));
+        assert!(is_ours(icon, &q, [300, 250]) && is_ours(icon, &q, [100, 50]));
+        assert!(!is_ours(icon, &q, [300, 300]) && !is_ours(icon, &q, [540, 490]));
+    }
+    /// A program ended in the middle of a pull. The next one may have to wait before it can put the window back (a game, a desktop that
+    /// does not answer), and is asked more than once: it goes back all the same. (A window of this test's own that is never shown.)
+    #[test]
+    fn what_a_program_before_left_goes_back_however_late() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let name: Vec<u16> = "STATIC\0".encode_utf16().collect();
+        // SAFETY: a window of this thread's own, and its messages.
+        let w = unsafe { CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, name.as_ptr(), name.as_ptr(), WS_POPUP, 813, 900, 60, 40, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null()) };
+        assert!(!w.is_null());
+        let id = w as u64;
+        let of = born(id).expect("this program runs");
+        let (dir, moves) = (std::env::temp_dir().join(format!("n4n0-late-{}", std::process::id())), |to: [i32; 2]| set_window(id, to));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("places");
+        // (Told at 817, it was pulled on to 813.) A second one the person has taken further since.
+        for (at, goes) in [(813, 900), (600, 600)] {
+            moves([at, 900]);
+            std::fs::write(&file, written(&[(Thing::Pane(id), Place { was: [900, 900], left: [817, 900], on: Way::Held, of, before: false })].into())).unwrap();
+            let mut p = Places::new(Means { icons: None, file: Some(file.clone()) });
+            p.game(true);
+            p.all_back();
+            p.game(false);
+            p.rests();
+            p.all_back();
+            assert_eq!(p.out(), vec![Thing::Pane(id)], "nothing is forgotten before anybody looked");
+            // (No test asks the desktop anything: what its thread would do is done here.)
+            Worker { shared: p.shared.clone(), means: p.means.clone(), list: None, com: false, wrote: HashMap::new() }.back(p.out(), true);
+            assert_eq!(whole_rect(id), Some([goes, 900]));
+            assert!(!p.any() && !file.exists());
+        }
+        // SAFETY: its own.
+        unsafe { DestroyWindow(w) };
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    /// A window whose program does nothing for a while cannot go back then: it is kept in mind for the next time.
+    #[test]
+    fn a_window_that_does_not_answer_is_not_forgotten() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        let ((tell, told), (go, goes)) = (channel(), channel::<()>());
+        let owner = std::thread::spawn(move || {
+            let name: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            // SAFETY: a window of this thread's own that is never shown, and its messages.
+            unsafe {
+                let w = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, name.as_ptr(), name.as_ptr(), WS_POPUP, 700, 900, 60, 40, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null());
+                tell.send(w as u64).unwrap();
+                let _ = goes.recv();
+                let mut m = std::mem::zeroed();
+                while goes.try_recv() != Err(std::sync::mpsc::TryRecvError::Disconnected) {
+                    while PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+                        DispatchMessageW(&m);
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                DestroyWindow(w);
+            }
+        });
+        let id = told.recv().unwrap();
+        let p = Places::default();
+        p.shared.with(|o| o.insert(Thing::Pane(id), Place { was: [900, 900], left: [700, 900], on: Way::None, of: born(id).unwrap(), before: false }));
+        let mut worker = Worker { shared: p.shared.clone(), means: Means::default(), list: None, com: false, wrote: HashMap::new() };
+        worker.back(p.out(), true);
+        assert_eq!((p.out(), whole_rect(id)), (vec![Thing::Pane(id)], Some([700, 900])));
+        // It answers again, and has done by then what it was told, or part of it.
+        go.send(()).unwrap();
+        assert!(answers(id, 5000));
+        worker.back(p.out(), true);
+        assert!(!p.any());
+        assert_eq!(whole_rect(id), Some([900, 900]));
+        drop(go);
+        owner.join().unwrap();
     }
     /// It is on the disk before anything moves; what cannot be written is not moved; and with nothing out of its place there is no file.
     #[test]
@@ -558,7 +649,7 @@ mod tests {
         // Ended here: the next one knows of it.
         let q = Places::new(Means { icons: None, file: Some(file.clone()) });
         assert_eq!(q.out(), vec![Thing::Icon(7)]);
-        assert_eq!(q.shared.with(|o| o[&Thing::Icon(7)]), Place { was: [40, 60], left: [40, 60], on: Way::Held, of: (0, 0) });
+        assert_eq!(q.shared.with(|o| o[&Thing::Icon(7)]), Place { was: [40, 60], left: [40, 60], on: Way::Held, of: (0, 0), before: true });
         // The person takes it: it is out of nothing any more.
         p.theirs(Thing::Icon(7));
         assert!(wait(&p) && !p.any() && !file.exists());

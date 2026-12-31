@@ -1,0 +1,7 @@
+{
+  "Couldn't put on {avatar}": "{avatar} 아바타로 바꾸지 못했어요",
+  "You're still wearing {avatar}": "지금도 {avatar} 아바타를 착용 중이에요",
+  "Your avatar stays as it was": "아바타는 그대로예요",
+  "VRChat didn't switch to it. Its OSC may be off, or the avatar isn't in your favorites.": "VRChat이 전환하지 않았어요. VRChat의 OSC가 꺼져 있거나 즐겨찾기에 없는 아바타일 수 있어요.",
+  "VRChat's OSC may be off, or the avatar isn't in your favorites. Sign in to switch without either.": "VRChat의 OSC가 꺼져 있거나 즐겨찾기에 없는 아바타일 수 있어요. 로그인하면 둘 다 없어도 바꿀 수 있어요."
+}

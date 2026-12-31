@@ -191,12 +191,17 @@ pub enum Mode {
 /// This build's [`Mode`]; `None`: it reports nothing.
 pub fn mode() -> Option<Mode> {
     if !cfg!(debug_assertions) {
-        return Some(Mode::Release);
+        return release_mode(std::env::var_os(orbiters_home::SANDBOX_VARIABLE).is_some());
     }
     if let Some(base) = std::env::var("ORBITERS_DIAGNOSTICS_API").ok().filter(|b| !b.is_empty()) {
         return Some(Mode::Override(format!("{}/", base.trim_end_matches('/'))));
     }
     (std::env::var("ORBITERS_DIAGNOSTICS_DEBUG").as_deref() == Ok("1")).then_some(Mode::Debug)
+}
+
+/// A release in a sandbox is somebody's trial: what goes wrong there, often on purpose, is no member's (60483: a program ended by a test).
+fn release_mode(sandboxed: bool) -> Option<Mode> {
+    (!sandboxed).then_some(Mode::Release)
 }
 
 /// Whether this build reports at all.

@@ -1,0 +1,7 @@
+{
+  "Couldn't put on {avatar}": "Не удалось надеть {avatar}",
+  "You're still wearing {avatar}": "На тебе по-прежнему {avatar}",
+  "Your avatar stays as it was": "Твой аватар остался прежним",
+  "VRChat didn't switch to it. Its OSC may be off, or the avatar isn't in your favorites.": "VRChat не сменил аватар. Возможно, в нём выключен OSC или этого аватара нет в избранном.",
+  "VRChat's OSC may be off, or the avatar isn't in your favorites. Sign in to switch without either.": "Возможно, OSC выключен или аватара нет в избранном. Если войти, это не нужно."
+}

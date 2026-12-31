@@ -5,7 +5,8 @@
 use super::Service;
 use crate::controller::buddy::{is_due, may_be_ahead, rests, wanted, ROLE};
 use crate::ipc::Role;
-use crate::state::{BuddyStage, BuddyWord, Snapshot};
+use crate::state::{BuddyHeld, BuddyStage, BuddyWord, Snapshot};
+use orbiters_core::app_log::Word;
 use orbiters_core::games::{self, Library, Runs};
 use orbiters_core::locks::*;
 use orbiters_core::{log_info, log_warn};
@@ -29,6 +30,7 @@ const WAITS_AHEAD: Duration = Duration::from_secs(15);
 /// The names of the programs that run are looked through this often while it is out, for a game among them.
 const LOOKS_FOR_GAMES: Duration = Duration::from_secs(2);
 /// Something of the person's waits to be put back until no game runs: looked at again after so long.
+#[cfg(windows)]
 const OWES: Duration = Duration::from_secs(20);
 /// Signed out this long, it was no hiccup.
 const SIGNED_OUT: Duration = Duration::from_secs(3);
@@ -180,6 +182,27 @@ fn end(ended: Option<Option<i32>>, goes: bool, told: bool, called: Option<Durati
     }
 }
 
+/// How far one got that was called home and did not come, for the log and the reports.
+fn how_far(goes: bool, stage: BuddyStage) -> &'static str {
+    match stage {
+        _ if goes => "it was home and did not end", // i18n: not shown (the log)
+        BuddyStage::In => "it was not ready yet", // i18n: not shown (the log)
+        BuddyStage::Ready => "it had not come out", // i18n: not shown (the log)
+        BuddyStage::Out => "it was out", // i18n: not shown (the log)
+        BuddyStage::Landed => "it stood in its place", // i18n: not shown (the log)
+    }
+}
+/// What went on beside it then.
+fn beside(s: &Snapshot) -> &'static str {
+    match s.buddy.held {
+        Some(BuddyHeld::Full) => "something filled the display", // i18n: not shown (the log)
+        Some(BuddyHeld::Dark) => "the display was locked or off", // i18n: not shown (the log)
+        None if rests(s) => "it rested", // i18n: not shown (the log)
+        None if s.buddy.game => "a game ran", // i18n: not shown (the log)
+        None => "nothing kept it", // i18n: not shown (the log)
+    }
+}
+
 /// Whether the account is still there it went out with.
 #[derive(Debug, PartialEq)]
 enum Account {
@@ -222,8 +245,8 @@ impl Service {
                 #[cfg(windows)]
                 let owes = svc.tidies();
                 #[cfg(not(windows))]
-                let owes = false;
-                rest.wait(if runs { Some(LOOKS) } else { owes.then_some(OWES) });
+                let owes = None;
+                rest.wait(if runs { Some(LOOKS) } else { owes });
             }
         })?;
         Ok(())
@@ -253,7 +276,7 @@ impl Service {
     /// Whether there is one to look after.
     fn see_to_buddy(self: &Arc<Self>) -> bool {
         self.see_to_games();
-        self.ctl.buddy_heavy(self.ctl.heavy_load());
+        self.ctl.buddy_heavy(self.ctl.heavy_load() && !crate::children::is_trial());
         let mut snap = self.ctl.view();
         let near = self.buddy.locked().near;
         // Sent out, or nobody does: it is no more ahead.
@@ -297,6 +320,8 @@ impl Service {
                     return out;
                 }
                 End::Fell(fall) => {
+                    // (What a report of it has to say: 60468 left open whether it was on its way, or the computer had slept.)
+                    let late = (b.goes, b.called.map_or(0, |c| c.elapsed().as_secs()));
                     if let Some(child) = b.child.as_mut() {
                         let _ = child.kill();
                         let _ = child.wait();
@@ -311,7 +336,7 @@ impl Service {
                         match fall {
                             Fall::Told => log_info!("the avatar on the desktop is home again: its process said why"), // i18n: not shown (the log)
                             Fall::Ended(code) => log_warn!("the avatar on the desktop is home again: its process ended with {code}", code = code.unwrap_or(-1)),
-                            Fall::Late => log_warn!("the avatar on the desktop is home again: its process did not come when it was called"),
+                            Fall::Late => log_warn!("the avatar on the desktop is home again: its process did not come when it was called ({at}, {beside}, {s} s)", at = Word(how_far(late.0, snap.buddy.stage)), beside = Word(beside(&snap)), s = late.1),
                             Fall::Stuck => log_warn!("the avatar did not go out on the desktop: its process was not ready after {s} s", s = OUT_BY.as_secs()),
                         }
                         self.ctl.buddy_fell();
@@ -352,23 +377,24 @@ impl Service {
     }
 
     /// Its process fell over, or the computer did, with a window or an icon out of its place: back with it, once nobody else sees to
-    /// that. (One that is sent out does it by itself.) Whether that has to wait.
+    /// that. (One that is sent out does it by itself.) How long that has to wait yet.
     #[cfg(windows)]
-    fn tidies(&self) -> bool {
+    fn tidies(&self) -> Option<Duration> {
         let snap = self.ctl.view();
         {
             let mut b = self.buddy.locked();
             if b.tidied || b.child.is_some() || wanted(&snap).is_some() || self.quitting.load(Ordering::Relaxed) {
-                return false;
+                return None;
             }
             let means = crate::buddy::means();
             if !means.file.as_deref().is_some_and(orbiters_buddy::windows::places::left) {
                 b.tidied = true;
-                return false;
+                return None;
             }
             // (Never beside a game: its anti-cheat is not to see anything of ours at others' windows. The keeper comes by again.)
             if snap.vrchat.running || snap.steamvr.running || !self.no_game_runs(&mut b.games) {
-                return true;
+                // (What games there are is still being read, as N4N0 starts: that takes no such time.)
+                return Some(if b.games.library.locked().is_none() { LOOKS } else { OWES });
             }
             b.tidied = true;
         }
@@ -379,7 +405,7 @@ impl Service {
         if let Err(e) = begun {
             log_warn!("what the avatar had moved could not be put back: {e}", e = e);
         }
-        false
+        None
     }
 
     /// Asked once, for something that may as well wait.
@@ -458,6 +484,17 @@ mod tests {
         assert_eq!(end(Some(Some(1)), false, false, secs(1), None), End::Went);
         assert_eq!(end(Some(Some(5)), false, false, None, None), End::Fell(Fall::Ended(Some(5))));
         assert_eq!(end(Some(Some(0)), true, true, None, None), End::Fell(Fall::Told));
+    }
+
+    /// A report of one that did not come says how far it was, and what went on.
+    #[test]
+    fn what_is_said_of_one_that_did_not_come() {
+        let mut s = Snapshot::new(orbiters_core::settings::Settings::default());
+        assert_eq!((how_far(true, BuddyStage::In), how_far(false, BuddyStage::Out), beside(&s)), ("it was home and did not end", "it was out", "nothing kept it"));
+        s.buddy.game = true;
+        assert_eq!(beside(&s), "a game ran");
+        s.buddy.held = Some(BuddyHeld::Dark);
+        assert_eq!(beside(&s), "the display was locked or off");
     }
 
     /// It is told at once what it acts on, and sleeps through the rest.

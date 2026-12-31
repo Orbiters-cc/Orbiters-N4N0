@@ -521,6 +521,28 @@ fn a_headset_s_wing_has_fast_walk_where_ask_was() {
     assert!(strip(600.0, 52.0, &desk).iter().all(|i| i.action != Action::FastWalk));
 }
 
+/// Batch 1315: a person had to restart SteamVR to be back where they stand. While Fast walk is off and left them away, its tiles have the way back,
+/// and a press on the rest of the tile is still the switch.
+#[test]
+fn fast_walk_s_tile_has_the_way_back_while_it_left_the_person_away() {
+    let back = space_sheet::pick(SpacePick::Ask(crate::vr_space::Ask::WalkBack));
+    let vr = Facts { desktop: false, walk_left: Some(12), ..facts() };
+    for list in [items(Zone::WingTalk, vec2(78.0, 80.0), &vr), strip(600.0, 52.0, &vr)] {
+        let chip = list.iter().find(|i| i.action == back).unwrap_or_else(|| panic!("{list:?}")).rect;
+        let tile = list.iter().find(|i| i.action == Action::FastWalk).unwrap().rect;
+        assert!(tile.contains_rect(chip) && chip.width() >= 30.0, "{chip:?} in {tile:?}");
+        let size = (tile.height() * 0.42).clamp(18.0, 32.0);
+        let x = layout::tile_icon_x(tile, size, Action::FastWalk, &vr);
+        assert!(x + size / 2.0 <= chip.left() + 2.0 && x - size / 2.0 >= tile.left(), "the figure is beside the button: {x} in {tile:?}");
+        assert_eq!(hit(&list, chip.center()).map(|i| list[i].action), Some(back));
+        assert_eq!(hit(&list, pos2(tile.left() + 8.0, tile.bottom() - 8.0)).map(|i| list[i].action), Some(Action::FastWalk));
+    }
+    assert!(caption(back, &vr).is_some_and(|c| c.1.contains("12 m")));
+    for none in [Facts { walk_left: None, ..vr.clone() }, Facts { fast_walk: true, ..vr.clone() }] {
+        assert!(items(Zone::WingTalk, vec2(78.0, 80.0), &none).iter().all(|i| i.action != back));
+    }
+}
+
 /// Enzo: a retro look, of one colour or with its pictures in theirs.
 #[test]
 fn the_retro_ramp_goes_through_the_one_colour_and_keeps_what_is_transparent() {

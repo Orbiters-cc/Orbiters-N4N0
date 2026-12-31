@@ -978,12 +978,9 @@ pub fn ahead(ctx: &Context, textures: &Textures) {
     if textures.read().callback_resources.get::<GlassResources>().is_none_or(|g| g.asked || g.at_once) {
         return;
     }
-    if let Some(make) = maker(textures) {
+    if let Some((tries, make)) = maker(textures) {
         let ctx = ctx.clone();
-        let _ = std::thread::Builder::new().name("orbiters-glass".into()).spawn(move || {
-            make();
-            ctx.request_repaint();
-        });
+        tries.start("glass", "orbiters-glass", false, make, move || ctx.request_repaint()); // i18n: not shown (the log, a thread's name)
     }
 }
 
@@ -1001,7 +998,7 @@ pub(crate) fn not_at_once(resources: &mut egui_wgpu::CallbackResources) {
     }
 }
 
-fn maker(textures: &Textures) -> Option<impl FnOnce() + Send + 'static> {
+fn maker(textures: &Textures) -> Option<(Tries, impl Fn() -> Result<tries::Put, tries::Refusal> + Send + Sync + 'static)> {
     let mut renderer = textures.write();
     let layout = renderer.callback_resources.get::<BackdropResources>()?.composite_layout.clone();
     let g = renderer.callback_resources.get_mut::<GlassResources>()?;
@@ -1015,11 +1012,7 @@ fn maker(textures: &Textures) -> Option<impl FnOnce() + Send + 'static> {
         }
         Ok(tries::done())
     };
-    Some(move || {
-        if let Err(refusal) = make() {
-            tries.put_off("glass", refusal, make); // i18n: not shown (the log)
-        }
-    })
+    Some((tries, make))
 }
 
 /// The window's backgrounds drawn once more, where that is not there yet.
@@ -1045,22 +1038,14 @@ pub(crate) fn ahead_of_copies(ctx: &Context, textures: &Textures, asked: &mut bo
         return false;
     }
     let (tries, there) = (Tries::of(&mut textures.write().callback_resources), again.clone());
-    let make = move || {
-        let make = move || make_again(&device, &again).map(|()| tries::done());
-        if let Err(refusal) = make() {
-            tries.put_off("copies of the background", refusal, make); // i18n: not shown (the log)
+    let ctx = ctx.clone();
+    let woken = move || {
+        if !at_once {
+            ctx.request_repaint();
         }
     };
-    if at_once {
-        make();
-        return there.get().is_some();
-    }
-    let ctx = ctx.clone();
-    let _ = std::thread::Builder::new().name("orbiters-copies".into()).spawn(move || {
-        make();
-        ctx.request_repaint();
-    });
-    false
+    tries.start("copies of the background", "orbiters-copies", at_once, move || make_again(&device, &again).map(|()| tries::done()), woken); // i18n: not shown (the log, a thread's name)
+    there.get().is_some()
 }
 
 /// Whether the glass is there; it is asked for otherwise, and `ctx` draws a frame when it is.
@@ -1074,8 +1059,8 @@ fn ready(ctx: &Context, textures: &Textures) -> bool {
         return true;
     }
     if at_once {
-        if let Some(make) = Some(()).filter(|_| !asked).and_then(|_| maker(textures)) {
-            make();
+        if let Some((tries, make)) = Some(()).filter(|_| !asked).and_then(|_| maker(textures)) {
+            tries.start("glass", "", true, make, || {}); // i18n: not shown (the log)
         }
         return of().0;
     }

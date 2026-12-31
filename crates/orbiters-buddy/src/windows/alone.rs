@@ -111,7 +111,7 @@ pub fn lets(desk: &Desk) -> bool {
     if let Some(said) = desk.lets {
         return said;
     }
-    if desk.full() != Full::No || !present() || unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0 || listens() != Some(false) {
+    if desk.full() != Full::No || !(desk.there || present()) || unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0 || listens() != Some(false) {
         return false;
     }
     let Some(all) = programs() else { return false };

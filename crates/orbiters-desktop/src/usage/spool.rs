@@ -512,6 +512,9 @@ impl Spool {
     /// stamped with it), `None` while the account is still being read: a send takes it just before it goes, and the first one waits
     /// for it (at most [`Spool::ORIGIN_WAIT`]), so that the start of a run is not counted as a tester's for want of an answer (PRIV-4).
     pub fn run(self: std::sync::Arc<Self>, settings: impl Fn() -> UsageSettings + Send + 'static, origin: impl Fn() -> Option<(bool, Option<Signed>)> + Send + 'static) {
+        if !sends(crate::children::sandboxed(), under_test().is_some()) {
+            return;
+        }
         std::thread::Builder::new().name("usage-upload".into()).spawn(move || {
             let started = std::time::Instant::now();
             std::thread::sleep(Duration::from_secs(20));
@@ -595,12 +598,14 @@ pub fn folder() -> PathBuf {
 
 /// The Orbiters the steps go to: the app's server; a debug build may be pointed at a server under test (`ORBITERS_USAGE_API`).
 fn api() -> orbiters_core::account::Api {
-    if cfg!(debug_assertions) {
-        if let Some(base) = std::env::var("ORBITERS_USAGE_API").ok().filter(|b| !b.is_empty()) {
-            return orbiters_core::account::Api::at(&base);
-        }
-    }
-    orbiters_core::account::Api::new(orbiters_core::account::Server::current())
+    under_test().map_or_else(|| orbiters_core::account::Api::new(orbiters_core::account::Server::current()), |base| orbiters_core::account::Api::at(&base))
+}
+fn under_test() -> Option<String> {
+    std::env::var("ORBITERS_USAGE_API").ok().filter(|b| cfg!(debug_assertions) && !b.is_empty())
+}
+/// A run in a sandbox is somebody's trial, and counted with the members' it would be one of them: nothing of it goes, but to a server under test.
+pub(super) fn sends(sandboxed: bool, under_test: bool) -> bool {
+    !sandboxed || under_test
 }
 
 fn load(inner: &mut Inner) {

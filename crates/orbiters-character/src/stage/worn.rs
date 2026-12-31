@@ -574,7 +574,7 @@ impl Worn {
                 if wide > 0 && to > from {
                     pass.set_scissor_rect(x, from - top, wide, to - from);
                     pass.set_bind_group(0, &self.views[first + k].1, &[]);
-                    self.stage.body(&mut pass, u32::from(look.head), look.mirrored, |c| self.programs.pipe(d, Self::pipe_of(c), look.mirrored));
+                    self.stage.body(&mut pass, u32::from(look.head), look.mirrored, |c| Some(self.programs.pipe(d, Self::pipe_of(c), look.mirrored)));
                     if let Some(m) = &self.marks {
                         let of = usize::from(look.head);
                         pass.set_pipeline(&m.pipe);
@@ -655,7 +655,7 @@ pub(super) fn without_head(model: &mut Model, pieces: &mut [Cut], head: &[bool],
 
 impl Stage {
     /// Every piece that is shown (`mirrored`: in a mirror), by the pipeline each takes, with bones and looks number `i`.
-    fn body<'p>(&self, pass: &mut wgpu::RenderPass, i: u32, mirrored: bool, pipe: impl Fn(&Cut) -> &'p wgpu::RenderPipeline) {
+    fn body<'p>(&self, pass: &mut wgpu::RenderPass, i: u32, mirrored: bool, pipe: impl Fn(&Cut) -> Option<&'p wgpu::RenderPipeline>) {
         pass.set_bind_group(1, &self.avatar, &[]);
         pass.set_vertex_buffer(0, self.vertices.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -664,7 +664,8 @@ impl Stage {
             if count == 0 {
                 continue;
             }
-            pass.set_pipeline(pipe(c));
+            let Some(with) = pipe(c) else { continue };
+            pass.set_pipeline(with);
             pass.set_bind_group(2, &self.materials[c.piece.material], &[]);
             pass.draw_indexed(first..first + count, 0, i..i + 1);
         }

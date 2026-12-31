@@ -875,6 +875,7 @@ pub static STATUS_ROWS: &[(&str, &str)] = &[
     (CARD_AROUND, mark("The camera's tiles, right now")),
     (CARD_AROUND, mark("Right now")),
     (CARD_HEADSET, mark("Fast walk's lesser mode")),
+    (CARD_HEADSET, mark("Where Fast walk left you")),
     (mark("Experimental"), mark("It stays closed")),
     (mark("Experimental"), mark("Taking over")),
     // Parts of the app Windows would not start (production 12-14, os 4551): said under Updates while it is so.
@@ -893,6 +894,8 @@ pub static ACTIONS: &[(&str, &str)] = &[
     // What macOS must allow before the panels around VRChat's menus can work.
     (CARD_AROUND, mark("Allow screen recording")),
     (CARD_AROUND, mark("Allow Input Monitoring")),
+    // What Fast walk carried the person, given back.
+    (CARD_HEADSET, mark("Back to my place")),
     // Signing in to VRChat: the form's steps and what follows a failure.
     (mark("VRChat account"), mark("Sign in to VRChat")),
     (mark("VRChat account"), mark("Signing in…")),

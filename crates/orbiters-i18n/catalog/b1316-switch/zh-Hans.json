@@ -1,0 +1,7 @@
+{
+  "Couldn't put on {avatar}": "无法换上 {avatar}",
+  "You're still wearing {avatar}": "你仍穿着 {avatar}",
+  "Your avatar stays as it was": "你的虚拟形象没有变",
+  "VRChat didn't switch to it. Its OSC may be off, or the avatar isn't in your favorites.": "VRChat 没有切换到它。可能是 VRChat 的 OSC 已关闭，或该虚拟形象不在你的收藏中。",
+  "VRChat's OSC may be off, or the avatar isn't in your favorites. Sign in to switch without either.": "可能是 VRChat 的 OSC 已关闭，或该虚拟形象不在你的收藏中。登录后，两者都不需要也能切换。"
+}

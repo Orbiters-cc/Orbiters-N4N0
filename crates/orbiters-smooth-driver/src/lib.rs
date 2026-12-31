@@ -57,6 +57,10 @@ const HOOK_RETRY_MS: u64 = 1000;
 /// Whether the process writing Fast walk still runs is looked at this often (milliseconds).
 static WALK_WRITER_CHECK_MS: AtomicU64 = AtomicU64::new(500);
 
+/// The walk is given back this long after its writer ended (milliseconds): an overlay that starts again takes it over before,
+/// and nobody has to restart SteamVR to be where they stand.
+static WALK_RETURNS_MS: AtomicU64 = AtomicU64::new(10_000);
+
 /// The crate version, reported in the control block's heartbeat.
 // The release's version (`.cargo/config.toml` [env], set by `cargo xtask bump`): this DLL is a program of its own.
 const DRIVER_VERSION: &str = env!("ORBITERS_VERSION");
@@ -117,6 +121,8 @@ struct Setup {
     last_hook_attempt_ms: u64,
     /// `GetTickCount64()` at the last look at the process writing the walk.
     last_walk_check_ms: u64,
+    /// `GetTickCount64()` when that process was first seen gone.
+    walk_writer_gone_ms: Option<u64>,
     /// Said in SteamVR's log that Fast walk moves poses.
     walk_said: bool,
     /// Patched vtable entries to restore: (entry address, the detour we wrote).
@@ -202,6 +208,7 @@ impl State {
                 last_open_attempt_ms: 0,
                 last_hook_attempt_ms: 0,
                 last_walk_check_ms: 0,
+                walk_writer_gone_ms: None,
                 walk_said: false,
                 patched: Vec::new(),
                 hooks_said: Said::new(),
@@ -302,6 +309,12 @@ pub fn use_control_name_for_tests(name: &str) {
 #[doc(hidden)]
 pub fn look_for_the_walk_writer_every_frame_for_tests() {
     WALK_WRITER_CHECK_MS.store(0, Ordering::Relaxed);
+}
+
+/// Tests only: how long the walk stays once its writer ended.
+#[doc(hidden)]
+pub fn give_the_walk_back_after_for_tests(ms: u64) {
+    WALK_RETURNS_MS.store(ms, Ordering::Relaxed);
 }
 
 /// The pose hook for one host index: copy the pose, smooth it, call the host's original. `extern "system"` is the
@@ -992,13 +1005,21 @@ fn refresh_from_control(setup: &mut Setup) {
     }
     let alive = setup.owner.alive(block.owner_pid.load(Ordering::Acquire));
     let wanted = block.is_valid() && alive && settings.map(|s| s.enabled).unwrap_or(false);
-    // Fast walk has its own writer, the overlay: when that process goes, its last step coasts to a stop and remains in this driver session.
+    // Fast walk has its own writer, the overlay: when that process goes, its last step coasts to a stop and stays for the overlay that starts in its place.
+    // None did: a new session, which has nothing of the old one's walk.
     if now.saturating_sub(setup.last_walk_check_ms) >= WALK_WRITER_CHECK_MS.load(Ordering::Relaxed) {
         setup.last_walk_check_ms = now;
         let pid = block.walk_pid.load(Ordering::Acquire);
         let writer = block.is_valid() && pid != 0 && process_alive(pid);
         if STATE.walk_alive.swap(writer, Ordering::Release) && !writer {
             log_line("Orbiters smoothing: Fast walk writer ended; holding its last session offset after the bounded coast");
+        }
+        setup.walk_writer_gone_ms = if writer { None } else { setup.walk_writer_gone_ms.or(Some(now)) };
+        if setup.walk_writer_gone_ms.is_some_and(|gone| now.saturating_sub(gone) >= WALK_RETURNS_MS.load(Ordering::Relaxed)) {
+            if let Some(held) = walk_now() {
+                block.begin_walk_session();
+                log_line(&format!("Orbiters smoothing: no Fast walk writer came back; its offset {:?} m is given back", held.offset));
+            }
         }
     }
     let walk_wanted = block.walk_on.load(Ordering::Relaxed) != 0 && STATE.walk_alive.load(Ordering::Relaxed);

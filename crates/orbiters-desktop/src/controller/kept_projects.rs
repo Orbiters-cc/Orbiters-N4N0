@@ -7,10 +7,14 @@ use super::Shared;
 use orbiters_core::locks::*;
 use orbiters_i18n::{tr, tr_n};
 use orbiters_projects::keep::{self, Done};
+use orbiters_projects::starting::Making;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
+/// The process of a round, as `children::start` and the log name it.
+pub(crate) const ROLE: &str = "kept projects"; // i18n: not shown (a process's role, in the log)
 /// The switches are looked at this often.
 const LOOK: Duration = Duration::from_secs(20);
 /// A round while its process runs.
@@ -27,7 +31,7 @@ pub fn run() -> anyhow::Result<()> {
     orbiters_projects::discovery::low_priority();
     let mut said = String::new();
     std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut said)?;
-    let stop = keep::Stop::default();
+    let stop = keep::Stop::telling(say);
     let told = stop.clone();
     std::thread::Builder::new().name("kept-stop".into()).spawn(move || {
         stopped(&mut std::io::stdin().lock(), &told);
@@ -44,6 +48,26 @@ pub fn run() -> anyhow::Result<()> {
         orbiters_core::log_info!("kept projects: {n} updated, {failed} not", n = done.len() - failed, failed = failed); // i18n: not shown (the log)
     }
     Ok(())
+}
+
+/// To the service, on this process's output: which part of an update is being made, as one digit. (No name and no text: it is for the reports,
+/// which have what a round is doing when it has not left at Quit, 60489.)
+fn say(what: Making) {
+    let mut out = std::io::stdout().lock();
+    let _ = std::io::Write::write_all(&mut out, &[b'0' + what as u8]).and_then(|()| std::io::Write::flush(&mut out));
+}
+/// The service's end of it: the last digit, for as long as the round runs.
+fn hears(mut from: impl std::io::Read, at: &AtomicU8) {
+    let mut b = [0];
+    while from.read_exact(&mut b).is_ok() {
+        at.store(b[0].wrapping_sub(b'0'), Ordering::Relaxed);
+    }
+}
+/// What the round under way was making last.
+static MAKES: AtomicU8 = AtomicU8::new(0);
+pub(crate) fn was_making() -> &'static str {
+    let at = MAKES.load(Ordering::Relaxed);
+    Making::ALL.into_iter().find(|m| *m as u8 == at).unwrap_or(Making::Nothing).word()
 }
 
 /// Returns once `input` is closed and the round is at a point it may be left at.
@@ -153,14 +177,18 @@ impl super::Controller {
 /// The round's process, and its input: the round goes on while that is held.
 fn start(not_ours: &[PathBuf]) -> anyhow::Result<(Child, ChildStdin)> {
     let mut cmd = Command::new(std::env::current_exe()?);
-    cmd.arg("--keep-projects").stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.arg("--keep-projects").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         // CREATE_NO_WINDOW and BELOW_NORMAL_PRIORITY_CLASS: nobody waits for it.
         cmd.creation_flags(0x0800_0000 | 0x0000_4000);
     }
-    let mut child = crate::children::start(&mut cmd, "kept projects", crate::children::Tie::Job)?; // i18n: not shown (a process's role, in the log)
+    let mut child = crate::children::start(&mut cmd, ROLE, crate::children::Tie::Job)?;
+    MAKES.store(0, Ordering::Relaxed);
+    if let Some(out) = child.stdout.take() {
+        let _ = std::thread::Builder::new().name("kept-hears".into()).spawn(move || hears(out, &MAKES));
+    }
     // It waits for the list before anything else; one that cannot be told does nothing.
     let told = child.stdin.take().and_then(|mut input| {
         let mut line = serde_json::to_vec(not_ours).unwrap_or_default();
@@ -179,6 +207,18 @@ fn start(not_ours: &[PathBuf]) -> anyhow::Result<(Child, ChildStdin)> {
 mod tests {
     use super::*;
     use orbiters_projects::keep::Moved;
+
+    /// The service knows what the round is at, part by part.
+    #[test]
+    fn what_a_round_makes_is_heard() {
+        let at = AtomicU8::new(0);
+        for (said, is) in [("", Making::Nothing), ("12", Making::Installs), ("1240", Making::Nothing), ("123", Making::PutsBack)] {
+            at.store(0, Ordering::Relaxed);
+            hears(said.as_bytes(), &at);
+            assert_eq!(at.load(Ordering::Relaxed), is as u8, "{said}");
+        }
+        assert!(Making::ALL.iter().enumerate().all(|(n, m)| *m as usize == n));
+    }
 
     fn done(name: &str, failed: Option<&str>) -> Done {
         let moved = vec![Moved { name: "Toolkit".into(), from: "0.5.1".into(), to: "0.5.2".into() }]; // i18n: not shown (test data)

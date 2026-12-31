@@ -1,7 +1,8 @@
 //! The avatar gun's card for the hit player ([`crate::controller::avatar_gun::Card`]): "{name} wants to change your avatar
 //! to {avatar}" with Allow and Not now, then "{name} changed your avatar" with Undo, or "Could not change your avatar"
 //! and why. The first change ever is a taller card ([`TALL`]): under the notice, a panel that says anyone with an avatar
-//! gun can do this, with Turn off and Keep it on, then what was chosen and where the setting is. One card with one face
+//! gun can do this, with Turn off and Keep it on, then what was chosen and where the setting is. The same card warns of an avatar
+//! the person pressed that was not put on ([`CardKind::NotWorn`]): which, what is worn still, why, and Try again. One card with one face
 //! ([`paint_card`]), in the three places the app has for such things:
 //! - on N4N0's window, in its bottom right corner over the other cards ([`window`]), the avatar's picture in it;
 //! - in a headset, a face of the band before the eyes (`crate::overlay::floating::prompt`), pressed with a laser on the
@@ -11,7 +12,7 @@
 //! of time left. The menus' pictures have no texture of their own: there the avatar's place shows its mark.
 
 use crate::backend::Ctl;
-use crate::controller::avatar_gun::{Card, CardKind, Command, Hint};
+use crate::controller::avatar_gun::{Card, CardKind, Command, Helps, Hint, NotWorn};
 use egui::{pos2, vec2, Align2, Context, Id, Order, Painter, Pos2, Rect, Sense, TextureId, Vec2};
 use orbiters_i18n::tr;
 use orbiters_ui::icons;
@@ -22,6 +23,17 @@ use orbiters_ui::widgets;
 pub const CARD: Vec2 = vec2(344.0, 96.0);
 /// The first change's card: the notice over its hint's panel.
 pub const TALL: Vec2 = vec2(344.0, 186.0);
+/// The warning of an avatar that was not put on: its picture and which one, over why across the card's width; and the same with its
+/// button under that.
+pub const NOT_WORN: Vec2 = vec2(344.0, 122.0);
+pub const NOT_WORN_HELP: Vec2 = vec2(344.0, 154.0);
+const NOT_WORN_THUMB: f32 = 44.0;
+/// Its words beside the picture, and why under it: from here on, so high.
+const NOT_WORN_WORDS: f32 = PAD + NOT_WORN_THUMB + 12.0;
+const NOT_WORN_WHY: f32 = 67.0;
+const NOT_WORN_WHY_H: f32 = 45.0;
+/// The sizes its words may have, the biggest that fits first.
+const WHY_SIZES: [f32; 5] = [12.0, 11.5, 11.0, 10.5, 10.0];
 /// The hint's panel, inset in the tall card's lower part, and its pills.
 const HINT_PANEL: Rect = Rect { min: pos2(10.0, 96.0), max: pos2(334.0, 176.0) };
 const HINT_WORDS_X: f32 = 46.0;
@@ -41,10 +53,11 @@ pub const CLOSE_W: f32 = 48.0;
 
 /// The card's size in its units: the first change's is taller.
 pub fn size(card: &Card) -> Vec2 {
-    if card.hinted() {
-        TALL
-    } else {
-        CARD
+    match &card.kind {
+        CardKind::NotWorn(NotWorn { helps: Some(_), .. }) => NOT_WORN_HELP,
+        CardKind::NotWorn(_) => NOT_WORN,
+        _ if card.hinted() => TALL,
+        _ => CARD,
     }
 }
 
@@ -62,7 +75,7 @@ pub enum Part {
 
 /// Whether the card has a cross at its right end (a notice), or two pills (the question).
 fn has_cross(kind: &CardKind) -> bool {
-    matches!(kind, CardKind::Changed | CardKind::Failed(_))
+    matches!(kind, CardKind::Changed | CardKind::Failed(_) | CardKind::NotWorn(_))
 }
 
 /// Where its parts are, in its units: the main one and the other (the cross takes the notice's part of the card, never
@@ -74,6 +87,11 @@ fn parts(kind: &CardKind) -> (Option<Rect>, Option<Rect>) {
         CardKind::Ask => (Some(pill(0.0)), Some(pill(1.0))),
         CardKind::Changed => (Some(pill(0.0)), Some(cross)),
         CardKind::Failed(_) => (None, Some(cross)),
+        CardKind::NotWorn(n) => {
+            let wide = if n.helps == Some(Helps::SignIn) { 172.0 } else { 116.0 };
+            let help = n.helps.map(|_| Rect::from_min_size(pos2(PAD, NOT_WORN_HELP.y - PAD - PILL_H), vec2(wide, PILL_H)));
+            (help, Some(Rect::from_min_max(cross.min, pos2(CARD.x, NOT_WORN_WHY - 2.0))))
+        }
         CardKind::Changing | CardKind::Undoing => (None, None),
     }
 }
@@ -136,6 +154,7 @@ pub fn shown_id(card: &Card) -> u64 {
         CardKind::Changed => 3,
         CardKind::Undoing => 4,
         CardKind::Failed(_) => 5,
+        CardKind::NotWorn(_) => 6,
     };
     // The hint answered is a new face too (the place that hid the card on the press shows it again).
     let hint = match card.hint {
@@ -164,17 +183,36 @@ fn pill(p: &Painter, rect: Rect, words: &str, glyph: &str, primary: bool, lit: b
         (false, false) => theme::white(0.12),
         (false, true) => theme::white(0.24),
     };
-    let ink = if primary { theme::ink_950() } else { theme::fg() };
     p.rect_filled(rect, rect.height() / 2.0, fill);
+    let ink = if primary { theme::ink_950() } else { theme::fg() };
+    pill_words(p, rect, words, glyph, ink, false, s);
+}
+
+/// A button's glyph and words, from its left end or, `mid`, in its middle.
+fn pill_words(p: &Painter, rect: Rect, words: &str, glyph: &str, ink: egui::Color32, mid: bool, s: f32) {
     let lead = 11.0 * s + 13.0 * s + 5.0 * s;
-    widgets::icon(p, pos2(rect.left() + 11.0 * s + 6.5 * s, rect.center().y), glyph, 13.0 * s, ink);
     let room = rect.width() - lead - 10.0 * s;
     let size = crate::mismatch::fitting(p, words, &[12.0 * s, 11.5 * s, 11.0 * s, 10.5 * s], room);
-    widgets::text_truncated(p, pos2(rect.left() + lead, rect.center().y), Align2::LEFT_CENTER, &Txt::new(words, size).weight(weight::SEMIBOLD).color(ink), room + 2.0 * s);
+    let wide = p.layout_job(Txt::new(words, size).weight(weight::SEMIBOLD).job(f32::INFINITY)).size().x;
+    let left = rect.left() + if mid { ((room - wide) / 2.0).max(0.0) } else { 0.0 };
+    widgets::icon(p, pos2(left + 11.0 * s + 6.5 * s, rect.center().y), glyph, 13.0 * s, ink);
+    widgets::text_truncated(p, pos2(left + lead, rect.center().y), Align2::LEFT_CENTER, &Txt::new(words, size).weight(weight::SEMIBOLD).color(ink), room + 2.0 * s);
 }
 
 /// Wrapped words at `at` (their top left), at most `rows` rows of `width`, the size coming down until they fit.
 fn words(p: &Painter, at: Pos2, text: &str, sizes: &[f32], width: f32, rows: usize, strong: bool, color: egui::Color32) -> f32 {
+    let galley = laid(p, text, sizes, width, rows, strong, color);
+    let high = galley.size().y;
+    p.galley(at, galley, color);
+    high
+}
+
+/// How high [`words`] are.
+fn words_high(p: &Painter, text: &str, sizes: &[f32], width: f32, rows: usize, strong: bool) -> f32 {
+    laid(p, text, sizes, width, rows, strong, theme::fg()).size().y
+}
+
+fn laid(p: &Painter, text: &str, sizes: &[f32], width: f32, rows: usize, strong: bool, color: egui::Color32) -> std::sync::Arc<egui::Galley> {
     let job_at = |size: f32| {
         let mut txt = Txt::new(text, size).color(color).line_height(size * 1.25);
         if strong {
@@ -191,10 +229,7 @@ fn words(p: &Painter, at: Pos2, text: &str, sizes: &[f32], width: f32, rows: usi
         p.layout_job(job).rows.len() <= rows
     };
     let size = sizes.iter().copied().find(|&z| fits(z)).unwrap_or(*sizes.last().unwrap_or(&12.0));
-    let galley = p.layout_job(job_at(size));
-    let high = galley.size().y;
-    p.galley(at, galley, color);
-    high
+    p.layout_job(job_at(size))
 }
 
 /// The card's face at `at` (its top left), `s` pixels a unit. `ground`: how dark its ground is (the world notice's
@@ -206,6 +241,9 @@ pub fn paint_card(p: &Painter, at: Pos2, s: f32, ground: f32, card: &Card, pictu
     let rect = Rect::from_min_size(at, size(card) * s);
     let ground = if hover.is_some() { (ground + 0.14).min(0.96) } else { ground };
     p.rect_filled(rect, RADIUS * s, theme::alpha(theme::ink_950(), ground));
+    if let CardKind::NotWorn(n) = &card.kind {
+        return paint_not_worn(p, &u, s, card, n, picture, hover);
+    }
     // The avatar: its picture, else its place with the gun's mark (or what is happening).
     let thumb = Rect::from_min_size(u(PAD, PAD), vec2(THUMB, THUMB) * s);
     let radii = [12.0 * s; 4];
@@ -245,7 +283,7 @@ pub fn paint_card(p: &Painter, at: Pos2, s: f32, ground: f32, card: &Card, pictu
                 words(p, u(WORDS, top), &card.detail(), &[11.5 * s, 11.0 * s], room, 1, false, theme::fg_3());
             }
         }
-        CardKind::Failed(_) | CardKind::Changing | CardKind::Undoing => {
+        CardKind::Failed(_) | CardKind::NotWorn(_) | CardKind::Changing | CardKind::Undoing => {
             let detail = card.detail();
             if !detail.is_empty() {
                 // Right under the title, as many rows as the card has room for.
@@ -256,13 +294,8 @@ pub fn paint_card(p: &Painter, at: Pos2, s: f32, ground: f32, card: &Card, pictu
         }
     }
     if has_cross(&card.kind) {
-        let zone = Rect::from_min_max(u(CARD.x - CLOSE_W, 0.0), u(CARD.x, CARD.y));
         p.line_segment([u(CARD.x - CLOSE_W, 18.0), u(CARD.x - CLOSE_W, CARD.y - 18.0)], egui::Stroke::new(1.0 * s, theme::white(0.12)));
-        let on = hover == Some(Part::Other);
-        if on {
-            p.circle_filled(zone.center(), 15.0 * s, theme::white(0.16));
-        }
-        widgets::icon(p, zone.center(), icons::X, 15.0 * s, if on { theme::fg() } else { theme::fg_2() });
+        cross(p, u(CARD.x - CLOSE_W / 2.0, CARD.y / 2.0), s, hover);
     }
     if card.hinted() {
         paint_hint(p, &u, s, card, hover);
@@ -270,6 +303,52 @@ pub fn paint_card(p: &Painter, at: Pos2, s: f32, ground: f32, card: &Card, pictu
     if card.kind == CardKind::Ask {
         let track = Rect::from_min_max(u(RADIUS, CARD.y - 4.0), u(CARD.x - RADIUS, CARD.y - 2.0));
         p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * left.clamp(0.0, 1.0), track.height())), theme::radius(1.0), theme::white(0.35));
+    }
+}
+
+fn cross(p: &Painter, at: Pos2, s: f32, hover: Option<Part>) {
+    let on = hover == Some(Part::Other);
+    if on {
+        p.circle_filled(at, 15.0 * s, theme::white(0.16));
+    }
+    widgets::icon(p, at, icons::X, 15.0 * s, if on { theme::fg() } else { theme::fg_2() });
+}
+
+/// An avatar that was not put on: its picture with the warning's mark, which one and what is worn still; why; what helps.
+fn paint_not_worn(p: &Painter, u: &impl Fn(f32, f32) -> Pos2, s: f32, card: &Card, n: &NotWorn, picture: Option<TextureId>, hover: Option<Part>) {
+    let thumb = Rect::from_min_size(u(PAD, PAD), vec2(NOT_WORN_THUMB, NOT_WORN_THUMB) * s);
+    let radii = [10.0 * s; 4];
+    if let Some(id) = picture {
+        orbiters_ui::paint::squircle_texture(p, thumb, radii, id, cover_uv(thumb.size(), 4.0 / 3.0), egui::Color32::WHITE);
+        let mark = u(PAD + NOT_WORN_THUMB - 4.0, PAD + NOT_WORN_THUMB - 4.0);
+        p.circle_filled(mark, 9.5 * s, theme::ink_950());
+        widgets::icon(p, mark, icons::WARNING_CIRCLE, 16.0 * s, theme::WARN);
+    } else {
+        orbiters_ui::paint::fill_convex(p, &orbiters_ui::paint::squircle_points_corners(thumb, radii), |_| theme::white(0.08));
+        widgets::icon(p, thumb.center(), icons::WARNING_CIRCLE, 24.0 * s, theme::WARN);
+    }
+    // Which one and what is worn still, in the picture's middle.
+    let room = (CARD.x - CLOSE_W - NOT_WORN_WORDS) * s;
+    let (title, still) = (card.title(), n.still());
+    let (big, small) = ([13.5 * s, 13.0 * s, 12.5 * s, 12.0 * s], [11.5 * s, 11.0 * s, 10.5 * s]);
+    // (On one line where a little smaller does it: no single letter left on a second.)
+    let one = [13.5 * s, 13.0 * s, 12.5 * s, 12.0 * s].into_iter().find(|&z| laid(p, &title, &[z], room, usize::MAX, true, theme::fg()).rows.len() == 1);
+    let big = one.map_or(big, |z| [z; 4]);
+    let high = words_high(p, &title, &big, room, 2, true) + 2.0 * s + words_high(p, &still, &small, room, 1, false);
+    let top = pos2(u(NOT_WORN_WORDS, 0.0).x, (thumb.center().y - high / 2.0).max(u(0.0, 8.0).y));
+    let title_high = words(p, top, &title, &big, room, 2, true, theme::fg());
+    words(p, top + vec2(0.0, title_high + 2.0 * s), &still, &small, room, 1, false, theme::fg_2());
+    cross(p, u(CARD.x - CLOSE_W / 2.0, PAD + NOT_WORN_THUMB / 2.0), s, hover);
+    // Why, in the middle of its room.
+    let wide = (CARD.x - 2.0 * PAD) * s;
+    let sizes = WHY_SIZES.map(|z| z * s);
+    let high = words_high(p, &n.why, &sizes, wide, 3, false);
+    words(p, u(PAD, NOT_WORN_WHY) + vec2(0.0, ((NOT_WORN_WHY_H * s - high) / 2.0).max(0.0)), &n.why, &sizes, wide, 3, false, theme::fg());
+    if let (Some(r), Some(w)) = (parts(&card.kind).0, card.buttons().0) {
+        let glyph = if n.helps == Some(Helps::SignIn) { icons::SIGN_IN } else { icons::ARROW_CLOCKWISE };
+        let at = Rect::from_min_max(u(r.min.x, r.min.y), u(r.max.x, r.max.y));
+        p.rect_filled(at, at.height() / 2.0, if hover == Some(Part::Main) { theme::mix(theme::accent(), theme::fg(), 0.25) } else { theme::accent() });
+        pill_words(p, at, w, glyph, theme::ink_950(), true, s);
     }
 }
 
@@ -359,12 +438,15 @@ pub fn window(ctx: &Context, ctl: &Ctl, card: Option<&Card>, lift: f32, picture:
     ctx.request_repaint_after(std::time::Duration::from_millis(if card.kind == CardKind::Ask || shown < 1.0 { 33 } else { 250 }));
 }
 
-/// In a headset: pixels a unit of its picture, the picture's size (the card alone; the first change's taller) and its
-/// width in the play space.
+/// In a headset: pixels a unit of its picture, and its width in the play space.
 pub const VR_S: f32 = 2.2;
-pub const VR_PX: [u32; 2] = [757, 211];
-pub const VR_TALL_PX: [u32; 2] = [757, 409];
 pub const VR_WIDTH_M: f32 = 0.26;
+
+/// The size of `card`'s picture there.
+pub fn vr_px(card: &Card) -> [u32; 2] {
+    let px = size(card) * VR_S;
+    [px.x.round() as u32, px.y.round() as u32]
+}
 
 /// The headset's picture.
 pub fn paint_vr(p: &Painter, card: &Card, hover: Option<Part>, left: f32) {
@@ -400,8 +482,7 @@ mod tests {
         assert_eq!(part_at(&card(CardKind::Changing), pos2(CARD.x - 5.0, 5.0)), None, "nothing to press while VRChat is asked");
         assert_eq!(part_at_uv(&changed, [0.99, 0.5]), Some(Part::Other));
         assert_eq!(command(&ask, Part::Main), Command::Main { card: 3 });
-        assert!((VR_PX[0] as f32 - CARD.x * VR_S).abs() < 1.0 && (VR_PX[1] as f32 - CARD.y * VR_S).abs() < 1.0);
-        assert!((VR_TALL_PX[0] as f32 - TALL.x * VR_S).abs() < 1.0 && (VR_TALL_PX[1] as f32 - TALL.y * VR_S).abs() < 1.0);
+        assert_eq!((vr_px(&changed), vr_px(&first(Hint::Offered))), ([757, 211], [757, 409]));
         // A laser's size in a headset.
         let metres = VR_WIDTH_M / CARD.x;
         assert!(PILL_W * metres >= 0.07 && (PILL_H + 8.0) * metres >= 0.024, "{} x {} m", PILL_W * metres, PILL_H * metres);
@@ -433,6 +514,47 @@ mod tests {
             assert_ne!(shown_id(&c), shown_id(&offered), "a new face for the places that hid it on the press");
         }
         assert_eq!(part_at(&card(CardKind::Changed), off.center()), None);
+    }
+
+    /// The warning of an avatar that was not put on: what helps under why it was not, clear of it, and its cross above that; where
+    /// nothing helps, the cross alone.
+    #[test]
+    fn the_warning_has_what_helps_and_its_cross() {
+        let warns = |helps| card(CardKind::NotWorn(NotWorn { why: "VRChat didn't switch to it.".into(), worn: "Copper Owl".into(), helps }));
+        for helps in [Helps::TryAgain, Helps::SignIn] {
+            let c = warns(Some(helps));
+            let help = parts(&c.kind).0.unwrap();
+            assert!(Rect::from_min_size(Pos2::ZERO, size(&c)).contains_rect(help.expand(4.0)) && help.top() >= NOT_WORN_WHY + NOT_WORN_WHY_H);
+            assert_eq!((part_at(&c, help.center()), part_at(&c, pos2(CARD.x - 5.0, 20.0))), (Some(Part::Main), Some(Part::Other)));
+            assert_eq!(keyed(&c).into_iter().map(|(p, _)| p).collect::<Vec<_>>(), [Part::Main, Part::Other]);
+        }
+        let c = warns(None);
+        assert_eq!((size(&c), keyed(&c).len(), part_at(&c, pos2(CARD.x - 5.0, 20.0))), (NOT_WORN, 1, Some(Part::Other)));
+    }
+
+    /// Why it was not put on is there whole in every language, in the card's own room.
+    #[test]
+    fn the_warnings_words_fit_in_every_language() {
+        use crate::osc_off::OscOff;
+        use crate::parts::public_avatars::Why;
+        let ctx = Context::default();
+        orbiters_ui::fonts::install(&ctx);
+        let whys = [
+            Why::SignIn, Why::Gated, Why::NotRunning, Why::NotLoaded, Why::OtherAccount, Why::Capturing, Why::NotPublic, Why::DidNotFollow, Why::NotAllowed, Why::NoPcBuild,
+            Why::Elsewhere, Why::Checking, Why::RateLimited { seconds: 60 }, Why::NotFollowedByOsc { heard: true, sign_in: true }, Why::NotFollowedByOsc { heard: false, sign_in: true },
+            Why::NotFollowedByOsc { heard: false, sign_in: false }, Why::OscOff(OscOff::Vrchat), Why::OscOff(OscOff::Orbiters),
+        ];
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    for why in &whys {
+                        let galley = laid(ui.painter(), &why.says_short(), &WHY_SIZES, CARD.x - 2.0 * PAD, 3, false, theme::fg());
+                        assert!(!galley.elided && galley.size().y <= NOT_WORN_WHY_H + 1.0, "{language:?} {why:?}: {}, {} high", why.says_short(), galley.size().y);
+                    }
+                });
+                out.textures_delta.clear();
+            });
+        }
     }
 
     #[test]

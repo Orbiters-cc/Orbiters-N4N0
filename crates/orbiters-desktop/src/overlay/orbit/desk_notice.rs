@@ -499,6 +499,12 @@ impl<T: Shown> Card<T> {
         self.at.is_some_and(|r| r.contains(p))
     }
 
+    /// What its window shows (RGBA, premultiplied), how large, and where on the screen.
+    #[cfg(test)]
+    pub(super) fn picture(&self) -> Option<(&[u8], [u32; 2], Rect)> {
+        Some((self.canvas.as_ref()?.pixels(), self.px, self.at?))
+    }
+
     /// Whether it shows now.
     pub(super) fn showing(&self) -> bool {
         self.at.is_some()
@@ -685,7 +691,7 @@ mod tests {
 
     /// Every card that shows in the corner: the world notice (with and without its switch), the card of a 3D picture just taken, the avatar
     /// gun's (with and without its hint).
-    const CARDS: [Vec2; 5] = [world_notice::CARD_TALL, world_notice::CARD_TALLER, crate::overlay::offer_card::CARD, crate::avatar_gun_ui::CARD, crate::avatar_gun_ui::TALL];
+    const CARDS: [Vec2; 7] = [world_notice::CARD_TALL, world_notice::CARD_TALLER, crate::overlay::offer_card::CARD, crate::avatar_gun_ui::CARD, crate::avatar_gun_ui::TALL, crate::avatar_gun_ui::NOT_WORN, crate::avatar_gun_ui::NOT_WORN_HELP];
 
     /// With VRChat's Quick Menu open (the wing with all its rows, or the strip; a page of ours on it or not), its wheel with our ring
     /// around it, or nothing, every corner card finds a place over VRChat's window in every shape of it: clear of all of it and of the

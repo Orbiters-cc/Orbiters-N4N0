@@ -303,6 +303,8 @@ impl Why {
     }
 }
 
+pub const GONE: &str = mark("VRChat says you can't wear this avatar anymore.");
+
 pub const SIGN_IN: &str = mark("Sign in to VRChat in Orbiters - N4N0 to equip avatars: Settings, VRChat account.");
 
 pub const GATED: &str = mark("VRChat sign-in isn't available for your Orbiters account right now, and equipping needs it.");
@@ -351,6 +353,27 @@ impl Why {
             Why::NoPcBuild => tr(NO_PC_BUILD).into(),
             Why::RateLimited { seconds } => orbiters_i18n::fill(tr(mark("VRChat asks to slow down. Try again in {seconds} s.")), &[("seconds", seconds)]),
             Why::Failed(why) => orbiters_i18n::fill(tr(mark("Couldn't equip it: {why}")), &[("why", why)]),
+        }
+    }
+
+    /// In words that fit any place a switch is pressed at ([`Self::says`] speaks of Public Avatars' Equip button).
+    pub fn says_short(&self) -> String {
+        match self {
+            Why::SignIn => tr("Sign in to VRChat to change avatar here.").into(),
+            Why::Gated => tr("VRChat sign-in isn't available for your Orbiters account right now, so avatars can't be changed here.").into(),
+            Why::NotRunning => tr("Start VRChat first.").into(),
+            Why::NotLoaded => tr("VRChat is still loading. Try again once you're in a world.").into(),
+            Why::Capturing => tr("A 3D picture is being taken. Try again once it's done.").into(),
+            Why::NotPublic => tr(GONE).into(),
+            // (Signed in, VRChat's web service is asked, and the game's own log says that it followed: neither is needed.)
+            Why::NotFollowedByOsc { heard: false, sign_in: true } => tr("VRChat's OSC may be off, or the avatar isn't in your favorites. Sign in to switch without either.").into(),
+            Why::NotFollowedByOsc { heard: false, .. } => tr("VRChat didn't switch to it. Its OSC may be off, or the avatar isn't in your favorites.").into(),
+            Why::OscOff(off) => {
+                let (head, line) = osc_off_short(*off);
+                format!("{head}. {line}")
+            }
+            Why::Failed(words) => words.clone(),
+            why => why.says(),
         }
     }
 

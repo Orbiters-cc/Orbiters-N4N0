@@ -203,12 +203,16 @@ pub(super) fn born(window: u64) -> Option<(u32, u64)> {
     if process == 0 {
         return None;
     }
-    opened(process, |h| unsafe {
+    let since = |h| unsafe {
         let mut t = [FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }; 4];
         let [a, b, c, d] = &mut t;
         (GetProcessTimes(h, a, b, c, d) != 0).then(|| (process, u64::from(t[0].dwHighDateTime) << 32 | u64::from(t[0].dwLowDateTime)))
-    })
-    .flatten()
+    };
+    // (This one's own is opened by nobody.)
+    if process == unsafe { GetCurrentProcessId() } {
+        return since(unsafe { windows_sys::Win32::System::Threading::GetCurrentProcess() });
+    }
+    opened(process, since).flatten()
 }
 
 /// Every window there is, from the front to the back.
@@ -316,6 +320,8 @@ pub struct Desk {
     pub said: Option<i32>,
     /// And whether it may put things elsewhere ([`super::alone`]).
     pub lets: Option<bool>,
+    /// Somebody is at the computer, whatever Windows says: for a trial in a sandbox on a desktop nobody sees, and never otherwise.
+    pub there: bool,
     /// How often it was read, for measuring.
     pub read: u32,
 }
@@ -466,6 +472,10 @@ pub(super) fn whole_rect(id: u64) -> Option<[i32; 2]> {
 /// Made as large as the display, or down on the taskbar: it has no place now, and is where it was left once that is over.
 pub(super) fn is_away(id: u64) -> bool {
     unsafe { IsZoomed(id as HWND) != 0 || IsIconic(id as HWND) != 0 }
+}
+/// Its program does what it is told: it has nothing left to do then of what it was told before. Asked for so many milliseconds at most.
+pub(super) fn answers(id: u64, most: u32) -> bool {
+    unsafe { SendMessageTimeoutW(id as HWND, WM_NULL, 0, 0, SMTO_ABORTIFHUNG, most, null_mut()) != 0 }
 }
 /// Its corner goes there. Nothing else of it changes: not its size, not what it is before or behind, nor who has the keyboard.
 pub(super) fn set_window(id: u64, to: [i32; 2]) {

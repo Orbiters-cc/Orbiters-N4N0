@@ -2093,3 +2093,88 @@ fn a_key_held_is_one_press() {
     assert!(pressed_now(false, false, true), "a tap between two looks");
     assert!(!pressed_now(false, false, false));
 }
+
+/// A card with a picture comes up over VRChat's window with the picture in it, turn after turn (60479: the first turn with one never ended).
+/// `ORBITERS_CARD_SHOTS` names a folder that keeps what it looked like.
+#[test]
+fn a_card_with_a_picture_comes_up_over_the_window() {
+    let url = "https://example.invalid/picture-of-a-card.png";
+    // Two plain colours the card itself has nowhere.
+    let (sky, sun) = (egui::Color32::from_rgb(20, 200, 90), egui::Color32::from_rgb(250, 60, 200));
+    let mut art = egui::ColorImage::filled([96, 96], sky);
+    for y in 28..68 {
+        for x in 28..68 {
+            art[(x, y)] = sun;
+        }
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let turns = std::thread::spawn(move || {
+        let _alone = windows_alone();
+        let _art = crate::social_notice_ui::art_for_test(url, art);
+        let client = vec2(1920.0, 1080.0);
+        let corner = off_screen(client);
+        let stand_in = StandIn::new(corner, client);
+        let backend: crate::backend::Ctl = Arc::new(crate::screenshot::Still);
+        let mut shared = WidgetCtx::default();
+        let mut card = super::super::desk_notice::Card::<crate::vrchat_link_ui::LinkCard>::default();
+        let link = crate::vrchat_link_ui::LinkCard {
+            offer_id: "usr_00000000-0000-4000-8000-000000000001".into(),
+            name: "Kite".into(),
+            image_url: url.into(),
+            elsewhere: false,
+            busy: false,
+            failed: None,
+        };
+        let room = super::super::desk_notice::Room {
+            away: false,
+            parts: &[],
+            origin: pos2(corner.x as f32, corner.y as f32),
+            client,
+            hold: false,
+            keys: false,
+            alt: false,
+        };
+        let input = super::super::desk_notice::Input { cursor: (i32::MIN / 2, i32::MIN / 2), ..Default::default() };
+        let _ = tx.send(None);
+        for _ in 0..5 {
+            pump();
+            card.update(&backend, Some(&link), &room, &input, Instant::now(), &mut shared);
+        }
+        let (pixels, px, at) = card.picture().expect("it shows");
+        let near = |c: egui::Color32| {
+            let close = |p: &[u8]| p.iter().zip(c.to_array()).take(3).all(|(a, b)| a.abs_diff(b) < 12);
+            pixels.chunks_exact(4).filter(|p| close(p)).count()
+        };
+        let middle = POINT { x: at.center().x as i32, y: at.center().y as i32 };
+        let hit = under(middle);
+        assert!(card.owns(hit.0 as isize), "the card is on top there, not {}", whose(hit));
+        let beside = under(POINT { x: corner.x + 100, y: corner.y + 100 });
+        assert_eq!(beside, stand_in.0, "the window beside it, not {}", whose(beside));
+        if let Some(dir) = std::env::var_os("ORBITERS_CARD_SHOTS") {
+            let (w, h) = (px[0] + 80, px[1] + 80);
+            let mut shot = image::RgbImage::from_pixel(w, h, image::Rgb([70, 78, 92]));
+            for (i, p) in pixels.chunks_exact(4).enumerate() {
+                let to = shot.get_pixel_mut(i as u32 % px[0] + 40, i as u32 / px[0] + 40);
+                for c in 0..3 {
+                    to.0[c] = (p[c] as u32 + to.0[c] as u32 * (255 - p[3] as u32) / 255).min(255) as u8;
+                }
+            }
+            shot.save(std::path::PathBuf::from(dir).join("card-with-a-picture.png")).expect("the shot is kept");
+        }
+        let _ = tx.send(Some((near(sky), near(sun))));
+    });
+    // The windows' place may be another test's for a while; the turns themselves take no time.
+    if rx.recv_timeout(Duration::from_secs(620)).is_err() {
+        turns.join().expect("the stand-in and the card");
+        panic!("it never began");
+    }
+    match rx.recv_timeout(Duration::from_secs(60)) {
+        Ok(seen) => {
+            let (sky, sun) = seen.expect("what was seen");
+            assert!(sky > 50 && sun > 50, "the picture is in the card: {sky} and {sun} pixels");
+            turns.join().unwrap();
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("the loop stands still"),
+        Err(_) => turns.join().expect("the card's turns"),
+    }
+}

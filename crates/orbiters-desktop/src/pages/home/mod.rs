@@ -818,8 +818,6 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             let rests = crate::controller::buddy::rests(cx.snap) && (cx.snap.vrchat.running || !cx.snap.steamvr.running);
             let (words, more) = if rests { (figure::resting(cx.snap), "") } else { (figure::AWAY, tr(figure::BESIDE_A_GAME)) };
             figure::away(ui, at.lane, wearing.name_worn(cx.snap), tr(words), more, moved);
-        } else {
-            figure::called(ui, at.lane, full.top() + cx.top, card.is_some(), wearing.name_worn(cx.snap), moved);
         }
         if card.is_some() || character.stands_still() {
             let coming = match card.as_ref().map(|c| c.1) {

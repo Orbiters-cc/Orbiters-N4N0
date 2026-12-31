@@ -37,5 +37,5 @@
   "Latest uploads": "최근 업로드",
   "#{place} of {count} explorers": "탐험가 {count}명 중 {place}위",
   "Your captures on Orbiters could not be read.": "Orbiters에 있는 내 캡처를 읽지 못했어요.",
-  "The 3D captures you upload to Orbiters show up here, the latest first.": "Orbiters에 올린 3D 캡처가 최신순으로 여기에 나와요."
+  "The public 3D captures you upload to Orbiters show up here, the latest first.": "Orbiters에 공개로 올린 3D 캡처가 최신순으로 여기에 나와요."
 }

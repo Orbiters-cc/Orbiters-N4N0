@@ -938,7 +938,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         about: None,
         unread: None,
     };
-    // b1203 r3: after Yes, the account was linked to another Orbiters account: "Report a problem with this link" on Home.
+    // After Yes, the account was linked to another Orbiters account: Home says nothing of it (its report is in Settings).
     let mut link_elsewhere = vrchat_link(false, false, vec![]);
     link_elsewhere.vrchat_link.offer = None;
     link_elsewhere.vrchat_link.said = Some(crate::parts::vrchat_link::Said::Elsewhere { name: "Nova Alt".into() });

@@ -38,6 +38,6 @@
   "Latest uploads": "Ostatnio przesłane",
   "#{place} of {count} explorers": "{place}. miejsce na {count} eksploratorów",
   "Your captures on Orbiters could not be read.": "Nie udało się odczytać twoich ujęć na Orbiters.",
-  "The 3D captures you upload to Orbiters show up here, the latest first.": "Tu pojawią się ujęcia 3D, które przesyłasz na Orbiters, od najnowszych.",
+  "The public 3D captures you upload to Orbiters show up here, the latest first.": "Tu pojawią się publiczne ujęcia 3D, które przesyłasz na Orbiters, od najnowszych.",
   "few\u0004Show the {count} others": "Pokaż pozostałe {count}"
 }

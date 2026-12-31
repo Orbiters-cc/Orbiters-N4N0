@@ -601,7 +601,7 @@ impl View {
             Missing::Head => tr("This avatar has no head."),
             Missing::Arms => tr("This avatar is missing an arm."),
             Missing::Legs => tr("This avatar is missing a leg."),
-            Missing::NotStanding => tr("This avatar doesn't stand on its feet."),
+            Missing::NotStanding(_) => tr("This avatar doesn't stand on its feet."),
             Missing::Mesh => tr("There is nothing to see of this avatar."),
         })
     }
@@ -748,6 +748,7 @@ impl View {
                 Ok(None) => return,
                 Err(why) => {
                     log_info!("home character: not shown: {why}", why = why); // i18n: not shown (the log)
+                    super::lies(why);
                     Err(why)
                 }
             });

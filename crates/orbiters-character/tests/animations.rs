@@ -186,9 +186,9 @@ fn a_strange_avatar_is_refused_in_words() {
     assert_eq!(why(&|c| rename(c, "knee")), Some(Missing::Legs));
     assert_eq!(why(&|c| c.meshes.clear()), Some(Missing::Mesh));
     assert_eq!(why(&|c| c.meshes = vec![Mesh::default()]), Some(Missing::Mesh));
-    assert_eq!(why(&|c| c.skeleton.rest_scale.iter_mut().for_each(|s| *s *= 0.0)), Some(Missing::NotStanding));
-    assert_eq!(why(&|c| c.skeleton.rest_pos[3].y = -3.0), Some(Missing::NotStanding));
-    assert_eq!(why(&|c| c.skeleton.rest_pos[5].x = f32::NAN), Some(Missing::NotStanding));
+    assert!(matches!(why(&|c| c.skeleton.rest_scale.iter_mut().for_each(|s| *s *= 0.0)), Some(Missing::NotStanding(_))));
+    assert!(matches!(why(&|c| c.skeleton.rest_pos[3].y = -3.0), Some(Missing::NotStanding(_))));
+    assert!(matches!(why(&|c| c.skeleton.rest_pos[5].x = f32::NAN), Some(Missing::NotStanding(_))));
 }
 
 #[test]

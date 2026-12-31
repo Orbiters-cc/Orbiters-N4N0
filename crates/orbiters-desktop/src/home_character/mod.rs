@@ -371,6 +371,17 @@ impl Reader {
     }
 }
 
+/// Of an avatar that does not stand on its feet, how it lies, for the log: its pose, its size or our reading of it (60526).
+pub fn lies(e: orbiters_character::measure::Missing) {
+    use orbiters_core::app_log::Word;
+    let orbiters_character::measure::Missing::NotStanding(l) = e else { return };
+    let ([thigh_l, thigh_r], [foot_l, foot_r]) = (l.thighs, l.feet);
+    orbiters_core::log_info!(
+        "an avatar does not stand: {why}; centimetres above its origin: head {head}, hips {hips}, thighs {thigh_l} and {thigh_r}, feet {foot_l} and {foot_r}, ground {floor}", // i18n: not shown (the log)
+        why = Word(l.why), head = l.head, hips = l.hips, thigh_l = thigh_l, thigh_r = thigh_r, foot_l = foot_l, foot_r = foot_r, floor = l.floor,
+    );
+}
+
 /// What [`for_vr`] says of an avatar that is nobody's of this computer's projects, where nothing is to stand in for it.
 pub const NOWHERE: &str = "no project of this computer has it"; // i18n: not shown (the log)
 

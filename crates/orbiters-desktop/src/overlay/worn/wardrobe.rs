@@ -411,12 +411,13 @@ fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>, ur
 
 /// It was read, and cannot be put on its feet: why, for the log too.
 fn lacks(e: Missing) -> anyhow::Error {
+    crate::home_character::lies(e);
     let what = match e {
         Missing::Hips => "it has no hips", // i18n: not shown (the log)
         Missing::Head => "it has no head", // i18n: not shown (the log)
         Missing::Arms => "it lacks an arm", // i18n: not shown (the log)
         Missing::Legs => "it lacks a leg", // i18n: not shown (the log)
-        Missing::NotStanding => "it does not stand on its feet", // i18n: not shown (the log)
+        Missing::NotStanding(_) => "it does not stand on its feet", // i18n: not shown (the log)
         Missing::Mesh => "it has no mesh", // i18n: not shown (the log)
     };
     orbiters_core::app_log::fault(what, None, e)

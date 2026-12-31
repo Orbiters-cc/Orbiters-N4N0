@@ -216,7 +216,9 @@ pub fn vrcx_for(db: &Connection, source: Source, account: Option<&str>, prefix: 
         }
     }
     if let Some(prefix) = prefix.filter(|p| p.chars().all(|c| c.is_ascii_alphanumeric())) {
-        let sql = format!("SELECT h.avatar_id, h.created_at, h.time, COALESCE(c.name, '') FROM \"{prefix}_avatar_history\" h LEFT JOIN cache_avatar c ON c.id = h.avatar_id WHERE h.created_at >= ?1"); // i18n: not shown (SQL)
+        // (An older VRCX's has no length: 0, not known.)
+        let time = if crate::vrchat_accounts::table_has_column(db, &format!("{prefix}_avatar_history"), "time") { "h.time" } else { "0" };
+        let sql = format!("SELECT h.avatar_id, h.created_at, {time}, COALESCE(c.name, '') FROM \"{prefix}_avatar_history\" h LEFT JOIN cache_avatar c ON c.id = h.avatar_id WHERE h.created_at >= ?1"); // i18n: not shown (SQL)
         if let Ok(mut q) = db.prepare(&sql) {
             if let Ok(rows) = q.query_map([&from], |r| Ok((text(r, 0)?, text(r, 1)?, number(r, 2)?, text(r, 3)?))) {
                 for (avatar_id, at, ms, name) in rows.flatten() {

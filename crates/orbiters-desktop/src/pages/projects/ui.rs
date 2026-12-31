@@ -136,26 +136,45 @@ pub fn show(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
     }
     state.rows_placed = 0;
     let out = scroll.show(&mut gu, |ui| {
+        let start = ui.max_rect().top();
         egui::Frame::NONE.inner_margin(egui::Margin { left: PAD_X as i8, right: edge.round() as i8, top: 0, bottom: 104 }).show(ui, |ui| {
             ui.add_space(placed.content_top - page.top());
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
             gallery(ui, cx, state);
         });
+        start
     });
     state.row_places.truncate(state.rows_placed);
     // While a scan adds rows (and when it ends and sorts), the first project in view stays where it is on screen: what
     // grows above it scrolls the gallery by as much (AGENTS.md: progressive galleries keep the visible item).
-    let (offset, top) = (out.state.clamped_offset().y, out.inner_rect.top());
-    let scanning = state.scanning();
-    if scanning || state.was_scanning || state.elsewhere.moved() {
-        let places: Vec<(PathBuf, f32)> = state.row_places.iter().map(|(p, r)| (p.clone(), r.top() - top + offset)).collect();
-        if let Some(dy) = anchor_shift(state.scroll_anchor.as_ref(), &places) {
-            state.scroll_fix = Some((offset + dy).max(0.0));
-            ctx.request_repaint();
-        }
+    // A row's place is told from where the content was laid out this frame. The offset is the next frame's already: the wheel
+    // is in it, and taken with it every change of the wheel's speed looked like rows that moved, and was scrolled after (60514).
+    let (offset, top, start) = (out.state.clamped_offset().y, out.inner_rect.top(), out.inner);
+    let now = ctx.input(|i| i.time);
+    if state.scanning() || state.elsewhere.moved() {
+        state.anchored_until = now + ANCHORED_AFTER;
     }
-    state.was_scanning = scanning;
-    state.scroll_anchor = first_in_view(&state.row_places, top).and_then(|path| state.row_places.iter().find(|(p, _)| *p == path).map(|(_, r)| (path, r.top() - top + offset)));
+    let moved = if now < state.anchored_until { anchor_shift(state.scroll_anchor.as_ref(), state.row_places.iter().map(|(p, r)| (p, r.top() - start))) } else { None };
+    // At the very top what opens there is to be seen, and pushes the rows down. Pulled beyond its end the page returns by itself.
+    let fix = moved.filter(|dy| !(offset <= 1.0 && *dy > 0.0) && out.state.overscroll().y == 0.0);
+    if let Some(dy) = fix {
+        // (At the page's end the offset has been cut to what is left of the page, which is not to be taken off twice.)
+        let at_end = offset >= out.content_size.y - out.inner_rect.height() - 0.5;
+        let from = if at_end { offset.max(top - start) } else { offset };
+        state.scroll_fix = Some((from + dy).max(0.0));
+        ctx.request_repaint();
+    }
+    // The project held is the first in view once that is corrected. While it is the same and nothing was corrected it keeps the
+    // place it had, so that steps too small to follow (a banner's last ones) add up.
+    let first = first_in_view(&state.row_places, top + fix.unwrap_or(0.0)).map(|(p, r)| (p, r.top() - start));
+    match (&mut state.scroll_anchor, first) {
+        (Some((path, was)), Some((p, place))) if path == p => {
+            if moved.is_some() || now >= state.anchored_until {
+                *was = place;
+            }
+        }
+        (anchor, first) => *anchor = first.map(|(p, place)| (p.clone(), place)),
+    }
     // Across the whole page, not the cards' width only: the docked panel starts lower, and the cards blurred under the
     // header would otherwise stop at a hard edge above the gap between them and the panel.
     // The panel's cards beside them pass under the header too, with a band of their own and one darkening over both; over the
@@ -323,16 +342,19 @@ fn update_all_button(ui: &mut Ui, state: &mut State, row: Rect, right: f32, upda
     w
 }
 
-/// How far `anchor` (a project and its place in the content) moved since it was taken, if it did.
-fn anchor_shift(anchor: Option<&(PathBuf, f32)>, places: &[(PathBuf, f32)]) -> Option<f32> {
+/// How long after a scan the project in view is still held in place, in seconds: a banner springs open for about one.
+const ANCHORED_AFTER: f64 = 2.0;
+
+/// How far the project held in place moved in the gallery's content since it was looked at, if it did (`places`: of all rows now).
+fn anchor_shift<'a>(anchor: Option<&(PathBuf, f32)>, mut places: impl Iterator<Item = (&'a PathBuf, f32)>) -> Option<f32> {
     let (path, was) = anchor?;
-    let now = places.iter().find(|(p, _)| p == path)?.1;
-    ((now - was).abs() > 0.5).then_some(now - was)
+    let now = places.find(|(p, _)| *p == path)?.1;
+    ((now - was).abs() > 0.05).then_some(now - was)
 }
 
 /// The project whose card or row is the first one in view (top at or below `top`, or across it).
-fn first_in_view(places: &[(PathBuf, Rect)], top: f32) -> Option<PathBuf> {
-    places.iter().filter(|(_, r)| r.bottom() > top).min_by(|a, b| a.1.top().total_cmp(&b.1.top()).then(a.1.left().total_cmp(&b.1.left()))).map(|(p, _)| p.clone())
+fn first_in_view(places: &[(PathBuf, Rect)], top: f32) -> Option<&(PathBuf, Rect)> {
+    places.iter().filter(|(_, r)| r.bottom() > top).min_by(|a, b| a.1.top().total_cmp(&b.1.top()).then(a.1.left().total_cmp(&b.1.left())))
 }
 
 /// The order of a list of projects: newest first, except while a scan runs (PROJECTS-18, Enzo 2026-11-19: "Yes please"):
@@ -987,13 +1009,130 @@ mod order_tests {
         let rect = |y: f32| Rect::from_min_size(pos2(0.0, y), vec2(100.0, 80.0));
         // In view from 300 on (the viewport's top): "b" is the first row there.
         let frame1 = vec![(p("a"), rect(200.0)), (p("b"), rect(310.0)), (p("c"), rect(420.0))];
-        assert_eq!(first_in_view(&frame1, 300.0), Some(p("b")));
+        assert_eq!(first_in_view(&frame1, 300.0).map(|f| &f.0), Some(&p("b")));
         let anchor = (p("b"), 310.0 - 300.0 + 40.0);
         // Next frame a row of 110 came in above it: the gallery scrolls 110 further.
         let frame2 = vec![(p("new"), 50.0 + 40.0), (p("a"), 310.0 - 300.0 + 40.0 - 0.0), (p("b"), 420.0 - 300.0 + 40.0)];
-        assert_eq!(anchor_shift(Some(&anchor), &frame2), Some(110.0));
+        assert_eq!(anchor_shift(Some(&anchor), frame2.iter().map(|(p, y)| (p, *y))), Some(110.0));
         // Nothing moved: nothing to do.
-        assert_eq!(anchor_shift(Some(&anchor), &[(p("b"), 50.0)]), None);
+        assert_eq!(anchor_shift(Some(&anchor), [(&p("b"), 50.0)].into_iter()), None);
+    }
+
+    /// A gallery of 60 projects, at rest and then for `frames` frames at `hz` a second: before each `step` changes the page and says
+    /// how far the wheel turns. Where the card `of` was on screen in each.
+    fn over(hz: f64, frames: usize, of: &str, mut step: impl FnMut(usize, &mut State) -> f32) -> Vec<f32> {
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let ctl: crate::backend::Ctl = std::sync::Arc::new(crate::backend::Local::new(crate::controller::Controller::new(orbiters_core::settings::Settings::default())));
+        let snap = (*ctl.view()).clone();
+        let mut state = State::default();
+        state.fixture = true;
+        state.u6.stand_in_for_tests();
+        state.scan.projects = (0..60).map(|i| Project { registered: true, unity: "2022.3.22f1".into(), ..project(&format!("P{i}"), 1000 - i) }).collect();
+        let mut time = 0.0;
+        let mut draw = |state: &mut State, wheel: f32| {
+            time += 1.0 / hz;
+            let mut events = vec![egui::Event::PointerMoved(pos2(400.0, 300.0))];
+            if wheel != 0.0 {
+                events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, wheel), phase: egui::TouchPhase::Move, modifiers: Default::default(), source: egui::MouseWheelSource::Wheel });
+            }
+            let input = egui::RawInput { time: Some(time), predicted_dt: 1.0 / hz as f32, screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1000.0, 600.0))), events, ..Default::default() };
+            let mut toasts = orbiters_ui::toast::Toasts::default();
+            let mut output = ctx.run_ui(input, |ui| {
+                let mut cx = Cx { ctl: &ctl, snap: &snap, toasts: &mut toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 0.0, go: None };
+                show(ui, &mut cx, state);
+            });
+            output.textures_delta.clear();
+            state.row_places.iter().find(|(p, _)| p.ends_with(of)).map_or(f32::NAN, |r| r.1.top())
+        };
+        (0..60).for_each(|_| drop(draw(&mut state, 0.0)));
+        (0..frames).map(|i| { let wheel = step(i, &mut state); draw(&mut state, wheel) }).collect()
+    }
+    fn warn(state: &mut State) {
+        state.scan.warnings.push("One folder could not be read".into());
+    }
+    /// The wheel's turns of these tests: ten, one every eighth frame.
+    fn turns(i: usize) -> f32 {
+        if i < 80 && i % 8 == 0 { -120.0 } else { 0.0 }
+    }
+
+    /// 60514: while a scan runs, the wheel moves the cards as it does at any other time, frame by frame and never back; what
+    /// comes in above them then changes nothing of where they end.
+    #[test]
+    fn the_wheel_moves_the_gallery_the_same_while_a_scan_runs() {
+        let tops = |scanning: bool, warned: bool| {
+            over(60.0, 150, "P30", |i, state| {
+                state.fixture_scanning = scanning;
+                if warned && i == 60 {
+                    warn(state);
+                }
+                turns(i)
+            })
+        };
+        let still = tops(false, false);
+        assert!(still[0] - still[149] > 1000.0, "the wheel moves them: {still:?}");
+        let far = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let scanning = tops(true, false);
+        assert!(far(&still, &scanning) < 1.0, "{} off", far(&still, &scanning));
+        assert!(far(&still[149..], &tops(true, true)[149..]) < 1.0);
+    }
+
+    /// The review of 60514: what goes above the cards at the page's end, where the page itself gets shorter, leaves them in place.
+    #[test]
+    fn cards_that_go_above_leave_the_end_of_the_page_in_place() {
+        let y = over(60.0, 150, "P59", |i, state| {
+            state.fixture_scanning = true;
+            if i == 100 {
+                state.scan.projects.retain(|p| !(6..18).any(|n| p.name == format!("P{n}")));
+            }
+            if i == 0 { -100_000.0 } else { 0.0 }
+        });
+        assert!(y[99] > 0.0 && y[99] < 600.0, "at the end: {}", y[99]);
+        assert!((y[149] - y[99]).abs() < 1.0, "{} then {}", y[99], y[149]);
+    }
+
+    /// At the very top a banner is seen: it pushes the cards down.
+    #[test]
+    fn a_banner_at_the_top_of_the_page_stays_in_view() {
+        let y = over(60.0, 90, "P0", |i, state| {
+            state.fixture_scanning = true;
+            if i == 10 {
+                warn(state);
+            }
+            0.0
+        });
+        assert!(y[89] - y[9] > 40.0, "{} then {}", y[9], y[89]);
+    }
+
+    /// A scan leaves its warnings as it ends: their banner is made up for to its last step, however small those are on a fast screen.
+    #[test]
+    fn a_banner_of_the_scan_s_end_moves_nothing_in_view() {
+        let y = over(240.0, 700, "P30", |i, state| {
+            state.fixture_scanning = i < 300;
+            if i == 300 {
+                warn(state);
+            }
+            turns(i)
+        });
+        assert!((y[699] - y[299]).abs() < 0.3, "{} then {}", y[299], y[699]);
+    }
+
+    /// The card held stays the same one in the frame that corrects: the one at its old place then, out of view, can go.
+    #[test]
+    fn the_card_in_view_is_held_through_a_sort_and_what_goes_after_it() {
+        let y = over(60.0, 200, "P10", |i, state| {
+            state.fixture_scanning = i < 150;
+            if i == 149 {
+                // The last twelve come first once the scan ends.
+                state.scan.projects.iter_mut().filter(|p| p.modified <= 1000 - 48).for_each(|p| p.modified += 1000);
+            }
+            if i == 151 {
+                state.scan.projects.retain(|p| !(52..60).any(|n| p.name == format!("P{n}")));
+            }
+            turns(i)
+        });
+        assert!(y[148] > 0.0 && y[148] < 600.0, "in view: {}", y[148]);
+        assert!((y[199] - y[148]).abs() < 1.0, "{} then {} {} {}", y[148], y[150], y[151], y[199]);
     }
 
     /// A frame of the gallery over `n` projects of which each has `avatars`, its panel showing the first with `packages`

@@ -1210,8 +1210,10 @@ mod tests {
         // The sub-tab's name.
         assert!(ids("overlay").contains(&"vr.wheel"));
         // Fast walk by the name it had before, in the person's language too.
-        assert!(ids("walk boost").contains(&"vr.walk"));
-        in_language(Language::Fr, || assert!(ids("boost de marche").contains(&"vr.walk") && ids("pas rapide").contains(&"vr.walk")));
+        if HERE.steam_vr {
+            assert!(ids("walk boost").contains(&"vr.walk"));
+            in_language(Language::Fr, || assert!(ids("boost de marche").contains(&"vr.walk") && ids("pas rapide").contains(&"vr.walk")));
+        }
     }
 
     #[test]

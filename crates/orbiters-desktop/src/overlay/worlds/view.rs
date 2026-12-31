@@ -810,6 +810,11 @@ impl View {
         ready
     }
 
+    /// How far off its wave is now (metres from where it began), while one picture gives way to another.
+    pub fn change_reach(&self) -> Option<f32> {
+        self.change.filter(|c| c.since.is_some()).map(|c| c.wave().bright_at())
+    }
+
     /// The change is over, and what is seen is the second picture alone.
     pub fn changed(&self) -> bool {
         self.change.is_some_and(|c| c.at >= 1.0) && self.change_seen

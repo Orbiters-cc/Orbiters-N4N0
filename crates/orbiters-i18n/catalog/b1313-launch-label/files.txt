@@ -1,0 +1,2 @@
+# Batch 1313: the framed label beside the launching show.
+crates/orbiters-desktop/src/overlay/launch_label.rs

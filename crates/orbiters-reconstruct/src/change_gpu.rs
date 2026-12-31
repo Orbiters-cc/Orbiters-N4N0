@@ -150,8 +150,7 @@ impl Wave {
     }
 
     /// How far off it is brightest (metres).
-    #[cfg(test)]
-    fn bright_at(&self) -> f32 {
+    pub fn bright_at(&self) -> f32 {
         (self.front - self.band * 0.5).max(0.0).exp() - 1.0
     }
 }

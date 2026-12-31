@@ -1,15 +1,17 @@
 //! `--world-bench <out> --waves <dir> --kept <folder> --listing <file>`: what the person sees while VRChat starts ([`super::show`]), without a
 //! headset. The light copies are made of the pictures kept in `<folder>` (a copy of the cache's folder: it is written to) as the list in
 //! `<file>` allows, then the night, and each of the first `--count` giving way to the next, are filmed as the left eye sees them, at
-//! `--rate` frames a second: `<n>.png`. `cost.csv`: what each frame's batch and the wave's own pass took on the graphics card.
+//! `--rate` frames a second: `<n>.png`. The label that names them ([`super::super::launch_label`], with made-up names) is written beside each as
+//! `label-<n>.png` with how much of it shows in `label.csv`, and where it and the starting card (`card.png`) stand in `label.json`. `cost.csv`: what each frame's batch and the wave's own pass took on the graphics card.
 
 use super::cache::Disk;
-use super::light::{both, Light, Lights};
+use super::light::{both, Light, Lights, Who};
 use super::render::{self, FaceRenderer};
 use super::show;
 use super::shots;
 use super::stereo::{self, Cube, Placement, PlayCamera};
 use super::view::{self, Job, Quality, Work, CHANGE, MARGIN, WIDE_MARGIN};
+use crate::overlay::launch_label::{OnFilm, Words, AWAY_M, WIDTH_M};
 use eframe::wgpu;
 use orbiters_openvr::Matrix34;
 use orbiters_reconstruct::change_gpu::Wave;
@@ -17,7 +19,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-pub(super) fn film(device: &wgpu::Device, queue: &wgpu::Queue, start: &Matrix34, kept: &Path, listing: &Path, count: usize, rate: f32, vram: &dyn Fn() -> Option<u64>, out: &Path) -> anyhow::Result<()> {
+pub(super) fn film(device: &wgpu::Device, queue: &wgpu::Queue, start: &Matrix34, kept: &Path, listing: &Path, count: usize, rate: f32, calm: bool, vram: &dyn Fn() -> Option<u64>, out: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(out)?;
     let disk = Disk::new(kept.to_path_buf(), u64::MAX / 2, 0);
     let listed = super::catalog::parse(&std::fs::read_to_string(listing)?)?;
@@ -46,6 +48,14 @@ pub(super) fn film(device: &wgpu::Device, queue: &wgpu::Queue, start: &Matrix34,
     let targets: Vec<wgpu::Texture> = (0..12).map(|_| render::face_texture(device, pixels + 2 * MARGIN)).collect();
     let refs: Vec<&wgpu::Texture> = targets.iter().collect();
     let (mut frame, mut cost) = (0, String::from("change,t,wall_ms,gpu_ms\n"));
+    // Nobody's own world or name is on a film.
+    let who = |author: Option<&str>, uploader: Option<&str>| Who { author: author.map(Into::into), uploader: uploader.map(Into::into) };
+    let named = [("Sample Pines", who(Some("Mei"), Some("Kite"))), ("The Observatory at the End of the Very Long Pier", who(Some("Studio Sample"), Some("Juno"))), ("星見の丘と静かな海", who(None, Some("さくら")))].map(|(world, who)| Words { world: world.into(), who });
+    let (mut label, began, mut shows) = (OnFilm::new(start), Instant::now(), String::from("frame,shows\n"));
+    let (px, card) = label.starting();
+    shots::write_png(&out.join("card.png"), px[0], px[1], &card)?;
+    let stands = serde_json::json!({ "eye": views[0].m, "tangents": tangents[0], "label": { "at": label.label.m, "width": WIDTH_M }, "card": { "at": label.card.m, "width": crate::launching::VR_WIDTH_M } });
+    std::fs::write(out.join("label.json"), stands.to_string())?;
     for (n, pair) in order.windows(2).enumerate() {
         let since = Instant::now();
         let capture = both(&pair[0], &pair[1]);
@@ -78,10 +88,17 @@ pub(super) fn film(device: &wgpu::Device, queue: &wgpu::Queue, start: &Matrix34,
             let picture = super::film::eye_picture(&cube, &whole, &views[0], tangents[0]);
             for _ in 0..if i == 0 || i == frames { (rate * 0.6) as usize } else { 1 } {
                 shots::write_png(&out.join(format!("{frame:05}.png")), super::film::EYE.0, super::film::EYE.1, &picture)?;
+                let there = Wave::at(t, &pace, [1.0; 3]).bright_at() >= AWAY_M;
+                let words = if there { Some(named[n % named.len()].clone()) } else { n.checked_sub(1).map(|n| named[n % named.len()].clone()) };
+                if let Some((px, pixels, alpha)) = label.frame(words, calm, began + std::time::Duration::from_secs_f32(frame as f32 / rate)) {
+                    shots::write_png(&out.join(format!("label-{frame:05}.png")), px[0], px[1], pixels)?;
+                    shows += &format!("{frame},{alpha:.3}\n");
+                }
                 frame += 1;
             }
         }
     }
     std::fs::write(out.join("cost.csv"), cost)?;
+    std::fs::write(out.join("label.csv"), shows)?;
     Ok(())
 }

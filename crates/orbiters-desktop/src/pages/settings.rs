@@ -1536,6 +1536,18 @@ fn headset_card(ui: &mut Ui, cx: &Cx, index: usize, draft: &mut Settings) -> boo
                 apply |= widgets::toggle(ui, "walk-boost", &mut draft.walk_boost.enabled);
             },
         );
+        // Switched off, it leaves the person where it carried them: the way back is here, never SteamVR's Room Setup.
+        if let Some(metres) = cx.snap.steamvr.walk_left {
+            widgets::separator(ui);
+            let back = Button::new(tr("Back to my place")).icon(icons::ARROW_COUNTER_CLOCKWISE).variant(Variant::Secondary).size(Size::Sm);
+            let wide = back.desired_width(ui);
+            let words = orbiters_i18n::tr!("About {metres} m from where you really stand. Changing worlds brings you back too.", metres = metres);
+            widgets::field(ui, tr("Where Fast walk left you"), Some(&words), wide, |ui| {
+                if back.show(ui).clicked() {
+                    cx.ctl.vr_space(crate::vr_space::Ask::WalkBack);
+                }
+            });
+        }
         // Off in every new SteamVR session unless kept on (batch 1203): it is never found on by surprise.
         widgets::separator(ui);
         widgets::field(ui, tr("Keep Walk boost on next time"), Some(tr("Off: Walk boost turns itself off each time SteamVR starts, so you never find it on by surprise.")), 48.0, |ui| {

@@ -14,6 +14,24 @@ What *VR settings* does to SteamVR's spaces, and what it leaves alone. The code:
 
 Whatever ends N4N0 ends all four: the driver passes poses on untouched once its owner is gone.
 
+### What Fast walk leaves (batch 1315)
+
+Fast walk moves the person through N4N0's driver, or through the play space (the same kind of preview) where that cannot be. The distance walked stays when
+it is switched off: whoever walked somewhere stands there. It is given back
+
+- at the next world change, on or off,
+- at once when VRChat has been gone for three seconds, when the headset or its play space changes (SteamVR's universe), and when N4N0 ends,
+- ten seconds after N4N0's overlay stopped answering, by the driver itself (`walk_writer_gone_ms`),
+- when asked: *Back to my place*, beside the switch in the window and on Fast walk's tile in the headset, there while a distance is held,
+- at once when the controllers were moved and the headset was not (a driver whose headset poses do not pass where ours moves them): hands metres from the
+  head reach no menu.
+
+**A recenter saves what it finds.** SteamVR's `IVRChaperone::ResetZeroPose` "overrides the user's previously saved zero pose" (Valve's `openvr.h`), and what it
+finds is the headset as our driver tells it, walked distance included: a restart would not take that back. SteamVR tells of a recenter only afterwards, and
+with the same event when another program moves the play space. So a jump of the play space by 0.3 m or more with the head at its centre, looking ahead, is
+taken for one: the distance is given back, and the recenter asked again once the headset's poses show it. That the saved file holds the distance is Valve's
+word and our reading of it; no run has shown it yet (`batch-1315/turn`, the first step of that sandbox turn).
+
 ## Walking and turning before there is a world
 
 *Walk and turn outside VRChat*, on by default. The stick that walks in VRChat (fast walk's: the same hand, the same dead zone, ahead by the head

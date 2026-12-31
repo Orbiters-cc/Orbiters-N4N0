@@ -5,6 +5,7 @@
 use crate::{entry, Client, Error, Matrix34};
 
 pub const CHAPERONE_SETUP_VERSION: &str = "IVRChaperoneSetup_006";
+pub const CHAPERONE_VERSION: &str = "IVRChaperone_004";
 
 /// `HmdQuad_t`: one wall of the chaperone, four corners in the standing universe.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -21,6 +22,17 @@ pub struct ChaperoneSetup<'a> {
 impl Client {
     pub fn chaperone_setup(&self) -> Result<ChaperoneSetup<'_>, Error> {
         Ok(ChaperoneSetup { table: self.table(&self.chaperone_setup_table, CHAPERONE_SETUP_VERSION)?, _client: self })
+    }
+
+    /// The standing universe's centre where the headset is and as it looks now, as SteamVR's own recenter does it. SteamVR
+    /// **saves** it over the person's centre: only ever after they asked for a recenter.
+    pub fn reset_standing_zero(&self) -> Result<(), Error> {
+        type F = unsafe extern "system" fn(i32);
+        let table = self.table(&self.chaperone_table, CHAPERONE_VERSION)?;
+        // SAFETY: IVRChaperone_004's table in order: GetCalibrationState 0, GetPlayAreaSize 1, GetPlayAreaRect 2, ReloadInfo 3, SetSceneColor 4,
+        // GetBoundsColor 5, AreBoundsVisible 6, ForceBoundsVisible 7, ResetZeroPose 8 (an ETrackingUniverseOrigin).
+        unsafe { entry::<F>(table, 8)(crate::Universe::Standing as i32) };
+        Ok(())
     }
 }
 

@@ -54,9 +54,17 @@ fn yours(dir: &Path, controller: &str) -> PathBuf {
 
 /// The action manifest, each controller's default being the person's own binding where there is one.
 pub(super) fn manifest(dir: &Path) -> String {
-    CONTROLLERS.iter().filter(|(controller, _, _)| yours(dir, controller).is_file()).fold(ACTIONS.to_owned(), |text, (controller, _, _)| {
+    let others = unknown::written(dir);
+    let more: String = others.iter().map(|c| format!(",\n    {{ \"controller_type\": \"{c}\", \"binding_url\": \"bindings_{c}.json\" }}")).collect(); // i18n: not shown (the manifest SteamVR reads)
+    let text = ACTIONS.replacen("\n  ],\n  \"actions\"", &format!("{more}\n  ],\n  \"actions\""), 1); // i18n: not shown (the manifest SteamVR reads)
+    controllers(&others).filter(|controller| yours(dir, controller).is_file()).fold(text, |text, controller| {
         text.replace(&format!("\"bindings_{controller}.json\""), &format!("\"yours_{controller}.json\""))
     })
+}
+
+/// Every controller with a binding of ours: those known, and `others` ([`unknown::written`]).
+fn controllers(others: &[String]) -> impl Iterator<Item = &str> {
+    CONTROLLERS.iter().map(|(c, _, _)| *c).chain(others.iter().map(String::as_str))
 }
 
 /// The binding SteamVR uses for this application's actions on `controller` (a controller type), for a menu mismatch report.
@@ -86,8 +94,9 @@ pub(super) fn keep_saved_bindings_whole(steamvr: &vr::Client, dir: &Path) {
 }
 
 fn keep_whole(settings: &impl Settings, dir: &Path, runtime: Option<&Path>, sections: &[String]) {
+    let others = unknown::written(dir);
     for section in sections {
-        for (controller, _, _) in CONTROLLERS {
+        for controller in controllers(&others) {
             let Some(ours) = std::fs::read_to_string(dir.join(format!("bindings_{controller}.json"))).ok() else { continue };
             keep_one(settings, dir, runtime, section, controller, &ours);
         }

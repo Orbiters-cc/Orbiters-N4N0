@@ -27,9 +27,19 @@
 //! walk releases both transports when a leave or new join is seen during loading, before spawn begins. A late join
 //! snapshot keeps the current carry. A switch-off
 //! holds the visible preview. SteamVR can still discard it when its owner exits.
-//! On the driver path a switch-off holds the current raw translation and zeroes velocity. The driver owns that
-//! position until the tracking session ends, including across overlay exit and reconnect. There is no live inverse
-//! step or saved room calibration on this path.
+//! On the driver path a switch-off holds the current raw translation and zeroes velocity.
+//!
+//! **What was walked never outlives its use** (batch 1315: a person had to restart SteamVR to get back). Whoever switches
+//! Fast walk off stays where they are, and both ways give the distance back at the next world's loading, off or on
+//! ([`WalkBoost::give_back`]). They give it back at once when VRChat closes, when the play space becomes another one, when
+//! the person asks ("Back to my place"), and when the overlay ends. An overlay that dies says nothing: the driver then gives it
+//! back by itself, once no other took its place (`orbiters_smooth_driver`).
+//!
+//! **A recenter** puts SteamVR's centre where the headset is, and SteamVR saves it (openvr.h, `ResetZeroPose`: "overrides the
+//! user's previously saved zero pose"). Through the driver the headset is where the walk put it, so the saved centre would be
+//! off by everything walked, after a restart too. So the walk is given back and SteamVR is asked for the same recenter once
+//! more, without the walk in it ([`Recentring`]). SteamVR says a standing reset for another application's drag as well: only
+//! one that puts the headset at the centre is a recenter.
 //!
 //! SteamVR's working copy belongs to each application, and the preview that shows is whichever application showed one
 //! last. OVR Advanced Settings shows its own at every step of its Space Drag and Space Turn: the play space as it knows
@@ -117,6 +127,21 @@ const PROOF_METRES: f32 = 3.0;
 const PROOF_MISS_METRES: f32 = 1.0;
 /// Readings further apart than this start over: the person may have moved about too much for them to tell anything.
 const PROOF_WITHIN: Duration = Duration::from_secs(20);
+/// VRChat is closed once it has not run for this long: the service may miss it for a moment.
+const VRCHAT_GONE: Duration = Duration::from_secs(3);
+/// A recenter moves the play space at least this far in one turn, or changes too little to matter (metres).
+const RECENTRE_MOVES: f32 = 0.3;
+/// It then leaves the headset this close to the centre (metres), looking this straight ahead (the cosine of the angle): the
+/// person goes on moving until its event is read.
+const AT_CENTRE: f32 = 0.3;
+const AT_CENTRE_AHEAD: f32 = 0.82;
+/// The event of a change of the play space comes this long after it at most.
+const EVENT_LATE: Duration = Duration::from_secs(1);
+/// The poses show that the walk is gone within this long; a headset that is not tracked is waited for longer.
+const RECENTRE_SHOWS: Duration = Duration::from_millis(250);
+const RECENTRE_WAITS: Duration = Duration::from_secs(10);
+/// Less than this from their place is not worth a word (metres).
+const LEFT_SAID: f32 = 0.5;
 /// Which tracking system each device comes from is read again this often (and at once when a device comes or goes).
 const SYSTEMS_EVERY: Duration = Duration::from_secs(2);
 
@@ -354,6 +379,12 @@ pub trait PlaySpace {
     fn devices(&mut self) -> Vec<(u32, [f32; 3])> {
         Vec::new()
     }
+    /// The headset in the standing universe (`None` while it is not tracked).
+    fn head(&mut self) -> Option<Matrix34> {
+        None
+    }
+    /// SteamVR's own recenter, which it saves: only after the person asked for one.
+    fn recenter(&mut self) {}
 }
 
 impl PlaySpace for ChaperoneSetup<'_> {
@@ -392,6 +423,18 @@ impl PlaySpace for ChaperoneSetup<'_> {
         client.poses(Universe::Standing, &mut standing);
         client.poses(Universe::Raw, &mut raw);
         (standing[0].pose_is_valid && raw[0].pose_is_valid).then(|| compose(&raw[0].device_to_absolute, &inverse(&standing[0].device_to_absolute)))
+    }
+
+    fn head(&mut self) -> Option<Matrix34> {
+        let mut poses = [Pose::default(); MAX_DEVICES];
+        self.client().poses(Universe::Standing, &mut poses);
+        poses[0].pose_is_valid.then_some(poses[0].device_to_absolute)
+    }
+
+    fn recenter(&mut self) {
+        if let Err(e) = self.client().reset_standing_zero() {
+            log_warn!("the play space could not be recentred: {e}", e = e); // i18n: not shown (a log's line)
+        }
     }
 
     fn devices(&mut self) -> Vec<(u32, [f32; 3])> {
@@ -698,6 +741,16 @@ enum LoadRelease {
     Released,
 }
 
+/// A recenter made while the driver carried the person: the walk is given back, and once the poses show it, SteamVR is asked
+/// for the recenter again.
+#[derive(Clone, Copy, Debug)]
+struct Recentring {
+    since: Instant,
+    /// Where the headset was, and how far the walk had carried it.
+    head: [f32; 3],
+    walked: f32,
+}
+
 pub struct WalkBoost {
     pub(super) actions: Option<Walk>,
     carried: Option<Carried>,
@@ -751,6 +804,13 @@ pub struct WalkBoost {
     clear_preview_for_setup: bool,
     /// Where the standing universe last sat: the walk turns with it.
     standing: Option<Matrix34>,
+    /// When it last moved far in one turn: the event that says why comes after.
+    jumped: Option<Instant>,
+    recentring: Option<Recentring>,
+    /// Since when VRChat does not run.
+    game_gone: Option<Instant>,
+    /// How far from their place the switched-off walk leaves the person, as last said.
+    left_said: Option<u16>,
     /// The driver did not move every device: not asked again until the overlay starts over.
     refused: bool,
     refused_with_head_carried: bool,
@@ -802,6 +862,10 @@ impl WalkBoost {
             driver_session: 0,
             clear_preview_for_setup: false,
             standing: None,
+            jumped: None,
+            recentring: None,
+            game_gone: None,
+            left_said: None,
             refused: false,
             refused_with_head_carried: false,
             proof: None,
@@ -1059,13 +1123,107 @@ impl WalkBoost {
             || self.seen.is_some_and(|s| s.0)
             || self.load_release != LoadRelease::Watching
             || self.other_showing
+            || self.recentring.is_some()
+            || self.driver_holds() != [0.0; 3]
             || self.systems_read.is_none()
+    }
+
+    /// Nothing to do this frame: off, and nothing walked is left to give back.
+    fn at_rest(&self, settings: &WalkBoostSettings) -> bool {
+        !settings.enabled && !self.has_active_state()
+    }
+
+    /// What the driver adds to every pose now, whoever wrote it: an earlier overlay's too.
+    fn driver_holds(&self) -> [f32; 3] {
+        self.driver.as_ref().map_or([0.0; 3], |d| d.current(Duration::ZERO).offset)
+    }
+
+    /// How far (whole metres) the switched-off walk leaves the person from their place, when that changed since this was last asked.
+    pub fn left_changed(&mut self, settings: &WalkBoostSettings) -> Option<Option<u16>> {
+        let metres = length(&self.driver_holds()) + self.carried.as_ref().map_or(0.0, |c| length(&c.offset));
+        let left = (!settings.enabled && metres >= LEFT_SAID).then(|| (metres.round() as u16).max(1));
+        (std::mem::replace(&mut self.left_said, left) != left).then_some(left)
+    }
+
+    /// The driver adds nothing to any pose from now on.
+    fn drop_driver(&mut self) {
+        if let Some(driver) = self.driver.as_mut() {
+            driver.send(&WalkNow::default());
+        }
+        self.through = None;
+        self.proof = None;
+        self.run = None;
+        self.moving = false;
+        self.boost = 0.0;
+        self.handoff_wait = None;
+        self.handoff_preview = None;
+    }
+
+    /// Everything walked given back at once, whichever way it went: the person is where they really stand.
+    fn give_back(&mut self, play: &mut dyn PlaySpace, why: &str) {
+        let raw = self.driver_holds();
+        self.drop_driver();
+        let preview = self.carried.as_ref().map_or([0.0; 3], |c| c.offset);
+        // Keep someone else's live drag. Only remove a preview we still own.
+        if let Some(carried) = self.carried.take() {
+            if carried.over_other {
+                play.write(&carried.base);
+                play.show();
+            } else {
+                play.hide();
+                play.revert();
+            }
+        }
+        self.shown.clear();
+        self.showing = false;
+        self.probe = None;
+        self.log.say(format!("{why}: released driver {raw:?} m and preview {preview:?} m")); // i18n: not shown (walk log)
+    }
+
+    /// "Back to my place".
+    pub fn back_to_my_place(&mut self, steamvr: &vr::Client) {
+        match steamvr.chaperone_setup() {
+            Ok(mut play) => self.give_back(&mut play, "asked for"), // i18n: not shown (walk log)
+            Err(_) => {
+                self.drop_driver();
+                self.reset_pending = true;
+            }
+        }
+    }
+
+    /// Where the standing universe is now, and whether it just went far in one turn.
+    fn see_standing(&mut self, live: Matrix34, now: Instant) {
+        if self.standing.is_some_and(|was| distance(&was, &live) >= RECENTRE_MOVES) {
+            self.jumped = Some(now);
+        }
+        self.standing = Some(live);
+    }
+
+    /// The recenter asked of SteamVR again, once the poses show the walk gone. Whether it is still waited for.
+    fn recentre_again(&mut self, play: &mut dyn PlaySpace, now: Instant) -> bool {
+        let Some(r) = self.recentring else { return false };
+        let waited = now.saturating_duration_since(r.since);
+        let head = play.head().map(|m| [m.m[0][3], m.m[1][3], m.m[2][3]]);
+        let gone = head.is_some_and(|h| length(&[h[0] - r.head[0], h[1] - r.head[1], h[2] - r.head[2]]) >= r.walked * 0.5);
+        if !gone && waited < if head.is_some() { RECENTRE_SHOWS } else { RECENTRE_WAITS } {
+            self.moving = true;
+            return true;
+        }
+        self.recentring = None;
+        if head.is_some() {
+            play.recenter();
+            self.standing = None;
+            self.log.say("recentred again, without the walk".to_owned()); // i18n: not shown (walk log)
+        } else {
+            self.log.say("the headset is not tracked: SteamVR's saved centre keeps the walk until the next recenter".to_owned()); // i18n: not shown (walk log)
+        }
+        false
     }
 
     /// One frame: reads the stick and carries the person further.
     pub fn update(&mut self, steamvr: &vr::Client, m: &Moment) {
         let now = Instant::now();
-        if !m.settings.enabled && !self.has_active_state() {
+        if self.at_rest(m.settings) {
             self.last = Some(now);
             self.seen = Some((false, m.settings.strength));
             self.moving = false;
@@ -1169,6 +1327,7 @@ impl WalkBoost {
             self.through = None;
             self.proof = None;
             self.proven = false;
+            self.recentring = None;
         }
         if m.settings.enabled && self.seen.is_some_and(|s| !s.0) { self.unsafe_preview = false; }
         let seen = (m.settings.enabled, m.settings.strength);
@@ -1190,7 +1349,16 @@ impl WalkBoost {
             self.release_preview_for_setup(play);
             self.clear_preview_for_setup = false;
         }
-        self.observe_world(play, m, elapsed);
+        self.observe_world(play, m, now);
+        if self.recentre_again(play, now) {
+            return;
+        }
+        // Off, or carried by the play space: a recenter is still to be told from a drag.
+        if self.through.is_none() && self.driver_holds() != [0.0; 3] {
+            if let Some(live) = play.live_standing() {
+                self.see_standing(live, now);
+            }
+        }
         let stopping_active_driver = switched_off && self.through.is_some();
         if !m.settings.enabled {
             if switched_off {
@@ -1254,14 +1422,19 @@ impl WalkBoost {
         }
     }
 
-    fn observe_world(&mut self, play: &mut dyn PlaySpace, m: &Moment, elapsed: Duration) {
+    fn observe_world(&mut self, play: &mut dyn PlaySpace, m: &Moment, now: Instant) {
         // An absent game or a missing log is not a departure. OnLeftRoom keeps
         // the known place and clears both flags in the same service snapshot.
         if !m.game_running {
             self.place = None;
             self.load_release = LoadRelease::Watching;
+            // VRChat closed: there is no avatar left where the walk went, only a play space that is off.
+            if (self.carried.is_some() || self.driver_holds() != [0.0; 3]) && now.saturating_duration_since(*self.game_gone.get_or_insert(now)) >= VRCHAT_GONE {
+                self.give_back(play, "VRChat closed"); // i18n: not shown (walk log)
+            }
             return;
         }
+        self.game_gone = None;
         if m.place.is_none() && self.place.is_none() {
             return;
         }
@@ -1282,33 +1455,8 @@ impl WalkBoost {
         if self.load_release != LoadRelease::Pending || m.walking_allowed {
             return;
         }
-        let raw = self.driver.as_ref().map_or([0.0; 3], |d| d.current(elapsed).offset);
-        if let Some(driver) = self.driver.as_mut() {
-            driver.send(&WalkNow::default());
-        }
-        let preview = self.carried.as_ref().map_or([0.0; 3], |c| c.offset);
-        // Keep someone else's live drag. Only remove a preview we still own.
-        if let Some(carried) = self.carried.take() {
-            if carried.over_other {
-                play.write(&carried.base);
-                play.show();
-            } else {
-                play.hide();
-                play.revert();
-            }
-        }
-        self.through = None;
-        self.proof = None;
-        self.moving = false;
-        self.boost = 0.0;
-        self.run = None;
-        self.shown.clear();
-        self.showing = false;
-        self.handoff_wait = None;
-        self.handoff_preview = None;
-        self.probe = None;
+        self.give_back(play, "world loading before local arrival"); // i18n: not shown (walk log)
         self.load_release = LoadRelease::Released;
-        self.log.say(format!("world loading before local arrival: released driver {raw:?} m and preview {preview:?} m")); // i18n: not shown (walk log)
     }
 
     /// Where the stick wants to go now in the standing universe, at what speed, or why it does not. Asked once a frame:
@@ -1368,7 +1516,7 @@ impl WalkBoost {
     ) -> Result<(), &'static str> {
         let wanted = self.wanted(m, stick, frame, now);
         if let Some(live) = play.live_standing() {
-            self.standing = Some(live);
+            self.see_standing(live, now);
         }
         let standing = self.standing.unwrap_or(Matrix34::IDENTITY);
         let goal = wanted.map_or([0.0; 3], |(dir, speed)| dir.map(|d| d * speed));
@@ -1448,6 +1596,10 @@ impl WalkBoost {
             self.log.say(format!("through the driver: NOT every device followed {asked:.2} m ({}), {poses} poses moved: the walk goes back to the play space", lines.join("; "))); // i18n: not shown (the walk's log)
             self.refused = true;
             self.refused_with_head_carried = head_followed;
+            // The controllers went without the headset: there is nothing of the person's to keep, and hands metres away reach no menu.
+            if !head_followed {
+                self.drop_driver();
+            }
         } else {
             self.log.say(format!("through the driver: every device followed {asked:.2} m ({}), {poses} poses moved", lines.join("; "))); // i18n: not shown (the walk's log)
             self.proven = true;
@@ -1551,9 +1703,11 @@ impl WalkBoost {
         }
     }
 
-    /// The driver outlives the overlay. SteamVR owns a client's preview and drops it on disconnect.
-    pub fn stop(&mut self, now: Instant) {
-        self.hold_driver(self.last.map_or(Duration::ZERO, |t| now.saturating_duration_since(t)), "overlay ended"); // i18n: not shown (walk log)
+    /// The driver outlives the overlay, so what it holds is given back here. SteamVR owns a client's preview and drops it on disconnect.
+    pub fn stop(&mut self) {
+        let raw = self.driver_holds();
+        self.drop_driver();
+        self.log.say(format!("overlay ended: driver offset {raw:?} m given back")); // i18n: not shown (walk log)
         if let Some(c) = &self.carried {
             self.log.say(format!("overlay ended: leaving preview {:?} m to SteamVR on disconnect", c.offset)); // i18n: not shown (walk log)
         }
@@ -1607,7 +1761,10 @@ impl WalkBoost {
                 PlaySpaceEvent::SetupCommitted => self.room_setup = None,
                 PlaySpaceEvent::StandingReset => self.reset_pending = true,
                 PlaySpaceEvent::SeatedReset if self.shown_at.is_none_or(|t| t.elapsed() >= OWN_EVENTS) => self.reset_pending = true,
-                PlaySpaceEvent::UniverseChanged { from, to } if from != to => self.reset_pending = true,
+                PlaySpaceEvent::UniverseChanged { from, to } if from != to => {
+                    self.drop_driver();
+                    self.reset_pending = true;
+                }
                 _ => {}
             },
         }
@@ -1621,6 +1778,7 @@ impl WalkBoost {
         self.through = None;
         self.proof = None;
         self.run = None;
+        self.recentring = None;
         if let Some(driver) = self.driver.as_mut() {
             driver.sync_session();
             driver.send(&WalkNow::default());
@@ -1638,20 +1796,31 @@ impl WalkBoost {
     /// (reverting the working copy to look put the play space back where it started, the person's position reset,
     /// until the next push showed the carry again).
     pub fn play_space_event_in(&mut self, play: &mut dyn PlaySpace, event: PlaySpaceEvent, now: Instant) {
-        if matches!(event, PlaySpaceEvent::StandingReset | PlaySpaceEvent::SeatedReset) {
-            let raw = self.driver.as_ref().map_or([0.0; 3], |d| d.current(Duration::ZERO).offset);
-            if raw != [0.0; 3] {
-                if let (Some(was), Some(live)) = (self.standing, play.live_standing()) {
-                    self.log.say(format!("{event:?} with driver offset {raw:?} m: the play space moved {:.2} m, the walk goes on", distance(&was, &live))); // i18n: not shown (walk log)
-                    self.standing = Some(live);
-                }
+        let raw = self.driver_holds();
+        if raw != [0.0; 3] && matches!(event, PlaySpaceEvent::StandingReset | PlaySpaceEvent::SeatedReset) {
+            if let Some(live) = play.live_standing() {
+                self.see_standing(live, now);
+            }
+            let jumped = self.jumped.is_some_and(|t| now.saturating_duration_since(t) <= EVENT_LATE);
+            let centred = |h: &Matrix34| h.m[0][3].hypot(h.m[2][3]) <= AT_CENTRE && h.m[2][2] >= AT_CENTRE_AHEAD;
+            let head = play.head().filter(|h| event == PlaySpaceEvent::StandingReset && jumped && centred(h));
+            if let Some(h) = head {
+                self.jumped = None;
+                self.drop_driver();
+                self.recentring = Some(Recentring { since: now, head: [h.m[0][3], h.m[1][3], h.m[2][3]], walked: length(&raw) });
+                self.log.say(format!("a recenter with driver offset {raw:?} m: given back, and the centre is taken again without it")); // i18n: not shown (walk log)
+            } else {
+                self.log.say(format!("{event:?} with driver offset {raw:?} m, not a recenter (the play space jumped: {jumped}): the walk goes on")); // i18n: not shown (walk log)
             }
         }
         let own_echo = self.shown_at.is_some_and(|t| now.saturating_duration_since(t) < OWN_EVENTS);
         match event {
             PlaySpaceEvent::StandingReset => self.let_go(play, "a recenter"), // i18n: not shown (the walk's log)
             PlaySpaceEvent::SeatedReset if !own_echo => self.let_go(play, "a seated reset"), // i18n: not shown (the walk's log)
-            PlaySpaceEvent::UniverseChanged { from, to } if from != to => self.let_go(play, "another tracking universe"), // i18n: not shown (the walk's log)
+            PlaySpaceEvent::UniverseChanged { from, to } if from != to => {
+                self.drop_driver();
+                self.let_go(play, "another tracking universe"); // i18n: not shown (the walk's log)
+            }
             PlaySpaceEvent::RoomSetupStarting => {
                 self.start_room_setup(now);
                 self.watch_others(play, now);
@@ -2412,7 +2581,7 @@ mod tests {
     }
 
     #[test]
-    fn quitting_mid_step_holds_the_driver_and_a_restart_cannot_replay_it() {
+    fn quitting_gives_the_driver_s_walk_back_and_an_overlay_after_a_crash_takes_it_over() {
         let fake = Fake::new();
         let s = settings();
         let mut rig = Rig::new(Matrix34::IDENTITY, &fake);
@@ -2429,8 +2598,10 @@ mod tests {
         walk.step(&mut rig, &Moment { walking_allowed: false, ..moment(&s, None) }, || None, || None, tick(504));
         assert_eq!(fake.at(Duration::ZERO).offset, at_disconnect, "losing the place on quit cannot unwind the carry");
         let visible = fake.at(Duration::from_millis(2)).offset;
-        walk.stop(tick(506));
-        assert_eq!(fake.at(Duration::from_secs(60)), WalkNow { offset: visible, velocity: [0.0; 3] });
+        walk.stop();
+        assert_eq!(fake.at(Duration::from_secs(60)), WalkNow::default(), "nobody restarts SteamVR to be back where they stand");
+        // One that died gave nothing back: the one started in its place goes on from there.
+        fake.send_initial(visible);
         let mut walk = through_driver(&fake);
         step(&mut walk, &mut rig, 700);
         step(&mut walk, &mut rig, 710);
@@ -2534,6 +2705,13 @@ mod tests {
             self.standing_of([self.head[0] + o[0], self.head[1] + o[1], self.head[2] + o[2]])
         }
 
+        /// A recenter as SteamVR makes it, saved: the centre where the headset is for it, the walk included.
+        fn recentred(&mut self) {
+            let o = self.fake.at(Duration::ZERO).offset;
+            self.room.saved.standing = placed(0.0, [self.head[0] + o[0], 0.0, self.head[2] + o[2]]);
+            self.room.preview = None;
+        }
+
         /// Where the head looks in the standing universe, for a head looking `yaw` degrees in the raw tracking space.
         fn head_frame(&self, degrees: f32) -> Matrix34 {
             compose(&inverse(&self.universe()), &yaw(degrees))
@@ -2569,13 +2747,23 @@ mod tests {
         }
         fn devices(&mut self) -> Vec<(u32, [f32; 3])> {
             let o = self.fake.at(Duration::ZERO).offset;
-            let mut out = vec![(0, self.head_standing())];
+            let mut out = vec![(0, if self.left_behind == Some(0) { self.standing_of(self.head) } else { self.head_standing() })];
             let hand = [self.head[0] + 0.3, self.head[1] - 0.4, self.head[2]];
             out.push((3, self.standing_of([hand[0] + o[0], hand[1] + o[1], hand[2] + o[2]])));
             if let Some(device) = self.left_behind {
                 out.push((device, self.standing_of(hand)));
             }
             out
+        }
+        fn head(&mut self) -> Option<Matrix34> {
+            let mut head = compose(&inverse(&self.universe()), &placed(0.0, [0.0; 3]));
+            for (row, at) in head.m.iter_mut().zip(self.head_standing()) {
+                row[3] = at;
+            }
+            Some(head)
+        }
+        fn recenter(&mut self) {
+            self.recentred();
         }
     }
 
@@ -2974,10 +3162,11 @@ mod tests {
         yaw(0.0)
     }
 
-    /// What a person does to the play space stays theirs, under the walk: a recenter keeps it, as nothing of the play space is the
-    /// boost's. Room setup needs the devices where they are. Changing worlds keeps the position.
+    /// SteamVR says a standing reset for another application's move of the play space too: that keeps the walk, as nothing of the play space is the
+    /// boost's (a real recenter: [`a_recenter_never_saves_the_walk_in_steamvr_s_centre`]). Room setup needs the devices where they are. Changing worlds
+    /// keeps the position.
     #[test]
-    fn through_the_driver_a_recenter_keeps_the_walk_and_room_setup_holds_it() {
+    fn through_the_driver_a_moved_play_space_keeps_the_walk_and_room_setup_holds_it() {
         let fake = Fake::new();
         let (s, mut walk, mut rig) = (settings(), through_driver(&fake), Rig::new(Matrix34::IDENTITY, &fake));
         let t0 = Instant::now();
@@ -3016,6 +3205,126 @@ mod tests {
         go(&mut walk, &mut rig, &other, None, 1);
         assert!(length(&minus(rig.head_standing(), before)) <= 0.041);
         assert!(!fake.at(Duration::ZERO).is_zero());
+    }
+
+    /// SteamVR saves a recenter: with the walk in it the person would be off by all of it even after a restart (batch 1315).
+    #[test]
+    fn a_recenter_never_saves_the_walk_in_steamvr_s_centre() {
+        for still_on in [true, false] {
+            let fake = Fake::new();
+            let (s, mut walk, mut rig) = (settings(), through_driver(&fake), Rig::new(Matrix34::IDENTITY, &fake));
+            let t0 = Instant::now();
+            let at = |frame: u64| t0 + Duration::from_millis(frame * 10);
+            for frame in 0..100 {
+                walk.step(&mut rig, &moment(&s, Some("one")), || FORWARD, || Some(yaw(0.0)), at(frame));
+            }
+            let after = WalkBoostSettings { enabled: still_on, ..s.clone() };
+            for frame in 100..120 {
+                walk.step(&mut rig, &moment(&after, Some("one")), || None, || None, at(frame));
+            }
+            assert!(length(&fake.at(Duration::ZERO).offset) > 2.0);
+            rig.recentred();
+            // Its event comes a turn later than what it changed.
+            walk.step(&mut rig, &moment(&after, Some("one")), || None, || None, at(120));
+            walk.play_space_event_in(&mut rig, PlaySpaceEvent::StandingReset, at(121));
+            for frame in 121..125 {
+                walk.step(&mut rig, &moment(&after, Some("one")), || None, || None, at(frame));
+            }
+            assert!(fake.at(Duration::ZERO).is_zero(), "on {still_on}: {:?}", walk.log.said);
+            let saved = rig.room.saved.standing;
+            assert!((saved.m[0][3] - rig.head[0]).abs() < 1e-4 && (saved.m[2][3] - rig.head[2]).abs() < 1e-4, "on {still_on}: the centre is where they really stand, not {:?}", saved.m);
+            let head = rig.head_standing();
+            assert!(head[0].abs() < 1e-4 && head[2].abs() < 1e-4, "{head:?}");
+        }
+    }
+
+    /// Switched off, the walk leaves the person where they are, and is still theirs to have back: the overlay went to rest at once instead, and only
+    /// Room Setup or a restart of SteamVR brought them back (batch 1315).
+    #[test]
+    fn switched_off_the_walk_comes_back_at_the_next_world_and_when_asked() {
+        for driver in [true, false] {
+            for asked in [true, false] {
+                let fake = Fake::new();
+                let on = WalkBoostSettings { through_driver: driver, ..settings() };
+                let off = WalkBoostSettings { enabled: false, ..on.clone() };
+                let (mut walk, mut rig) = (through_driver(&fake), Rig::new(Matrix34::IDENTITY, &fake));
+                let t0 = Instant::now();
+                walk.systems_read = Some(t0);
+                for frame in 0..200 {
+                    walk.step(&mut rig, &moment(&on, Some("one")), || FORWARD, || Some(yaw(0.0)), t0 + Duration::from_millis(frame * 10));
+                }
+                assert_eq!(walk.left_changed(&on), None, "on: they are walking");
+                for frame in 200..205 {
+                    walk.step(&mut rig, &moment(&off, Some("one")), || None, || None, t0 + Duration::from_millis(frame * 10));
+                }
+                let away = length(&minus(rig.head_standing(), rig.head));
+                assert!(away > 4.0);
+                assert!(!walk.at_rest(&off), "driver {driver}: something is still to give back");
+                assert_eq!(walk.left_changed(&off), Some(Some(away.round() as u16)));
+                assert_eq!(walk.left_changed(&off), None, "said once");
+                if asked {
+                    walk.give_back(&mut rig, "asked for");
+                } else {
+                    let loading = Moment { arrived: false, walking_allowed: false, ..moment(&off, Some("two")) };
+                    walk.step(&mut rig, &loading, || None, || None, t0 + Duration::from_secs(3));
+                }
+                assert!(close(rig.head_standing(), rig.head), "driver {driver}, asked {asked}");
+                walk.step(&mut rig, &moment(&off, Some(if asked { "one" } else { "two" })), || None, || None, t0 + Duration::from_secs(4));
+                assert_eq!(walk.left_changed(&off), Some(None));
+                assert!(walk.at_rest(&off), "driver {driver}, asked {asked}: and nothing more to do");
+            }
+        }
+    }
+
+    #[test]
+    fn vrchat_closed_or_another_play_space_gives_the_walk_back_at_once() {
+        for driver in [true, false] {
+            for closed in [true, false] {
+                let fake = Fake::new();
+                let s = WalkBoostSettings { through_driver: driver, ..settings() };
+                let (mut walk, mut rig) = (through_driver(&fake), Rig::new(Matrix34::IDENTITY, &fake));
+                let t0 = Instant::now();
+                let at = |ms: u64| t0 + Duration::from_millis(ms);
+                for frame in 0..200 {
+                    walk.step(&mut rig, &moment(&s, Some("one")), || FORWARD, || Some(yaw(0.0)), at(frame * 10));
+                }
+                let gone = Moment { game_running: false, walking_allowed: false, ..moment(&s, None) };
+                // Missed for a moment by the service: the walk slows down and nothing is thrown.
+                for frame in 200..215 {
+                    walk.step(&mut rig, &gone, || None, || None, at(frame * 10));
+                }
+                let held = rig.head_standing();
+                walk.step(&mut rig, &moment(&s, Some("one")), || None, || None, at(2200));
+                assert!(close(rig.head_standing(), held) && length(&minus(held, rig.head)) > 4.0);
+                if closed {
+                    walk.step(&mut rig, &gone, || None, || None, at(3000));
+                    walk.step(&mut rig, &gone, || None, || None, at(6100));
+                } else {
+                    walk.play_space_event_in(&mut rig, PlaySpaceEvent::UniverseChanged { from: 1, to: 2 }, at(3000));
+                }
+                assert!(close(rig.head_standing(), rig.head), "driver {driver}, closed {closed}: {:?}", walk.log.said);
+            }
+        }
+    }
+
+    /// The headset's poses come another way than the controllers': what went without it is given back whole, never left metres from the person's hands.
+    #[test]
+    fn controllers_that_went_without_the_headset_come_back_to_it() {
+        let fake = Fake::new();
+        let (s, mut walk, mut rig) = (settings(), through_driver(&fake), Rig::new(Matrix34::IDENTITY, &fake));
+        rig.left_behind = Some(0);
+        let t0 = Instant::now();
+        let mut frame = 0;
+        while !walk.refused {
+            frame += 1;
+            assert!(frame < 500, "never noticed");
+            walk.step(&mut rig, &moment(&s, None), || FORWARD, || Some(yaw(0.0)), t0 + Duration::from_millis(frame * 11));
+        }
+        assert!(fake.at(Duration::from_secs(1)).is_zero(), "{:?}", walk.log.said);
+        for more in 1..20 {
+            walk.step(&mut rig, &moment(&s, None), || FORWARD, || Some(yaw(0.0)), t0 + Duration::from_millis((frame + more) * 11));
+        }
+        assert!(walk.path == WalkPath::PlaySpace(WhyPlaySpace::Refused) && rig.room.shows > 0 && fake.at(Duration::ZERO).is_zero(), "on through the play space");
     }
 
     /// OVR Advanced Settings' Space Drag as its source has it (`MoveCenterTabController::updateHandDrag`): it reads the hand in the

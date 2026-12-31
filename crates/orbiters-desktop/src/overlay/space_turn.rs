@@ -89,13 +89,15 @@ pub(super) struct SpaceTurn {
     jumped: Option<(Jumped, Instant)>,
     jumps: u64,
     other: space_other::OtherSpace,
+    /// "Back to my place" was asked: Fast walk's, which takes it from here.
+    pub walk_back: bool,
 }
 
 impl SpaceTurn {
     /// What was asked before this overlay is not done again.
     pub fn new(backend: &Ctl) -> Self {
         backend.vr_space_status(SpaceStatus::default());
-        Self { asked: backend.view().steamvr.space_ask.map_or(0, |(n, _)| n), said: SpaceStatus::default(), bindings: BindingsAsked::default(), listening: None, pads: Default::default(), jumped: None, jumps: 0, other: space_other::OtherSpace::new(Some(orbiters_core::paths::config_dir().join("vr-space-other.json"))) }
+        Self { asked: backend.view().steamvr.space_ask.map_or(0, |(n, _)| n), said: SpaceStatus::default(), bindings: BindingsAsked::default(), listening: None, pads: Default::default(), jumped: None, jumps: 0, other: space_other::OtherSpace::new(Some(orbiters_core::paths::config_dir().join("vr-space-other.json"))), walk_back: false }
     }
 
     /// One turn. Whether the room moved, which wants the next frame at once.
@@ -106,6 +108,7 @@ impl SpaceTurn {
             self.asked = n;
             ask
         });
+        self.walk_back |= ask == Some(Ask::WalkBack);
         let opened = if let Some(Ask::Bindings { desktop }) = ask { Some(desktop) } else { None };
         let opened = self.bindings.turn(opened, dashboard, at, |desktop| {
             steamvr.input().map_err(|e| e.to_string()).and_then(|i| i.open_binding_ui(c"cc.orbiters.n4n0", desktop).map_err(|code| format!("SteamVR input error {code}"))) // i18n: not shown (the log)

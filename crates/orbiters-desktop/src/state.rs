@@ -788,6 +788,9 @@ pub struct SteamVrStatus {
     /// How Fast walk carries the person, as the overlay last said.
     #[serde(default)]
     pub walk_path: Option<WalkPath>,
+    /// How far (metres) from their place Fast walk, switched off, leaves the person: "Back to my place" is offered then.
+    #[serde(default)]
+    pub walk_left: Option<u16>,
     /// Someone wears the headset (SteamVR's activity level, read by the overlay); `None` without the overlay.
     #[serde(default)]
     pub headset_in_use: Option<bool>,

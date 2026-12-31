@@ -94,6 +94,14 @@ SteamVR's saved copies of those old defaults (its autosave makes them) lose them
 their place. The double presses go once for each saved binding (`old_openers_gone_*` beside the manifest), so that one bound again is kept. Taps bound to another
 sensor were chosen, and go on under the action's new name; any other press stays.
 
+### Controllers N4N0 does not know
+
+Each controller type has a binding of its own (`actions::CONTROLLERS`). SteamVR gives an application without one only what the headset's driver maps from an
+older controller, and nothing where it maps nothing. So the overlay reads, at each start, what every installed driver says its controllers have
+(`resources/input/*.json`, SteamVR's own and the ones beside it) and writes a binding for each hand's controller it does not know: Touch's, each control put
+on what that controller has of the same kind (`actions::unknown`). One without a trigger, a grip and a stick is left to its driver's own mapping if there is
+one; if there is none it gets what it has (a trigger to press, a stick or pad to scroll). A binding the person chose is theirs, as with every controller.
+
 **Why a thumbrest "click" never worked.** Enzo's own binding (SteamVR's copy of it, in Steam's
 `userdata/<id>/250820/remote/binding_config.json`) bound the left thumbrest's click and touch to "Open N4N0's menu".
 His controllers are Quest Pro Touch on SteamVR's `oculus` driver, whose input profile

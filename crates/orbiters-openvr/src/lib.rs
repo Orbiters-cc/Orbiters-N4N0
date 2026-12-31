@@ -669,6 +669,7 @@ pub struct Client {
     input_table: Table,
     compositor_table: Table,
     chaperone_setup_table: Table,
+    chaperone_table: Table,
     applications_table: Table,
     settings_table: Table,
     /// The runtime's client, loaded (none for the in-process [`stand_in`] runtime).
@@ -751,6 +752,7 @@ impl Client {
             input_table: OnceCell::new(),
             compositor_table: OnceCell::new(),
             chaperone_setup_table: OnceCell::new(),
+            chaperone_table: OnceCell::new(),
             applications_table: OnceCell::new(),
             settings_table: OnceCell::new(),
             _library: library,
@@ -1527,6 +1529,7 @@ mod tests {
                 input_table: OnceCell::new(),
                 compositor_table: OnceCell::new(),
                 chaperone_setup_table: OnceCell::new(),
+            chaperone_table: OnceCell::new(),
                 applications_table: OnceCell::new(),
                 settings_table: OnceCell::new(),
                 _library: None,

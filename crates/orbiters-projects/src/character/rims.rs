@@ -169,31 +169,47 @@ fn lil(p: &Props, n: &str, uv: &str, theme: Option<[f32; 3]>, hue: Option<Hue>, 
     Rimmed::new(rim, main, c, 1., hue, Mask { map: mask, more, ..Mask::default() })
 }
 
-/// How a material lies over what is behind it, where that is not what its queue makes one think (`by_queue`): the way its shader mixes
-/// the two. A glint over an eye is white on black, added; taken for a picture one sees through, its black hid the eye.
-pub(crate) fn blends(shader: &str, p: &Props, by_queue: crate::preview::Alpha) -> Option<Alpha> {
-    // Unity's `BlendMode`: 0 nothing, 1 all, 2 the colour behind, 3 its own colour, 4 one less the colour behind, 10 one less its alpha.
-    let mode = |k: &str| p.f(k, -1.).round() as i64;
-    let light = match (mode("_SrcBlend"), mode("_DstBlend")) {
+/// What a shader's `Blend` makes of it, by Unity's numbers: 0 nothing, 1 all, 2 the colour behind, 3 its own colour, 4 one less the
+/// colour behind, 5 its alpha, 10 one less its alpha. `hides`: it writes its depth.
+pub(crate) fn mixed(source: i64, behind: i64, hides: bool) -> Option<Alpha> {
+    match (source, behind) {
         (4, 1) => Some(Alpha::Screen),
         (1 | 5, 1) => Some(Alpha::Add),
         (2, 0) | (0, 3) => Some(Alpha::Multiply),
         (2, 3) => Some(Alpha::Twice),
+        (1 | 5, 10) => Some(if hides { Alpha::Soft } else { Alpha::Blend }),
         _ => None,
-    };
+    }
+}
+
+/// How a material lies over what is behind it, where that is not what its queue makes one think (`by_queue`): the way its shader mixes
+/// the two. A glint over an eye is white on black, added; taken for a picture one sees through, its black hid the eye.
+pub(crate) fn blends(shader: &str, p: &Props, by_queue: crate::preview::Alpha) -> Option<Alpha> {
+    use crate::preview::Alpha as Queue;
+    let mode = |k: &str| p.f(k, -1.).round() as i64;
+    let mixed = mixed(mode("_SrcBlend"), mode("_DstBlend"), p.f("_ZWrite", 1.) > 0.5);
+    let light = mixed.filter(|a| !matches!(a, Alpha::Soft | Alpha::Blend));
     if is_poiyomi(shader, p) {
         // Its preset says it, whatever queue somebody gave the material after.
         return light.or(match p.f("_Mode", -1.).round() as i64 {
             0 => Some(Alpha::Opaque),
-            1 | 9 => Some(Alpha::Cutout),
+            1 => Some(Alpha::Cutout),
+            // "TransClipping": among the cut-out ones, and mixed.
+            9 => mixed.or(Some(Alpha::Soft)),
             2 | 3 => Some(Alpha::Blend),
             _ => None,
         });
     }
-    if is_lil_toon(shader, p) || shader.contains("particles/standard") {
-        return light.filter(|_| by_queue == crate::preview::Alpha::Blend);
-    }
     let named = |k: &str| shader.contains(k);
+    // lilToon keeps its see-through materials among the cut-out ones, and so does whoever moves one of Unity's own there.
+    let lil = is_lil_toon(shader, p);
+    if lil || named("standard") || named("universal render pipeline/") || (p.has("_ShadeToony") && p.has("_ShadeColor")) {
+        return match by_queue {
+            Queue::Blend => light.filter(|_| lil || named("particles/standard")),
+            Queue::Cutout => mixed,
+            Queue::Opaque => mixed.filter(|a| lil && *a == Alpha::Soft),
+        };
+    }
     if named("additive") {
         Some(if named("soft") { Alpha::Screen } else { Alpha::Add })
     } else if named("particles/multiply") {

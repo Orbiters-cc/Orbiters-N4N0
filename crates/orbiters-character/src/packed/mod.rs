@@ -20,7 +20,7 @@ use std::sync::{Mutex, PoisonError};
 
 /// One more whenever a byte of this, of `orbiters_character::format`'s types in it, or of the messages about it changes. Two computers
 /// speak only when theirs is the same.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 /// One more when what is packed changes and its form does not (another blend shape the engine moves): packed again where it is from.
 pub const PACKER: u32 = 3;
 const MAGIC: &[u8; 8] = b"N4N0AVTR";

@@ -192,12 +192,14 @@ struct Marks {
     at: [Vec<(Vec3, f32)>; 2],
 }
 
+const WAYS: usize = 12;
+
 /// The avatar on the card, for whoever wears it.
 /// What it is drawn by, whoever's it is: to be made ahead of the avatar.
 pub struct Programs {
     pipes: Arc<Pipes>,
-    /// By [`Cut`]'s ways: whole, with holes, clear; by culling; and the same seen in a mirror.
-    made: [OnceLock<wgpu::RenderPipeline>; 18],
+    /// By [`Cut`]'s ways: whole, with holes, clear, soft; by culling; and the same seen in a mirror.
+    made: [OnceLock<wgpu::RenderPipeline>; 2 * WAYS],
 }
 
 impl Programs {
@@ -213,16 +215,16 @@ impl Programs {
     /// All of them, several at a time: which of them an avatar takes is not known before it is there.
     pub fn ready(&self, d: &wgpu::Device) {
         at_once(self.made.len(), |i| {
-            self.pipe(d, i % 9, i >= 9);
+            self.pipe(d, i % WAYS, i >= WAYS);
         });
     }
 
     fn pipe(&self, d: &wgpu::Device, which: usize, mirrored: bool) -> &wgpu::RenderPipeline {
-        self.made[which + if mirrored { 9 } else { 0 }].get_or_init(|| {
+        self.made[which + if mirrored { WAYS } else { 0 }].get_or_init(|| {
             const CORNERS: [wgpu::VertexAttribute; 7] =
                 wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32, 2 => Snorm16x4, 3 => Snorm16x4, 4 => Float32x2, 5 => Uint16x4, 6 => Unorm16x4];
             let p = &self.pipes;
-            let (whole, through) = (which / 3 == 0, which / 3 == 2);
+            let (whole, through, soft) = (which / 3 == 0, which / 3 >= 2, which / 3 == 3);
             let layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&p.globals), Some(&p.avatar), Some(&p.material)], immediate_size: 0 });
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("worn avatar"),
@@ -241,7 +243,7 @@ impl Programs {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: AWAY,
-                    depth_write_enabled: Some(!through),
+                    depth_write_enabled: Some(!through || soft),
                     depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -338,7 +340,7 @@ impl Worn {
     }
 
     fn pipe_of(c: &Cut) -> usize {
-        3 * if c.through { 2 } else { usize::from(!c.whole) } + c.cull
+        3 * if c.soft { 3 } else if c.through { 2 } else { usize::from(!c.whole) } + c.cull
     }
 
     /// Time goes on, and nothing of it is in view: what it was drawn in goes after a while. (Every pose begins with this.)
@@ -680,7 +682,7 @@ mod tests {
         let neck = Vertex { weights: [65534, 1, 0, 0], ..head };
         let original = vec![3, 0, 1, 0, 1, 2, 1, 2, 3];
         let mut model = Model { vertices: vec![head, head, head, neck], indices: original.clone(), ..Default::default() };
-        let cut = |first, count| Cut { piece: Piece { first, count, material: 0, mesh: 0 }, eyes: [first, count], cull: 2, through: true, whole: false, seen: Default::default() };
+        let cut = |first, count| Cut { piece: Piece { first, count, material: 0, mesh: 0 }, eyes: [first, count], cull: 2, through: true, soft: false, whole: false, seen: Default::default() };
         let mut cuts = [cut(0, 9), cut(3, 3), cut(6, 3)];
         without_head(&mut model, &mut cuts, &[false, true], 100);
         assert_eq!(cuts.map(|c| c.eyes), [[9, 6], [3, 0], [6, 3]]);

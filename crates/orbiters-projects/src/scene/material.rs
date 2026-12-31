@@ -290,6 +290,60 @@ pub(crate) fn declared(text: &str) -> Declared {
     out
 }
 
+/// How a shader this does not know lies over what is behind it, by its file: its queue, and what stands before its first program.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Laid {
+    queue: i64,
+    /// `Blend`'s two and `ZWrite`, each a word of Unity's or a property in brackets.
+    blend: [String; 2],
+    depth: String,
+}
+
+impl Laid {
+    /// `None` for one that hides what is behind it.
+    pub(crate) fn read(text: &str) -> Option<Self> {
+        let text = text[text.find("SubShader")?..].to_ascii_lowercase();
+        let head = &text[..["cgprogram", "hlslprogram"].iter().filter_map(|w| text.find(w)).min().unwrap_or(text.len())];
+        let head: String = head.lines().map(|l| l.split("//").next().unwrap_or("")).collect::<Vec<_>>().join(" ");
+        let queue = head.split_once("\"queue\"").and_then(|(_, q)| q.split('"').nth(1)).map_or(2000, |q| {
+            let (name, more) = q.split_at(q.find(['+', '-']).unwrap_or(q.len()));
+            let of = match name.trim() {
+                "transparent" => 3000,
+                "alphatest" => 2450,
+                "overlay" => 4000,
+                "background" => 1000,
+                _ => 2000,
+            };
+            of + more.trim_start_matches('+').trim().parse::<i64>().unwrap_or(0)
+        });
+        let words: Vec<&str> = head.split(|c: char| c.is_whitespace() || matches!(c, ',' | '{' | '}')).filter(|w| !w.is_empty()).collect();
+        let after = |k: &str, n: usize| words.iter().position(|w| *w == k).and_then(|i| words.get(i + n)).map_or(String::new(), |w| w.to_string());
+        let mut laid = Self { queue, blend: [after("blend", 1), after("blend", 2)], depth: after("zwrite", 1) };
+        // A surface shader's own word for it.
+        let surface = text.lines().map(str::trim).filter(|l| l.starts_with("#pragma surface"));
+        if surface.flat_map(str::split_whitespace).any(|w| matches!(w, "alpha" | "alpha:fade" | "alpha:blend" | "alpha:premul")) {
+            laid = Self { queue, blend: ["srcalpha".into(), "oneminussrcalpha".into()], depth: "off".into() };
+        }
+        (!laid.blend[1].is_empty()).then_some(laid)
+    }
+
+    pub(crate) fn over(&self, p: &Props) -> Option<orbiters_character::format::Alpha> {
+        use orbiters_character::format::Alpha;
+        const MODES: [&str; 11] =
+            ["zero", "one", "dstcolor", "srccolor", "oneminusdstcolor", "srcalpha", "oneminussrccolor", "dstalpha", "oneminusdstalpha", "srcalphasaturate", "oneminussrcalpha"];
+        // (Properties are told apart by their case, and no two of a shader's by that alone.)
+        let saved = |w: &str| {
+            let name = w.strip_prefix('[')?.strip_suffix(']')?;
+            p.floats.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.round() as i64)
+        };
+        let mode = |w: &str| saved(w).or(MODES.iter().position(|m| *m == w).map(|m| m as i64)).unwrap_or(-1);
+        let hides = self.depth != "off" && saved(&self.depth) != Some(0);
+        let queue = if p.queue > 0 { p.queue } else { self.queue };
+        let over = crate::character::rims::mixed(mode(&self.blend[0]), mode(&self.blend[1]), hides);
+        over.map(|a| if a == Alpha::Soft && queue >= 3000 { Alpha::Blend } else { a })
+    }
+}
+
 /// Every property a shader's file declares: its name, its attributes and label, its kind in lower case, and what follows.
 fn declarations(text: &str, mut each: impl FnMut(&str, &str, &str, &str)) {
     let Some(at) = text.find("Properties") else { return };
@@ -324,7 +378,17 @@ pub(crate) fn public_name(shader: &str) -> &str {
 
 /// For a shader none of the rules above know: the picture and the colour most likely to be what it draws, by what its file
 /// declares, rather than what another shader left in the material, or nothing at all.
-pub(crate) fn unknown_shader(look: &mut Look, p: &Props, declared: &Declared) {
+pub(crate) fn unknown_shader(look: &mut Look, p: &Props, declared: &Declared, laid: Option<&Laid>) {
+    unknown_picture(look, p, declared);
+    let Some(over) = laid.and_then(|l| l.over(p)) else { return };
+    look.blends = Some(over);
+    // Where it is to be seen is not known: nowhere, and never a plain sheet over what it lies on.
+    if look.main_texture.is_none() && look.material.color[3] > 0.99 {
+        look.material.color = [0.0; 4];
+    }
+}
+
+fn unknown_picture(look: &mut Look, p: &Props, declared: &Declared) {
     const OTHER: [&str; 34] = [
         "normal", "bump", "mask", "ramp", "matcap", "noise", "cube", "emissi", "metal", "smooth", "gloss", "occlusion", "height", "parallax", "lut", "dither", "flow", "distort", "detail",
         "shadow", "shade", "outline", "audio", "spec", "rim", "rough", "fog", "light", "glow", "gradient", "sparkle", "glitter", "vignette", "sclera",

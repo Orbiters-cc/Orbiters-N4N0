@@ -314,6 +314,8 @@ pub struct Loader<'a> {
     pub(crate) screen_shaders: HashSet<String>,
     /// What the shaders declare whose drawing no rule knows, by name (an avatar's only).
     pub(crate) declared: HashMap<String, super::material::Declared>,
+    /// How shaders this does not know lie over what is behind them.
+    pub(crate) laid: HashMap<String, super::material::Laid>,
     /// What a Poiyomi shader's file says of itself, by the shader's GUID.
     pub(crate) says: HashMap<String, std::sync::Arc<super::material::Says>>,
 }
@@ -353,6 +355,7 @@ impl<'a> Loader<'a> {
             instance_roots: HashSet::new(),
             screen_shaders: HashSet::new(),
             declared: HashMap::new(),
+            laid: HashMap::new(),
             says: HashMap::new(),
         }
     }

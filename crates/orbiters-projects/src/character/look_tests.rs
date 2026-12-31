@@ -567,3 +567,28 @@ fn light_laid_over_an_eye_does_not_cover_it() {
     assert_eq!(glint("    - _Mode: 2\n    - _SrcBlend: 5\n    - _DstBlend: 10"), Alpha::Blend);
     assert_eq!(glint("    - _Mode: 0\n    - _SrcBlend: 1\n    - _DstBlend: 0"), Alpha::Opaque);
 }
+
+/// What lies over an eye with its alpha is seen through, whatever queue it is drawn in: lilToon keeps its see-through mode among the
+/// cut-out ones, and taken for one of those its faint shine was a plain white eye.
+#[test]
+fn a_soft_layer_over_an_eye_does_not_cover_it() {
+    let alpha = |shader: &str, file: &str, queue: i64, floats: &str| {
+        let maps = "    m_TexEnvs:\n    - _MainTex:\n        m_Texture: {fileID: 2800000, guid: 44444444444444444444444444444444}\n        m_Scale: {x: 1, y: 1}\n        m_Offset: {x: 0, y: 0}\n";
+        let floats: String = floats.split(", ").map(|f| format!("    - {f}\n")).collect();
+        let (_d, s) = material_fixture(shader, &format!("{maps}    m_Floats:\n{floats}  m_CustomRenderQueue: {queue}"));
+        fs::write(s.project.join("Assets/Style.shader"), format!("Shader \"{shader}\"\n{{\nProperties {{\n    _MainTex (\"Picture\", 2D) = \"white\" {{}}\n}}\nSubShader {{\n{file}\nPass {{\nCGPROGRAM\nENDCG\n}}\nPass {{\nBlend One One\nCGPROGRAM\nENDCG\n}}\n}}\n}}\n")).unwrap();
+        load(&s, &Limits::default()).unwrap().materials[0].alpha
+    };
+    let lil = "_lilToonVersion: 44, _Cutoff: 0.001, _ZWrite: 1, _SrcBlend";
+    assert_eq!(alpha("Hidden/lilToonTransparent", "", 2460, &format!("{lil}: 1, _DstBlend: 10")), Alpha::Soft);
+    assert_eq!(alpha("Hidden/lilToonTransparent", "", 2460, &format!("{lil}: 1, _DstBlend: 1")), Alpha::Add);
+    assert_eq!(alpha("Hidden/lilToonCutout", "", 2450, &format!("{lil}: 1, _DstBlend: 0")), Alpha::Cutout);
+    assert_eq!(alpha(POIYOMI, "", 2460, "_Mode: 9, _SrcBlend: 5, _DstBlend: 10, _ZWrite: 1"), Alpha::Soft);
+    assert_eq!(alpha("Standard", "", 2900, "_Mode: 2, _SrcBlend: 5, _DstBlend: 10, _ZWrite: 0"), Alpha::Blend);
+    // One this does not know, by what its file says before its first program.
+    let own = |file: &str| alpha("Unlit/Eye Shine", file, -1, "_SrcBlend: 5");
+    assert_eq!(own("Tags { \"RenderType\"=\"Transparent\" \"Queue\" = \"Transparent+1\" }\nCull Off ZWrite Off Blend [_SrcBlend] OneMinusSrcAlpha"), Alpha::Blend);
+    assert_eq!(own("Tags { \"Queue\" = \"Transparent\" }\nBlend One One"), Alpha::Add);
+    assert_eq!(own("Tags { \"Queue\" = \"Geometry\" }"), Alpha::Opaque);
+    assert_eq!(alpha("Somebody/Lens", "Blend SrcAlpha OneMinusSrcAlpha", -1, "_Mode: 0"), Alpha::Soft);
+}

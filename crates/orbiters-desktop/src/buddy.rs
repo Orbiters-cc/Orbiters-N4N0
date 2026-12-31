@@ -47,6 +47,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         ahead: hears.ahead,
         // (The desktop's own icons only for the person's own app: whatever is tried out moves none of theirs.)
         means: means(),
+        there: crate::children::is_trial(),
         load: {
             let ctl = ctl.clone();
             Arc::new(move |stop| {

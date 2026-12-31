@@ -67,6 +67,7 @@ fn main() -> anyhow::Result<()> {
         at.process = watch.others();
     }
     let how = How {
+        there: false,
         load: Arc::new(move |_| Ok((Arc::new(character(body.as_deref())?), vec![]))),
         set: Set { size: num("--size", 1.0) as usize, pushes: false, jumps: true, teases: args.iter().any(|a| a == "--teases") },
         rests: false,

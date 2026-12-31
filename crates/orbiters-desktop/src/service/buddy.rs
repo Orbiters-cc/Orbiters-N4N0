@@ -29,6 +29,7 @@ const WAITS_AHEAD: Duration = Duration::from_secs(15);
 /// The names of the programs that run are looked through this often while it is out, for a game among them.
 const LOOKS_FOR_GAMES: Duration = Duration::from_secs(2);
 /// Something of the person's waits to be put back until no game runs: looked at again after so long.
+#[cfg(windows)]
 const OWES: Duration = Duration::from_secs(20);
 /// Signed out this long, it was no hiccup.
 const SIGNED_OUT: Duration = Duration::from_secs(3);
@@ -222,8 +223,8 @@ impl Service {
                 #[cfg(windows)]
                 let owes = svc.tidies();
                 #[cfg(not(windows))]
-                let owes = false;
-                rest.wait(if runs { Some(LOOKS) } else { owes.then_some(OWES) });
+                let owes = None;
+                rest.wait(if runs { Some(LOOKS) } else { owes });
             }
         })?;
         Ok(())
@@ -253,7 +254,7 @@ impl Service {
     /// Whether there is one to look after.
     fn see_to_buddy(self: &Arc<Self>) -> bool {
         self.see_to_games();
-        self.ctl.buddy_heavy(self.ctl.heavy_load());
+        self.ctl.buddy_heavy(self.ctl.heavy_load() && !crate::children::is_trial());
         let mut snap = self.ctl.view();
         let near = self.buddy.locked().near;
         // Sent out, or nobody does: it is no more ahead.
@@ -352,23 +353,24 @@ impl Service {
     }
 
     /// Its process fell over, or the computer did, with a window or an icon out of its place: back with it, once nobody else sees to
-    /// that. (One that is sent out does it by itself.) Whether that has to wait.
+    /// that. (One that is sent out does it by itself.) How long that has to wait yet.
     #[cfg(windows)]
-    fn tidies(&self) -> bool {
+    fn tidies(&self) -> Option<Duration> {
         let snap = self.ctl.view();
         {
             let mut b = self.buddy.locked();
             if b.tidied || b.child.is_some() || wanted(&snap).is_some() || self.quitting.load(Ordering::Relaxed) {
-                return false;
+                return None;
             }
             let means = crate::buddy::means();
             if !means.file.as_deref().is_some_and(orbiters_buddy::windows::places::left) {
                 b.tidied = true;
-                return false;
+                return None;
             }
             // (Never beside a game: its anti-cheat is not to see anything of ours at others' windows. The keeper comes by again.)
             if snap.vrchat.running || snap.steamvr.running || !self.no_game_runs(&mut b.games) {
-                return true;
+                // (What games there are is still being read, as N4N0 starts: that takes no such time.)
+                return Some(if b.games.library.locked().is_none() { LOOKS } else { OWES });
             }
             b.tidied = true;
         }
@@ -379,7 +381,7 @@ impl Service {
         if let Err(e) = begun {
             log_warn!("what the avatar had moved could not be put back: {e}", e = e);
         }
-        false
+        None
     }
 
     /// Asked once, for something that may as well wait.

@@ -71,6 +71,14 @@ impl Lights {
         Self { ask, hear }
     }
 
+    /// One whose thread rested and ended.
+    #[cfg(test)]
+    pub fn rested() -> Self {
+        let ((ask, _), (say, hear)) = (channel(), channel());
+        say.send(Said::Rested).unwrap();
+        Self { ask, hear }
+    }
+
     /// The `k`th of [`shown::closings`], `at` seconds after the menu closed: one answer comes of it ([`Lights::heard`]).
     pub fn draw(&self, k: usize, at: f32) {
         // (Had it just ended, that is what is heard.)

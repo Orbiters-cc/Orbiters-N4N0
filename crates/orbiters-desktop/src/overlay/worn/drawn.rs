@@ -1866,6 +1866,19 @@ mod tests {
     /// little. Once the mirror is closed and nothing of the body is in view, it holds none of it.
     #[test]
     fn it_holds_little_however_they_look_about() {
+        // The graphics memory is the whole process's: in one of its own, what other tests draw meanwhile does not count.
+        const CHILD: &str = "ORBITERS_WORN_MEMORY_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "overlay::worn::drawn::tests::it_holds_little_however_they_look_about", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&result.stdout);
+            println!("{said}");
+            assert!(result.status.success() && said.contains("1 passed"), "{said} {}", String::from_utf8_lossy(&result.stderr));
+            return;
+        }
         let _alone = alone();
         let client = vr::Client::connect_stand_in().unwrap();
         let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source(), lined: LinedUp::default() };

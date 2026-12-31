@@ -404,7 +404,11 @@ pub fn main() -> anyhow::Result<()> {
         }
     };
     if let Err(e) = &result {
-        log_error!("the process ends: {e:#}", e = e);
+        if overlay::no_headset(e) {
+            log_info!("the process ends: {e:#}", e = e); // i18n: not shown (the log)
+        } else {
+            log_error!("the process ends: {e:#}", e = e);
+        }
         // The service's run ends on it: the next start reports that error, not an end of unknown cause.
         orbiters_core::diagnostics::ended_on_error(e);
     }

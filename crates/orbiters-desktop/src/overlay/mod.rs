@@ -1511,12 +1511,20 @@ fn ask_steamvr() -> anyhow::Result<Asked> {
 pub(crate) fn steamvr_refused(e: vr::Error) -> anyhow::Error {
     let (what, code) = match &e {
         vr::Error::NotInstalled => ("SteamVR: not installed", None), // i18n: not shown (the log)
-        vr::Error::Init(code) => ("SteamVR: refused the connection, EVRInitError", Some(i64::from(*code))), // i18n: not shown (the log)
+        vr::Error::Init(code) => (REFUSED, Some(i64::from(*code))),
         vr::Error::Interface(_, code) => ("SteamVR: an interface is missing, EVRInitError", Some(i64::from(*code))), // i18n: not shown (the log)
         vr::Error::Load(_) => ("SteamVR: its client could not be loaded", None), // i18n: not shown (the log)
     };
     orbiters_core::app_log::fault(what, code, e)
 }
+
+/// Whether the overlay ended because SteamVR has no headset (`EVRInitError` 108, `Init_HmdNotFound`): one that is off or unplugged, no fault of
+/// the app. It still ends with an error's exit code, by which the service waits longer before each new try.
+pub fn no_headset(e: &anyhow::Error) -> bool {
+    orbiters_core::app_log::fault_of(e).is_some_and(|f| f.what == REFUSED && f.code == Some(108))
+}
+
+const REFUSED: &str = "SteamVR: refused the connection, EVRInitError"; // i18n: not shown (the log)
 
 /// SteamVR's server process, watched for its end: it can end without a quit event (a crash), and the service, which
 /// looks at the processes every few seconds, may not see it go when SteamVR comes straight back.
@@ -3177,5 +3185,10 @@ mod steamvr_refused_tests {
         assert_eq!(e.plain(), "SteamVR: refused the connection, EVRInitError 108");
         assert_eq!(e.to_string(), refused.to_string());
         assert_eq!(super::steamvr_refused(orbiters_openvr::Error::NotInstalled).plain(), "SteamVR: not installed");
+        // 60382: no headset is no report; any other refusal, or that number of an interface, still is one.
+        assert!(super::no_headset(&e));
+        for other in [orbiters_openvr::Error::Init(110), orbiters_openvr::Error::Interface("IVROverlay", 108)] {
+            assert!(!super::no_headset(&super::steamvr_refused(other)));
+        }
     }
 }

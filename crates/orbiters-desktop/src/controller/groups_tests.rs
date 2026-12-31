@@ -1931,6 +1931,9 @@ fn a_groups_read_failure_names_the_read_its_cause_and_what_refused_it() {
         }
     }
     assert!(!expected_read_failure("group", Failure::Api(GroupFailure::NotFound)));
+    // 60437: a friend whose profile VRChat does not show is left for two weeks; an answer nobody can read stays a report.
+    assert!(expected_read_failure(bios::WHAT, Failure::Api(GroupFailure::Forbidden)));
+    assert!(!expected_read_failure(bios::WHAT, Failure::Api(GroupFailure::BadAnswer)));
 
     // On a controller: the session's grant taken back while the window still shows it signed in. The list is refused at
     // once, as signed out, and the check that refused it is the grant.

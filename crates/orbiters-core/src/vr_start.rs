@@ -815,22 +815,24 @@ pub fn started_by_steamvr(dir: &Path, key: &str, since: u64) -> bool {
 }
 
 /// Sets SteamVR's startup switch of `key` in its file (only `autolaunch`; the file made when there is none). The caller has
-/// made sure SteamVR is not running: it keeps these in memory and writes them itself.
-pub fn set_autolaunch_in(dir: &Path, key: &str, on: bool) -> Result<(), String> {
+/// made sure SteamVR is not running: it keeps these in memory and writes them itself. Its errors say to the log what failed, never where.
+pub fn set_autolaunch_in(dir: &Path, key: &str, on: bool) -> anyhow::Result<()> {
+    use crate::app_log::fault;
     let path = vrappconfig_file(dir, key);
+    let system = |what: &'static str, e: std::io::Error| fault(what, e.raw_os_error().map(i64::from), e);
     let text = match std::fs::read(&path) {
-        Ok(bytes) => String::from_utf8(bytes).map_err(|_| format!("{} is not text", path.display()))?,
+        Ok(bytes) => String::from_utf8(bytes).map_err(|_| fault("its file is not text", None, format!("{} is not text", path.display())))?, // i18n: not shown (the log)
         // As SteamVR writes one.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => "{\n   \"last_launch_time\" : \"0\"\n}\n".to_string(),
-        Err(e) => return Err(e.to_string()),
+        Err(e) => return Err(system("its file was not read, os error", e)), // i18n: not shown (the log)
     };
-    let now = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).map_err(|_| format!("{} is not JSON", path.display()))?;
+    let now = serde_json::from_str::<serde_json::Value>(text.trim_start_matches('\u{feff}')).map_err(|_| fault("its file is not JSON", None, format!("{} is not JSON", path.display())))?; // i18n: not shown (the log)
     if now["autolaunch"].as_bool() == Some(on) && path.exists() {
         return Ok(());
     }
     // A text edit: every other byte stays as SteamVR wrote it.
-    let new_text = orbiters_booster::vrsettings::edit_top_text(&text, "autolaunch", &Value::Bool(on)).map_err(|e| format!("{}: {e:?}", path.display()))?;
-    write_whole(&path, new_text.as_bytes()).map_err(|e| e.to_string())
+    let new_text = orbiters_booster::vrsettings::edit_top_text(&text, "autolaunch", &Value::Bool(on)).map_err(|e| fault("the switch has no place in its file", None, format!("{}: {e:?}", path.display())))?; // i18n: not shown (the log)
+    write_whole(&path, new_text.as_bytes()).map_err(|e| system("its file was not written, os error", e)) // i18n: not shown (the log)
 }
 
 /// Steam's small square icon of application `app` (`appcache/librarycache/<n>/<40 hex>.jpg`), when Steam keeps it.

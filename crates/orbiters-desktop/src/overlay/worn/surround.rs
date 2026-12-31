@@ -66,6 +66,15 @@ pub struct Surround {
     last: Option<Instant>,
 }
 
+/// Why the eyes could not be read ([`orbiters_openvr::mirror`]'s words), for the log: which call, and its code.
+fn unseen(words: &str) -> orbiters_core::app_log::Reason<'_> {
+    const PHRASES: &[&str] = &[
+        "GetMirrorTextureD3D11", "D3D11CreateDevice", "CreateTexture2D", "Map:", "mirror texture", // i18n: not shown (matched, for the log)
+        "no mirror view", "no staging texture", "no device", "no context", // i18n: not shown (matched, for the log)
+    ];
+    orbiters_core::app_log::Reason { words, phrases: PHRASES }
+}
+
 impl Surround {
     pub fn start(from: Sight) -> std::io::Result<Self> {
         let ((asks, asked), (seen, looks)) = (channel::<Look>(), channel());
@@ -86,7 +95,7 @@ impl Surround {
                         }
                     }
                     Ok(None) => {}
-                    Err(e) if !std::mem::replace(&mut failed, true) => log_warn!("worn avatar: what is round the person cannot be seen: {e}", e = e), // i18n: not shown (the log)
+                    Err(e) if !std::mem::replace(&mut failed, true) => log_warn!("worn avatar: what is round the person cannot be seen: {e}", e = unseen(&e)), // i18n: not shown (the log)
                     Err(_) => {}
                 }
             }

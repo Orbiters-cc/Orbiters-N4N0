@@ -146,10 +146,10 @@ fn offline_io(e: &std::io::Error) -> bool {
     matches!(e.raw_os_error(), Some(11001 | 11002 | 10050 | 10051 | 10065)) || matches!(e.kind(), NetworkDown | NetworkUnreachable | HostUnreachable)
 }
 
-/// Whether VRChat gave no answer: not in time, not reached, its servers' own trouble. The person is told where they asked.
+/// Whether VRChat gave no answer: not in time, not reached, its servers' own trouble, or its word to wait (its rate limit). The person is told where they asked.
 pub(crate) fn vrchat_unanswered(e: &anyhow::Error) -> bool {
     use orbiters_core::vrchat_api::Error;
-    matches!(e.downcast_ref::<Error>(), Some(Error::DeadlineExceeded | Error::Unavailable)) || offline(e) || passing(e)
+    matches!(e.downcast_ref::<Error>(), Some(Error::DeadlineExceeded | Error::Unavailable | Error::RateLimited(_))) || offline(e) || passing(e)
 }
 
 /// Whether a request never reached the server, or its answer never came: what waits for the next time says nothing of the server. (A
@@ -377,6 +377,14 @@ mod tests {
         // A new streak starts afresh.
         assert_eq!(streak.failed(at(300)), Say::Nothing);
         assert_eq!(streak.count(), 1);
+    }
+
+    /// 60416: VRChat's rate limit after a few avatars chosen in a minute was a report. An answer that says no is none of these.
+    #[test]
+    fn vrchat_s_word_to_wait_is_no_answer_of_its_own() {
+        use orbiters_core::vrchat_api::Error;
+        assert!(vrchat_unanswered(&Error::RateLimited(Duration::from_secs(9)).into()));
+        assert!(!vrchat_unanswered(&Error::NotFound.into()) && !vrchat_unanswered(&Error::InvalidResponse.into()));
     }
 
     fn isolated(what: &'static str) -> Quiet {

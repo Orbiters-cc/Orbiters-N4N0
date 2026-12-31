@@ -15,7 +15,7 @@ const WAIT: Duration = Duration::from_secs(20);
 const SHOWN_EVERY: i64 = 60;
 /// The other tools' copies are looked at again this often.
 const COPIES_EVERY: i64 = 600;
-const WHAT: &str = "friends' bios"; // i18n: not shown (the log)
+pub(super) const WHAT: &str = "friends' bios"; // i18n: not shown (the log)
 
 #[derive(Default)]
 pub(super) struct Watch {

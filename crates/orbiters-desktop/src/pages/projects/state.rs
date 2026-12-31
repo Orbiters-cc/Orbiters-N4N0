@@ -434,8 +434,8 @@ pub struct State {
     pub(super) scroll_anchor: Option<(PathBuf, f32)>,
     /// A one-time scroll that keeps that project where it was.
     pub(super) scroll_fix: Option<f32>,
-    /// Whether a scan ran last frame (its final sort is followed too).
-    pub(super) was_scanning: bool,
+    /// Until when (egui's clock) that is done: a little longer than the scan, for its final sort and the banners it leaves.
+    pub(super) anchored_until: f64,
     /// VRChat's move to Unity 6: standings, trials, editors, the Try on Unity 6 sheet (`unity6`).
     pub(super) u6: super::unity6::U6,
     /// Counts the scan's updates taken in (what depends on the list of projects is rebuilt only when it changes).
@@ -624,7 +624,7 @@ impl Default for State {
             rows_placed: 0,
             scroll_anchor: None,
             scroll_fix: None,
-            was_scanning: false,
+            anchored_until: 0.0,
             u6: Default::default(),
             scan_serial: 0,
             batch_rx: None,

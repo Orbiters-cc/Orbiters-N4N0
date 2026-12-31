@@ -434,10 +434,12 @@ pub struct HomeSettings {
     pub force_show: bool,
     /// The avatar is out on the desktop: N4N0 starting again brings it out again.
     pub on_desktop: bool,
-    /// How large it is there (`orbiters_buddy::SIZES`), whether it may move windows, and whether it jumps for the pointer.
+    /// How large it is there (`orbiters_buddy::SIZES`), whether it may move windows, whether it jumps for the pointer, and whether it
+    /// puts windows and icons elsewhere now and then.
     pub desktop_size: usize,
     pub desktop_pushes: bool,
     pub desktop_jumps: bool,
+    pub desktop_annoys: bool,
     /// It moves although this asks for less motion.
     pub moves_anyway: StillBy,
     /// The line that says it stands still for this was closed.
@@ -460,6 +462,7 @@ impl Default for HomeSettings {
             desktop_size: 1,
             desktop_pushes: false,
             desktop_jumps: true,
+            desktop_annoys: false,
             moves_anyway: StillBy::default(),
             still_told: StillBy::default(),
             pins: Vec::new(),

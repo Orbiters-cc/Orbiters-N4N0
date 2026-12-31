@@ -2,8 +2,10 @@
 //! pointer and time; it answers with a frame, the place under it, and windows it would like moved.
 use crate::brain::{ARM, Brain, Plan, Seen, at_hand, beside};
 use crate::moves::{self, Held, Leap, Mood};
+use crate::prank::{self, Icon, Icons, Prank, Reach, Sight, Thing};
+use crate::tricks;
 use crate::world::*;
-use orbiters_character::acts::kit::{Ease, Frame, smooth, toward_pointer, vec3};
+use orbiters_character::acts::kit::{Ease, Frame, Root, smooth, toward_pointer, vec3};
 use orbiters_character::ctx::Ctx;
 use orbiters_character::gait::Walker;
 use orbiters_character::glam::Vec3;
@@ -25,7 +27,17 @@ pub enum Doing {
     GetUp,
     Lean { pane: u64, left: bool, secs: f32 },
     /// `start` is where the window's left side was, `edge` where it stands from the window's side on.
-    Push { pane: u64, dir: f32, by: f32, start: f32, edge: f32, off: f32 },
+    Push { pane: u64, dir: f32, by: f32, start: f32, edge: f32, off: f32, prank: bool },
+    /// The same towards itself, walking backwards; `dir` is where the window goes.
+    Pull { pane: u64, dir: f32, by: f32, start: f32, edge: f32, off: f32 },
+    /// It takes an icon that is to its right (1) or left, in a leap of `rise` hip heights where that is needed.
+    Takes { icon: Icon, dir: f32, rise: f32, ground: f32 },
+    /// With it to a place of its ground.
+    Carries { icon: Icon, x: f32, face: f32, speed: f32 },
+    /// Down with it, there.
+    Puts { icon: Icon, dir: f32, to: P },
+    /// One in each hand, each to where the other was. `a` is in its left, at the picture's right, or the upper one.
+    Swaps { a: Icon, b: Icon },
     Held { by: Held, tilt: f32, swing: f32, off: P },
     /// It has seen the pointer over it, and is about to jump at it.
     Eye,
@@ -47,6 +59,7 @@ impl Doing {
             Doing::Fall { .. } | Doing::Held { .. } | Doing::Hang { .. } | Doing::Home { .. } | Doing::Returns { .. } => false,
             Doing::Comes { l, .. } => t > came(l.air),
             Doing::Pounce { .. } => t < moves::OFF,
+            Doing::Takes { rise, .. } => *rise <= 0.0 || t < moves::OFF || t > moves::OFF + 2.0 * aloft(*rise),
             Doing::Jump { l, .. } => t < moves::PREP || t > moves::PREP + l.air,
             _ => true,
         }
@@ -65,6 +78,8 @@ impl Doing {
                 Mood::Proud => "proud",
                 Mood::Huffy => "huffy",
                 Mood::Missed => "missed",
+                Mood::Caught => "caught",
+                Mood::Startled => "startled",
             },
             Doing::Jump { .. } => "jumps",
             Doing::Fall { .. } => "falls",
@@ -75,11 +90,32 @@ impl Doing {
             Doing::GetUp => "gets up",
             Doing::Lean { .. } => "leans",
             Doing::Push { .. } => "pushes",
+            Doing::Pull { .. } => "pulls",
+            Doing::Takes { .. } => "takes it",
+            Doing::Carries { .. } => "carries it",
+            Doing::Puts { .. } => "puts it down",
+            Doing::Swaps { .. } => "swaps them",
             Doing::Held { .. } => "is held",
             Doing::Home { .. } => "goes home",
             Doing::Comes { .. } => "comes out",
             Doing::Returns { .. } => "returns",
         }
+    }
+    /// What of the person's it has in its hands, `t` seconds into it.
+    fn holds(&self, t: f32) -> [Option<Thing>; 2] {
+        let icon = |i: &Icon, has: bool| has.then_some(Thing::Icon(i.id));
+        match self {
+            Doing::Push { pane, prank: true, .. } | Doing::Pull { pane, .. } => [Some(Thing::Pane(*pane)), None],
+            Doing::Takes { icon: i, rise, .. } => [icon(i, t >= taken_at(*rise)), None],
+            Doing::Carries { icon: i, .. } => [icon(i, true), None],
+            Doing::Puts { icon: i, .. } => [icon(i, t < PUT), None],
+            Doing::Swaps { a, b } => [a, b].map(|i| icon(i, (SWAP_AT..SWAPPED).contains(&t))),
+            _ => [None; 2],
+        }
+    }
+    /// It is at something of the person's: about to take it, has it, or lets go of it.
+    fn pranks(&self) -> bool {
+        matches!(self, Doing::Push { prank: true, .. } | Doing::Pull { .. } | Doing::Takes { .. } | Doing::Carries { .. } | Doing::Puts { .. } | Doing::Swaps { .. })
     }
 }
 
@@ -90,6 +126,13 @@ enum Next {
     Jump { on: On, x: f32 },
     Do(Doing),
     Push { side: Side, by: f32 },
+    /// It is where that begins.
+    Prank(Prank),
+    /// With what it has in its hands to there, and down with it.
+    Carry { icon: Icon, put: f32, dir: f32 },
+    Put { icon: Icon, dir: f32, to: P },
+    /// That is done: how it looks now.
+    Done,
 }
 
 /// The button is down on it.
@@ -171,6 +214,31 @@ pub struct Buddy {
     /// How many times its own size it is, on its way out of the app's window or back into it.
     big: f32,
     pub moved: Vec<Moved>,
+    /// It may put windows and icons elsewhere ([`crate::prank`]).
+    pub teases: bool,
+    /// Seconds until it feels like that; and that it wants to know what there is, now ([`Buddy::finds`]).
+    due: f32,
+    pub looks: bool,
+    kind: Option<usize>,
+    /// For whoever looks at one of them: this kind and no other.
+    pub only: Option<usize>,
+    /// It has begun with one: the next one is some minutes away.
+    did: bool,
+    /// What it is at, for as long as it is.
+    at: Vec<Thing>,
+    /// Told by whoever moves them: what is out of its place already; that everything is written down; that the person has a button down.
+    pub out: Vec<Thing>,
+    pub kept: bool,
+    pub down: bool,
+    /// For whoever moves them: what it is about to move (an icon with its place), where icons are now, what it has let go of where it is
+    /// to stay, what is to go back, and what the person took.
+    pub begins: Vec<(Thing, Option<P>)>,
+    pub put: Vec<(u64, P)>,
+    /// The icons in its hands, and where they are.
+    held: Vec<(u64, P)>,
+    pub done: Vec<Thing>,
+    pub drops: Vec<Thing>,
+    pub theirs: Vec<Thing>,
 }
 
 impl Buddy {
@@ -219,6 +287,22 @@ impl Buddy {
             gone: false,
             big: 1.0,
             moved: vec![],
+            teases: false,
+            due: 0.0,
+            looks: false,
+            kind: None,
+            only: None,
+            did: false,
+            at: vec![],
+            out: vec![],
+            kept: true,
+            down: false,
+            begins: vec![],
+            put: vec![],
+            held: vec![],
+            done: vec![],
+            drops: vec![],
+            theirs: vec![],
         }
     }
     /// Out of its place in the app's window, where it stands `seen` as somebody has already drawn it there, or comes up now.
@@ -346,7 +430,13 @@ impl Buddy {
     }
     fn begin(&mut self, d: Doing, blend: f32) {
         self.was = (blend > 0.0).then_some(Was { doing: self.doing, t: self.t, blend: 0.0, len: blend });
+        let had = self.doing.holds(self.t);
         (self.doing, self.t) = (d, 0.0);
+        // An icon it had in its hands and has no more, before it put it down: back where it was.
+        let has = self.doing.holds(0.0);
+        let lost: Vec<Thing> = had.into_iter().flatten().filter(|t| matches!(t, Thing::Icon(_)) && !has.contains(&Some(*t)) && !self.theirs.contains(t)).collect();
+        self.at.retain(|t| !lost.contains(t));
+        self.drops.extend(lost);
         if !self.is_big() {
             self.big = 1.0;
         }
@@ -516,6 +606,21 @@ impl Buddy {
                 let dir = if side.left { 1.0 } else { -1.0 };
                 self.todo.extend([Next::Walk { x: side.x - dir * ARM * self.size.hip, face: -84.0 * dir }, Next::Push { side, by }, Next::Do(Doing::Stand { hobby: None, secs: 3.0 })]);
             }
+            Plan::Prank { jumps, prank } => {
+                for j in jumps {
+                    self.todo.extend([Next::Walk { x: j.from.x, face: front }, Next::Jump { on: j.on, x: j.to.x }]);
+                }
+                let (x, face) = prank.stands(self.size);
+                self.todo.extend([Next::Walk { x, face }, Next::Prank(prank)]);
+                self.at = prank.things();
+                let place = |t: &Thing| match prank {
+                    Prank::Carry { icon, .. } => Some(icon.mid),
+                    Prank::Swap { a, b, .. } => Some(if *t == Thing::Icon(a.id) { a.mid } else { b.mid }),
+                    _ => None,
+                };
+                self.begins.extend(self.at.iter().map(|t| (*t, place(t))));
+                self.kept = false;
+            }
         }
     }
 
@@ -587,7 +692,58 @@ impl Buddy {
                     let (Some(d), Some(q)) = (near, self.world.pane(side.pane)) else { continue };
                     let dir = if d.left { 1.0 } else { -1.0 };
                     let start = q.r.x0;
-                    return self.begin(Doing::Push { pane: d.pane, dir, by: by / h, start, edge: d.x - start, off: at.x - d.x }, 0.4);
+                    self.begins.push((Thing::Pane(d.pane), None));
+                    self.at.push(Thing::Pane(d.pane));
+                    return self.begin(Doing::Push { pane: d.pane, dir, by: by / h, start, edge: d.x - start, off: at.x - d.x, prank: false }, 0.4);
+                }
+                Next::Prank(k) => {
+                    let there = self.ledge().is_some_and(|i| k.is_there(&self.ledges[i], &self.sides, at.x, self.size));
+                    // (Nor while somebody has a button down, or what it moves could not be written down.)
+                    if !there || self.down || !self.kept || !self.teases {
+                        self.todo.clear();
+                        self.due = self.brain.dice().between(prank::AGAIN[0], prank::AGAIN[1]);
+                        continue;
+                    }
+                    let d = match k {
+                        Prank::Pull { side, by, .. } | Prank::Nudge { side, by } => {
+                            let Some(q) = self.world.pane(side.pane).filter(|q| q.moves && Some(q.id) != self.busy) else {
+                                self.todo.clear();
+                                continue;
+                            };
+                            let (start, to_it) = (q.r.x0, if side.left { 1.0 } else { -1.0 });
+                            let (pane, by, edge, off) = (side.pane, by / h, side.x - start, at.x - side.x);
+                            if matches!(k, Prank::Nudge { .. }) { Doing::Push { pane, dir: to_it, by, start, edge, off, prank: true } } else { Doing::Pull { pane, dir: -to_it, by, start, edge, off } }
+                        }
+                        Prank::Carry { icon, dir, rise, to, put, puts, .. } => {
+                            self.todo.extend([Next::Carry { icon, put, dir: puts }, Next::Put { icon, dir: puts, to }]);
+                            Doing::Takes { icon, dir, rise: rise / h, ground: self.rel.y }
+                        }
+                        Prank::Swap { a, b, .. } => {
+                            // (Its left is the picture's right; of two over each other the upper one is its left's.)
+                            let first = if (a.mid.x - b.mid.x).abs() > (a.mid.y - b.mid.y).abs() { a.mid.x > b.mid.x } else { a.mid.y < b.mid.y };
+                            let (a, b) = if first { (a, b) } else { (b, a) };
+                            Doing::Swaps { a, b }
+                        }
+                    };
+                    self.todo.push_back(Next::Done);
+                    self.did = true;
+                    return self.begin(d, 0.4);
+                }
+                Next::Carry { icon, put, dir } => {
+                    let now = self.frame_of(ctx, &self.doing, self.t);
+                    let mut w = Walker::on(now.root, now.feet);
+                    let (far, face, speed) = ((put - at.x) / h, tricks::faces(dir), 1.05);
+                    self.walks = Some(moves::walks(&mut w, ctx, 0.0, 0.0, far, face, speed).0);
+                    (self.walker, self.there) = (Some(w), 0.0);
+                    return self.begin(Doing::Carries { icon, x: self.rel.x + put - at.x, face, speed }, 0.3);
+                }
+                Next::Put { icon, dir, to } => return self.begin(Doing::Puts { icon, dir, to }, 0.2),
+                Next::Done => {
+                    // Somebody may have seen that.
+                    let seen = self.still < 4.0 && self.near_pointer(9.0);
+                    let rest = self.brain.dice().between(4.0, 9.0);
+                    self.todo.push_front(Next::Do(Doing::Stand { hobby: None, secs: rest }));
+                    return self.begin(Doing::Mood(if seen { Mood::Caught } else { Mood::Proud }), 0.35);
                 }
                 Next::Do(d) => {
                     let blend = match (&self.doing, &d) {
@@ -624,6 +780,29 @@ impl Buddy {
             Doing::GetUp => moves::gets_up(ctx, t, self.room()),
             Doing::Lean { left, .. } => moves::leaning(ctx, t, left),
             Doing::Push { dir, off, .. } => moves::pushing(ctx, (t - PUSH_IN).max(0.0), dir, (-off * dir / h).clamp(0.5, 1.0)),
+            Doing::Pull { dir, off, .. } => tricks::pulling(ctx, (t - PUSH_IN).max(0.0), dir, (off * dir / h).clamp(0.1, 1.0)),
+            Doing::Takes { icon, dir, rise, .. } => {
+                let (mid, half) = (self.icon_of(ctx, d, t)[0].unwrap_or_default(), icon.half / h);
+                let has = taken_at(rise);
+                if rise <= 0.0 {
+                    return tricks::takes(ctx, t, dir, mid, half, smooth(t / (has - 0.08)));
+                }
+                let down = moves::OFF + 2.0 * aloft(rise);
+                if t < down { tricks::leaps_for(ctx, t, aloft(rise), dir, mid, half, smooth((t - moves::OFF) / (has - moves::OFF - 0.03))) } else { tricks::lands_with(ctx, t - down, dir, mid, half) }
+            }
+            Doing::Carries { icon, .. } => {
+                let mut f = self.walks.clone().unwrap_or_else(|| moves::standing(ctx, None, t, 0.0));
+                let mid = tricks::carried_at(ctx, &f.root, icon.half / h, 0.6 * f.pose.hips.y);
+                tricks::carries(ctx, &mut f, t, mid, icon.half / h);
+                f
+            }
+            Doing::Puts { icon, dir, .. } => tricks::takes(ctx, t, dir, self.icon_of(ctx, d, t)[0].unwrap_or_default(), icon.half / h, 1.0 - smooth((t - PUT) / 0.32)),
+            Doing::Swaps { a, .. } => {
+                let [p, q] = self.icon_of(ctx, d, t).map(Option::unwrap_or_default);
+                let on = smooth(t / (SWAP_AT - 0.06)) * (1.0 - smooth((t - SWAPPED) / 0.3));
+                let x = (t - SWAP_AT) / (SWAPPED - SWAP_AT);
+                tricks::swaps(ctx, t, p, q, a.half / h, on, 4.0 * x.clamp(0.0, 1.0) * (1.0 - x.clamp(0.0, 1.0)))
+            }
             Doing::Held { by, tilt, swing, .. } => moves::carried(ctx, t, by, tilt, swing),
             Doing::Eye => moves::eyes_it(ctx, t, self.pointer.map_or(moves::you(ctx), |q| self.stage(q, 0.6))),
             Doing::Pounce { air, v, .. } => moves::pounces(ctx, t, air, if v.x.abs() < 0.3 * h { 0.0 } else { v.x.signum() }, self.pointer.map_or(moves::you(ctx), |q| self.stage(q, 0.4))),
@@ -646,6 +825,45 @@ impl Buddy {
         }
     }
 
+    /// The middle of each icon it is at, from the place under it: where they hang until it has them, in its hands, and where they hang then.
+    fn icon_of(&self, ctx: &Ctx, d: &Doing, t: f32) -> [Option<Vec3>; 2] {
+        let h = self.size.hip;
+        let hangs = |q: P| self.stage(q, 0.0);
+        match *d {
+            Doing::Takes { icon, dir, rise, .. } => {
+                let has = taken_at(rise);
+                if t < has {
+                    return [Some(hangs(icon.mid)), None];
+                }
+                // From its place, as it was before its hands then, to before its chest.
+                let from = hangs(icon.mid) + vec3(0.0, if rise > 0.0 { self.aloft_at(rise, t) - rise } else { 0.0 }, 0.0);
+                let down = moves::OFF + 2.0 * aloft(rise);
+                let gives = if rise > 0.0 && t > down { tricks::gives(t - down) } else { 0.0 };
+                let to = tricks::carried_at(ctx, &Root::at(Vec3::ZERO, tricks::faces(dir)), icon.half / h, -gives);
+                let k = if rise > 0.0 { smooth((t - has) / (1.1 * aloft(rise))) } else { smooth((t - has - 0.12) / 0.38) };
+                [Some(from.lerp(to, k)), None]
+            }
+            Doing::Carries { icon, .. } => [self.walks.as_ref().map(|f| tricks::carried_at(ctx, &f.root, icon.half / h, 0.6 * f.pose.hips.y)), None],
+            Doing::Puts { icon, dir, to } => {
+                let from = tricks::carried_at(ctx, &Root::at(Vec3::ZERO, tricks::faces(dir)), icon.half / h, 0.0);
+                [Some(from.lerp(hangs(to), smooth((t - 0.05) / (PUT - 0.13)))), None]
+            }
+            Doing::Swaps { a, b } => {
+                let x = smooth((t - SWAP_AT - 0.08) / (SWAPPED - SWAP_AT - 0.16));
+                let (mid, r) = ((a.mid + b.mid) * 0.5, (a.mid - b.mid) * 0.5);
+                // Half round: the one at the right goes over the other.
+                let (s, c) = (-std::f32::consts::PI * x).sin_cos();
+                let r = p(r.x * c - r.y * s, r.x * s + r.y * c);
+                [Some(hangs(mid + r)), Some(hangs(mid - r))]
+            }
+            _ => [None; 2],
+        }
+    }
+    /// How high it is in a leap of `rise`, hip heights.
+    fn aloft_at(&self, rise: f32, t: f32) -> f32 {
+        let x = ((t - moves::OFF) / aloft(rise)).clamp(0.0, 2.0) - 1.0;
+        rise * (1.0 - x * x)
+    }
     /// Lost its ground, or was knocked off it.
     fn falls(&mut self, v: P) {
         let at = self.here();
@@ -690,6 +908,7 @@ impl Buddy {
     pub fn tick(&mut self, player: &mut Player, dt: f32) {
         let h = self.size.hip;
         self.moved.clear();
+        self.put.clear();
         self.t += dt;
         self.clock += dt;
         self.alone = if self.still < 1.0 && self.near_pointer(5.0) { 0.0 } else { self.alone + dt };
@@ -823,8 +1042,122 @@ impl Buddy {
         self.begin(Doing::Fall { v, tilt, spin: swing.clamp(-300.0, 300.0) }, 0.18);
     }
 
+    /// It may put things elsewhere, or no more: what it is at it lets go of.
+    pub fn may_tease(&mut self, on: bool, begun: bool) {
+        if std::mem::replace(&mut self.teases, on) != on {
+            let of = if begun { prank::COMES } else { prank::FIRST };
+            self.due = self.brain.dice().between(of[0], of[1]);
+            self.looks = false;
+        }
+        if !on {
+            self.breaks_off();
+        }
+    }
+    /// It is on its way to something of the person's, or has it.
+    pub fn pranks(&self) -> bool {
+        self.doing.pranks() || self.todo.iter().any(|n| matches!(n, Next::Prank(_) | Next::Carry { .. } | Next::Put { .. }))
+    }
+    /// Where what it has in its hands is: an icon's middle, or its place at a window's side.
+    pub fn in_hand(&self) -> Option<P> {
+        let has = self.doing.holds(self.t)[0]?;
+        Some(self.held.first().map_or(self.base - p(if self.world.pane(match has { Thing::Pane(k) | Thing::Icon(k) => k }).is_some_and(|q| q.r.x0 > self.base.x) { -1.0 } else { 1.0 }, 1.0) * self.size.hip, |q| q.1))
+    }
+    /// This is no moment for it.
+    pub fn not_now(&mut self) {
+        self.looks = false;
+        self.due = self.brain.dice().between(prank::AGAIN[0], prank::AGAIN[1]);
+    }
+    /// What there is: it thinks of something, or finds nothing it could do here.
+    pub fn finds(&mut self, ctx: &Ctx, icons: &Icons) {
+        self.not_now();
+        let free = matches!(self.doing, Doing::Stand { .. } | Doing::Sit { .. } | Doing::Sleep { .. } | Doing::Lean { .. }) && self.pressed.is_none() && !self.stays && self.teases;
+        let (Some(here), true) = (self.ledge(), free) else { return };
+        let b = &ctx.body;
+        let half = icons.all.first().map_or(0.25, |i| i.half / self.size.hip);
+        let reach = Reach { shoulders: b.shoulders, arm: b.arm, ahead: tricks::ahead(ctx, half) };
+        let x = self.here().x;
+        let sight = Sight { world: &self.world, ledges: &self.ledges, sides: &self.sides, here, x, size: self.size, busy: self.busy, icons, out: &self.out, reach };
+        let (dice, last, only) = (self.brain.dice(), self.kind, self.only);
+        let chosen = (0..only.map_or(1, |_| 500)).filter_map(|_| sight.choose(dice, last)).find(|c| only.is_none_or(|k| k == c.0));
+        if let Some((kind, jumps, prank)) = chosen {
+            self.kind = Some(kind);
+            self.at_once(Plan::Prank { jumps, prank });
+        }
+    }
+    /// That one stays where it is now.
+    fn leaves(&mut self, t: Thing) {
+        self.at.retain(|k| *k != t);
+        self.done.push(t);
+    }
+    /// It lets go of everything and goes on with something else.
+    pub fn breaks_off(&mut self) {
+        if self.pranks() {
+            self.todo.clear();
+            if !self.drops_down(None) {
+                self.begin(Doing::Stand { hobby: None, secs: 3.0 }, 0.35);
+            }
+        }
+    }
+    /// In the middle of a leap for something it comes down first, and looks like that after.
+    fn drops_down(&mut self, after: Option<Mood>) -> bool {
+        let flies = self.doing.pranks() && !self.doing.on_ground(self.t);
+        if let (true, Doing::Takes { rise, .. }) = (flies, self.doing) {
+            let v = -2.0 * rise / aloft(rise) * (1.0 - (self.t - moves::OFF) / aloft(rise));
+            self.after = after;
+            self.falls(p(0.0, v * self.size.hip));
+        }
+        flies
+    }
+    /// Somebody pressed a button: they have what it holds, or saw it.
+    fn lets_be(&mut self, taken: bool) {
+        let has: Vec<Thing> = self.doing.holds(self.t).into_iter().flatten().collect();
+        if taken {
+            let grabbed = |t: &Thing| match (t, self.pointer) {
+                (Thing::Icon(id), Some(q)) => self.held.iter().any(|(i, at)| i == id && (*at - q).long() < 0.9 * self.size.hip),
+                _ => true,
+            };
+            let theirs: Vec<Thing> = has.into_iter().filter(grabbed).collect();
+            self.at.retain(|t| !theirs.contains(t));
+            self.theirs.extend(theirs);
+        }
+        let mood = if taken { Mood::Startled } else { Mood::Caught };
+        if !self.drops_down(Some(mood)) {
+            self.todo.clear();
+            self.todo.push_back(Next::Do(Doing::Stand { hobby: None, secs: 5.0 }));
+            self.begin(Doing::Mood(mood), 0.12);
+        }
+    }
+    /// Every few minutes it feels like it; and somebody may be quicker.
+    fn teases(&mut self, dt: f32) {
+        let has: Vec<Thing> = self.doing.holds(self.t).into_iter().flatten().collect();
+        if self.down && !has.is_empty() {
+            let on = |t: &Thing| match (t, self.pointer) {
+                (Thing::Pane(id), Some(q)) => self.world.pane(*id).is_some_and(|w| w.r.has(q)),
+                (Thing::Icon(id), Some(q)) => self.held.iter().any(|(i, at)| i == id && (*at - q).long() < 0.9 * self.size.hip),
+                _ => false,
+            };
+            self.lets_be(has.iter().any(on));
+        }
+        if self.pranks() || matches!(self.doing, Doing::Push { .. }) {
+            return;
+        }
+        // It was at something, and is no more: what is not on its way back stays where it is.
+        if !self.at.is_empty() {
+            self.done.append(&mut self.at);
+        }
+        if std::mem::take(&mut self.did) {
+            self.due = self.brain.dice().between(prank::NEXT[0], prank::NEXT[1]);
+        }
+        let free = matches!(self.doing, Doing::Stand { .. } | Doing::Sit { .. } | Doing::Sleep { .. } | Doing::Lean { .. }) && self.was.is_none() && self.todo.is_empty() && self.pressed.is_none() && self.sway.0.abs() < 0.05;
+        if self.teases && !self.stays {
+            self.due -= dt;
+            self.looks |= self.due <= 0.0 && free;
+        }
+    }
+
     fn go_on(&mut self, ctx: &Ctx, dt: f32) {
         self.watches(ctx, dt);
+        self.teases(dt);
         let h = self.size.hip;
         if self.hurry && matches!(self.doing, Doing::Stand { .. } | Doing::Sit { .. } | Doing::Sleep { .. } | Doing::Lean { .. }) {
             return self.next(ctx);
@@ -842,7 +1175,7 @@ impl Buddy {
                     self.next(ctx);
                 }
             }
-            Doing::Walk { x, face, speed } => {
+            Doing::Walk { x, face, speed } | Doing::Carries { x, face, speed, .. } => {
                 let far = (x - self.rel.x) / h;
                 let Some(w) = &mut self.walker else { return self.next(ctx) };
                 let (f, gone) = moves::walks(w, ctx, dt, self.t, far, face, speed);
@@ -924,7 +1257,8 @@ impl Buddy {
             Doing::Land { hard } if self.t >= moves::landed_secs(hard) => self.next(ctx),
             Doing::SitDown if self.t >= moves::DOWN => self.next(ctx),
             Doing::GetUp if self.t >= moves::UP => self.next(ctx),
-            Doing::Push { pane, dir, by, start, edge, off } => {
+            Doing::Push { pane, dir, by, start, edge, off, .. } | Doing::Pull { pane, dir, by, start, edge, off } => {
+                let prank = self.doing.pranks();
                 let Some(q) = self.world.pane(pane).copied() else {
                     self.sway.1 -= dir * 12.0;
                     self.todo.clear();
@@ -933,13 +1267,16 @@ impl Buddy {
                 let gone = moves::pushed((self.t - PUSH_IN).max(0.0));
                 let x = (start + dir * gone.min(by) * h).round();
                 // Somebody else moves it, or it does not let itself be moved.
-                let fights = (q.r.x0 - x).abs() > 0.35 * h || !q.moves || !self.pushes;
+                let fights = (q.r.x0 - x).abs() > 0.35 * h || !q.moves || prank && self.busy == Some(pane) || !(self.pushes && !prank || self.teases && prank);
                 if self.t > PUSH_IN && !fights {
                     self.moved.push(Moved { pane, x: x as i32 });
                 }
                 let at = start + edge + off + dir * gone.min(by) * h;
                 self.rel.x += at - self.here().x;
-                if fights || gone >= by && (self.t - PUSH_IN) / moves::HEAVE % 1.0 > 0.95 {
+                if fights && prank {
+                    // (Somebody has it: it is theirs.)
+                    self.lets_be(true);
+                } else if fights || gone >= by && (self.t - PUSH_IN) / moves::HEAVE % 1.0 > 0.95 {
                     self.next(ctx);
                 }
             }
@@ -951,6 +1288,34 @@ impl Buddy {
                 self.doing = Doing::Held { by, tilt, swing, off };
             }
             Doing::Mood(m) if self.t >= moves::mood_secs(m) => self.next(ctx),
+            Doing::Takes { rise, ground, .. } => {
+                if rise > 0.0 {
+                    self.rel.y = ground - self.aloft_at(rise, self.t) * h;
+                }
+                if self.t >= taken_at(rise) + if rise > 0.0 { aloft(rise) + 0.55 } else { 0.52 } {
+                    self.rel.y = ground;
+                    self.next(ctx);
+                }
+            }
+            Doing::Puts { icon, to, .. } => {
+                if self.t >= PUT && !self.done.contains(&Thing::Icon(icon.id)) && self.at.contains(&Thing::Icon(icon.id)) {
+                    self.put.push((icon.id, to));
+                    self.leaves(Thing::Icon(icon.id));
+                }
+                if self.t >= PUT + 0.36 {
+                    self.next(ctx);
+                }
+            }
+            Doing::Swaps { a, b } => {
+                if self.t >= SWAPPED && self.at.contains(&Thing::Icon(a.id)) {
+                    self.put.extend([(a.id, b.mid), (b.id, a.mid)]);
+                    self.leaves(Thing::Icon(a.id));
+                    self.leaves(Thing::Icon(b.id));
+                }
+                if self.t >= SWAPPED + 0.34 {
+                    self.next(ctx);
+                }
+            }
             Doing::Eye => {
                 let q = self.pointer.filter(|q| self.within(ctx, *q, 1.25));
                 if self.t >= moves::EYES {
@@ -1058,6 +1423,19 @@ impl Buddy {
         // The pointer, for whoever looks at it.
         let near = self.still < 3.5 && self.near_pointer(7.0);
         self.attention += (f32::from(near) - self.attention) * (1.0 - (-dt * 5.0).exp());
+        // What it has in its hands is where they are, as they go over from one to the next.
+        self.held.clear();
+        for (k, t) in self.doing.holds(self.t).into_iter().enumerate() {
+            let (Some(Thing::Icon(id)), Some(mut at)) = (t, self.icon_of(&player.ctx, &self.doing, self.t)[k]) else { continue };
+            if let Some(w) = self.was
+                && w.doing.holds(w.t).contains(&t)
+                && let Some(was) = self.icon_of(&player.ctx, &w.doing, w.t)[0]
+            {
+                at = was.lerp(at, smooth(w.blend / w.len));
+            }
+            self.held.push((id, self.base - p(at.x, at.y) * h));
+        }
+        self.put.extend(self.held.iter().copied());
         let mut now = self.frame_of(&player.ctx, &self.doing, self.t);
         if let Some(w) = self.was {
             let was = self.frame_of(&player.ctx, &w.doing, w.t);
@@ -1095,6 +1473,7 @@ impl Buddy {
                 1.0 - smooth(x / 0.08) * (1.0 - smooth((x - l.air + 0.06) / 0.06))
             }
             Doing::Pounce { .. } => 1.0 - smooth((t - moves::OFF) / 0.08),
+            Doing::Takes { rise, .. } if *rise > 0.0 => 1.0 - smooth((t - moves::OFF) / 0.08) * (1.0 - smooth((t - moves::OFF - 2.0 * aloft(*rise) + 0.06) / 0.06)),
             Doing::Jump { l, .. } => {
                 let x = t - moves::PREP;
                 1.0 - smooth(x / 0.08) * (1.0 - smooth((x - l.air + 0.06) / 0.06))
@@ -1114,6 +1493,17 @@ pub(crate) fn off_limb((a, b, wide): (P, P, f32), at: P) -> f32 {
 }
 /// How far it can be pulled before it is picked up, hip heights.
 const PULL: f32 = 0.42;
+/// How long it goes up for something `rise` hip heights over its reach; and when it has it.
+fn aloft(rise: f32) -> f32 {
+    (2.0 * rise.max(0.0) / G).sqrt()
+}
+fn taken_at(rise: f32) -> f32 {
+    if rise > 0.0 { moves::OFF + aloft(rise) } else { 0.50 }
+}
+/// It lets go of what it puts down after so long; and has two of them in its hands from here to there.
+const PUT: f32 = 0.62;
+const SWAP_AT: f32 = 0.55;
+const SWAPPED: f32 = 1.75;
 /// Seconds until its hands are on the window; and for the way home.
 const PUSH_IN: f32 = 0.55;
 const HOME: f32 = 0.75;
@@ -1197,6 +1587,199 @@ mod tests {
         fn push(&mut self, left: bool, by: f32) {
             let side = *self.w.sides(self.b.size).iter().find(|d| d.pane == 1 && d.left == left).unwrap();
             self.b.at_once(Plan::Push { side, by });
+        }
+    }
+
+    /// Icons where it gets to them from the taskbar.
+    fn some_icons() -> Icons {
+        let cell = p(76.0, 100.0);
+        Icons { all: (0..6).map(|k| Icon { id: 100 + k, mid: p(1340.0 + (k % 2) as f32 * cell.x, 520.0 + (k / 2) as f32 * cell.y), half: 24.0 }).collect(), cell }
+    }
+    /// Beside [`Try`]: what it asks for is done, and written down.
+    struct Teases {
+        t: Try,
+        icons: Icons,
+        begun: Vec<Thing>,
+        done: Vec<Thing>,
+        theirs: Vec<Thing>,
+        drops: Vec<Thing>,
+    }
+    impl Teases {
+        /// On its way to a prank of this kind, and which one that is.
+        fn at(kind: usize) -> (Self, Prank) {
+            let mut t = Try::at(560.0, 0.0);
+            t.b.teases = true;
+            let mut s = Self { t, icons: some_icons(), begun: vec![], done: vec![], theirs: vec![], drops: vec![] };
+            let b = &s.t.b;
+            let reach = Reach { shoulders: s.t.p.ctx.body.shoulders, arm: s.t.p.ctx.body.arm, ahead: tricks::ahead(&s.t.p.ctx, 0.3) };
+            let here = b.ledge().expect("it stands");
+            let sight = Sight { world: &b.world, ledges: &b.ledges, sides: &b.sides, here, x: b.base.x, size: b.size, busy: None, icons: &s.icons, out: &[], reach };
+            let (_, jumps, prank) = (1..900).filter_map(|seed| sight.choose(&mut crate::brain::Dice::new(seed), None)).find(|c| c.0 == kind).unwrap_or_else(|| panic!("none of kind {kind} here"));
+            s.t.b.at_once(Plan::Prank { jumps, prank });
+            (s, prank)
+        }
+        fn where_is(&self, t: Thing) -> P {
+            match t {
+                Thing::Pane(id) => { let q = self.t.w.pane(id).unwrap().r; p(q.x0, q.y0) }
+                Thing::Icon(id) => self.icons.all.iter().find(|i| i.id == id).unwrap().mid,
+            }
+        }
+        fn step(&mut self) {
+            self.begun.extend(self.t.b.begins.drain(..).map(|q| q.0));
+            self.t.b.kept = true;
+            let panes = self.t.w.clone();
+            self.t.step();
+            let (b, h) = (&mut self.t.b, 80.0);
+            for (id, at) in b.put.drain(..) {
+                let i = self.icons.all.iter_mut().find(|i| i.id == id).unwrap();
+                let far = (at - i.mid).long();
+                assert!(self.begun.contains(&Thing::Icon(id)), "written down before it moves");
+                assert!(far < 0.45 * h, "it jumps {far} pixels, {}", b.doing.name());
+                // It is in its hands, or as good as that.
+                assert!((at - (b.base - p(0.0, 1.2 * h))).long() < 2.3 * h, "nobody is at it, {}", b.doing.name());
+                i.mid = at;
+            }
+            for (was, is) in panes.panes.iter().zip(&self.t.w.panes).filter(|(a, b)| a != b) {
+                assert!(self.begun.contains(&Thing::Pane(is.id)));
+                assert!((is.r.x0 - was.r.x0).abs() < 0.2 * h);
+                assert!((is.r.x0 - b.base.x).abs().min((is.r.x1 - b.base.x).abs()) < 1.2 * h, "nobody is at it");
+            }
+            self.done.append(&mut b.done);
+            self.theirs.append(&mut b.theirs);
+            self.drops.append(&mut b.drops);
+        }
+        fn until(&mut self, what: &str, is: impl Fn(&Buddy) -> bool) {
+            for _ in 0..60 * 60 {
+                self.step();
+                if is(&self.t.b) {
+                    return;
+                }
+            }
+            panic!("never {what}: {}", self.t.b.doing.name());
+        }
+    }
+
+    /// Each of them from its first step to how it looks after: what it moves is where it was to go, and nothing else has moved.
+    #[test]
+    fn it_puts_things_elsewhere() {
+        for kind in 0..4 {
+            let (mut s, prank) = Teases::at(kind);
+            let (panes, icons) = (s.t.w.clone(), s.icons.clone());
+            let was: Vec<P> = prank.things().iter().map(|t| s.where_is(*t)).collect();
+            s.until("done", |b| matches!(b.doing, Doing::Mood(Mood::Proud | Mood::Caught)));
+            for _ in 0..200 {
+                s.step();
+            }
+            let now: Vec<P> = prank.things().iter().map(|t| s.where_is(*t)).collect();
+            let near = |a: P, b: P| (a - b).long() < 1.5;
+            match prank {
+                Prank::Pull { side, by, .. } => assert!(near(now[0], was[0] + p(if side.left { -by } else { by }, 0.0)), "{was:?} {now:?} {by}"),
+                Prank::Nudge { side, by } => assert!(near(now[0], was[0] + p(if side.left { by } else { -by }, 0.0)), "{was:?} {now:?} {by}"),
+                Prank::Carry { to, .. } => assert!(near(now[0], to), "{now:?} {to:?}"),
+                Prank::Swap { .. } => assert!(near(now[0], was[1]) && near(now[1], was[0]), "{was:?} {now:?}"),
+            }
+            let (mut done, mut things) = (s.done.clone(), prank.things());
+            let id = |t: &Thing| match t { Thing::Pane(k) | Thing::Icon(k) => *k };
+            (done.sort_by_key(id), things.sort_by_key(id));
+            assert_eq!(done, things);
+            assert!(s.theirs.is_empty() && s.drops.is_empty());
+            for (a, b) in panes.panes.iter().zip(&s.t.w.panes).filter(|(a, _)| !prank.things().contains(&Thing::Pane(a.id))) {
+                assert_eq!(a, b);
+            }
+            for (a, b) in icons.all.iter().zip(&s.icons.all).filter(|(a, _)| !prank.things().contains(&Thing::Icon(a.id))) {
+                assert_eq!(a, b);
+            }
+        }
+    }
+    /// The person takes what it holds: it is theirs at once, and stays where they have it. A click elsewhere: it was seen, and lets go.
+    #[test]
+    fn somebody_is_quicker_or_sees_it() {
+        for kind in 0..4 {
+            for taken in [true, false] {
+                let (mut s, prank) = Teases::at(kind);
+                s.until("at it", |b| b.doing.holds(b.t)[0].is_some() && b.t > PUSH_IN + 0.4 && !matches!(b.doing, Doing::Takes { .. }));
+                let held = s.t.b.held.first().map(|q| q.1);
+                let thing = s.t.b.doing.holds(s.t.b.t)[0].unwrap();
+                let on = match thing {
+                    Thing::Pane(id) => { let q = s.t.w.pane(id).unwrap().r; p(0.5 * (q.x0 + q.x1), 0.5 * (q.y0 + q.y1)) },
+                    Thing::Icon(_) => held.unwrap(),
+                };
+                s.t.b.pointer(Some(if taken { on } else { p(1500.0, 60.0) }), DT);
+                s.t.b.down = true;
+                s.step();
+                assert_eq!(s.t.b.doing.name(), if taken { "startled" } else { "caught" }, "{prank:?}");
+                assert_eq!(s.theirs.contains(&thing), taken);
+                let (panes, icons) = (s.t.w.clone(), s.icons.clone());
+                s.t.b.down = false;
+                for _ in 0..240 {
+                    s.step();
+                }
+                assert_eq!((s.t.w, s.icons), (panes, icons), "it has let go");
+                assert!(!taken || !s.done.contains(&thing) && !s.drops.contains(&thing), "theirs is not put anywhere");
+                // An icon that is nowhere yet goes back; a window stays where it was let go of, until everything is put back.
+                assert!(taken || if matches!(thing, Thing::Icon(_)) { s.drops.contains(&thing) } else { s.done.contains(&thing) });
+            }
+        }
+    }
+    /// Switched off, a call begins, or a game: from that moment on it moves nothing.
+    #[test]
+    fn it_lets_go_when_it_is_to() {
+        for kind in 0..4 {
+            for wait in [0.05, 0.4, 0.8, 1.2] {
+                let (mut s, prank) = Teases::at(kind);
+                s.until("at it", |b| b.doing.pranks());
+                for _ in 0..(wait / DT) as usize {
+                    s.step();
+                }
+                s.t.b.may_tease(false, true);
+                s.drops.append(&mut s.t.b.drops);
+                let (panes, icons) = (s.t.w.clone(), s.icons.clone());
+                for _ in 0..300 {
+                    s.step();
+                }
+                assert_eq!((&s.t.w, &s.icons), (&panes, &icons), "{prank:?} after {wait}");
+                assert!(s.t.b.on().is_some() && !s.t.b.pranks());
+                for t in prank.things() {
+                    assert!(s.done.contains(&t) != s.drops.contains(&t), "one or the other: {t:?} {:?} {:?}", s.done, s.drops);
+                }
+            }
+        }
+    }
+    /// The first one comes while the person still looks, the next ones after some minutes, each time after another while. What cannot be
+    /// written down, or with a button down, is not begun.
+    #[test]
+    fn how_often_it_feels_like_it() {
+        let mut t = Try::at(560.0, 0.0);
+        (t.b.stays, t.b.jumps) = (false, false);
+        let mut waits = vec![];
+        let next = |t: &mut Try| {
+            t.b.at_once(Plan::Stand { hobby: None, secs: 5000.0 });
+            let mut n = 0;
+            while !std::mem::take(&mut t.b.looks) {
+                t.step();
+                n += 1;
+                assert!(n < 60 * 700, "never");
+            }
+            n as f32 * DT
+        };
+        t.b.may_tease(true, false);
+        assert!(next(&mut t) < 25.0);
+        for _ in 0..4 {
+            t.b.did = true;
+            // (It has just done one.)
+            t.step();
+            waits.push(next(&mut t));
+        }
+        assert!(waits.iter().all(|w| (110.0..380.0).contains(w)) && waits.windows(2).all(|w| (w[0] - w[1]).abs() > 1.0), "{waits:?}");
+        for (kept, down) in [(false, false), (true, true)] {
+            let (mut s, _) = Teases::at(1);
+            for _ in 0..60 * 30 {
+                s.t.b.begins.clear();
+                (s.t.b.kept, s.t.b.down) = (kept, down);
+                s.t.step();
+                assert!(!s.t.b.doing.pranks());
+            }
+            assert!(!s.t.b.pranks(), "it has thought better of it");
         }
     }
 
@@ -1529,7 +2112,9 @@ mod tests {
             let p = player(build);
             let mut b = Buddy::new(seed, Size::new(80.0, p.rig.body.top), super::p(700.0, 100.0), P::default());
             b.pushes = true;
+            b.may_tease(true, false);
             let mut t = Try { b, p, w: desk() };
+            let (mut icons, mut pranks) = (some_icons(), 0);
             let mut dice = crate::brain::Dice::new(seed);
             for k in 0..20 * 60 * 30 {
                 if k % 900 == 899 {
@@ -1543,7 +2128,18 @@ mod tests {
                     }
                 }
                 t.b.sees(t.w.clone());
+                if std::mem::take(&mut t.b.looks) {
+                    t.b.finds(&t.p.ctx, &icons);
+                }
                 t.b.tick(&mut t.p, 1.0 / 30.0);
+                pranks += t.b.begins.drain(..).count();
+                t.b.kept = true;
+                for (id, at) in t.b.put.drain(..) {
+                    icons.all.iter_mut().find(|i| i.id == id).unwrap().mid = at;
+                }
+                for of in [&mut t.b.done, &mut t.b.theirs, &mut t.b.drops] {
+                    of.clear();
+                }
                 for m in std::mem::take(&mut t.b.moved) {
                     let q = t.w.panes.iter_mut().find(|q| q.id == m.pane).unwrap();
                     q.r = q.r.moved(m.x as f32 - q.r.x0, 0.0);
@@ -1552,6 +2148,7 @@ mod tests {
                 let at = t.b.base();
                 assert!(at.x > -200.0 && at.x < 1800.0 && at.y < 1200.0, "{seed} at {k}: {at:?} {:?}", t.b.doing);
             }
+            assert!((3..14).contains(&pranks), "{pranks} in twenty minutes");
         }
     }
 }

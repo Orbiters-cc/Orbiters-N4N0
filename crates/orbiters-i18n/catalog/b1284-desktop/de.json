@@ -6,10 +6,13 @@
   "An error brought your avatar back home.": "Ein Fehler hat deinen Avatar zurückgebracht.",
   "Go home": "Nach Hause",
   "Stay here": "Hier bleiben",
-  "Jump for the pointer": "Nach dem Mauszeiger springen",
+  "Jump for the pointer": "Nach der Maus springen",
   "Push windows": "Fenster verschieben",
   "Moves your windows a little now and then. They go back when it goes home.": "Verschiebt ab und zu deine Fenster ein wenig. Sie kommen zurück, wenn dein Avatar nach Hause geht.",
-  "Put windows back": "Fenster zurückstellen",
+  "Annoying mode": "Nervensäge-Modus",
+  "Moves your windows and desktop icons around now and then. One press puts everything back.": "Verschiebt ab und zu deine Fenster und Desktopsymbole. Ein Klick stellt alles zurück.",
+  "Waits: you may be in a call, or your screen may be shared or recorded.": "Wartet: Du bist vielleicht in einem Anruf, oder dein Bildschirm wird geteilt oder aufgenommen.",
+  "Put everything back": "Alles zurückstellen",
   "Bring your avatar home to change this.": "Hol deinen Avatar nach Hause, um das zu ändern.",
   "While a game runs, it stays on the taskbar and leaves your windows and mouse alone.": "Während ein Spiel läuft, bleibt er auf der Taskleiste und lässt deine Fenster und Maus in Ruhe."
 }

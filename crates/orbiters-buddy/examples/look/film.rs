@@ -2,8 +2,16 @@
 use orbiters_buddy::brain::{self, Plan};
 use orbiters_buddy::buddy::Buddy;
 use orbiters_buddy::draw::{Card, Figure, lit, shot};
+use orbiters_buddy::prank::{Icon, Icons, Thing};
 use orbiters_buddy::world::*;
 use std::path::Path;
+
+/// Made-up icons, as large as Windows has them: some at the left, as they are at first, and some where a person put them.
+fn icons() -> Icons {
+    let cell = p(76.0, 100.0);
+    let of = (0..5).map(|k| p(40.0, 36.0 + k as f32 * cell.y)).chain((0..6).map(|k| p(40.0 + (9 + k % 2) as f32 * cell.x, 536.0 + (k / 2) as f32 * cell.y)));
+    Icons { all: of.enumerate().map(|(k, mid)| Icon { id: 100 + k as u64, mid, half: 24.0 }).collect(), cell }
+}
 
 /// `at` seconds: what, with its numbers.
 pub struct Cue {
@@ -19,6 +27,8 @@ pub fn read(script: &str) -> Vec<Cue> {
         })
         .collect()
 }
+/// The kinds of pranks by name.
+pub const PRANKS: [&str; 4] = ["pull", "nudge", "carry", "swap"];
 /// What a cue wants it to do: "walk x", "sit", "sleep", "stand hobby", "go id", "lean|push left|right id pixels". A taskbar is 9.
 pub fn plan(w: &[String], b: &Buddy, world: &World, edge: f32, id: &dyn Fn(f32) -> u64) -> Option<Plan> {
     let n = |k: usize| w.get(k).and_then(|x| x.parse::<f32>().ok()).unwrap_or(0.0);
@@ -75,6 +85,9 @@ pub struct Film<'a> {
     shake: Option<(P, f32, f32, f32)>,
     /// Since when it waits to be let out, as the app's window plays that.
     waits: Option<f32>,
+    icons: Icons,
+    /// Where each was before the avatar was at it.
+    was: Vec<(Thing, P)>,
     pub t: f32,
 }
 impl<'a> Film<'a> {
@@ -87,7 +100,7 @@ impl<'a> Film<'a> {
         for _ in 0..200 {
             buddy.tick(&mut figure.player, 1.0 / 60.0);
         }
-        Self { figure, card, buddy, world, cues: read(script), drags: vec![], mouse: None, glide: None, shake: None, waits: None, t: 0.0 }
+        Self { figure, card, buddy, world, cues: read(script), drags: vec![], mouse: None, glide: None, shake: None, waits: None, icons: icons(), was: vec![], t: 0.0 }
     }
     fn cue(&mut self, w: &[String]) {
         let n = |k: usize| w.get(k).and_then(|x| x.parse::<f32>().ok()).unwrap_or(0.0);
@@ -112,6 +125,28 @@ impl<'a> Film<'a> {
                 b.pounce(by, w.iter().any(|k| k == "miss"));
             }
             "shake" => self.shake = self.mouse.map(|m| (m, n(1) * b.size.hip, n(2), n(3))),
+            // "pull", "nudge", "carry" or "swap", chosen as it does it by itself.
+            "prank" => {
+                let kind = PRANKS.iter().position(|k| Some(*k) == w.get(1).map(String::as_str)).expect("a kind");
+                (b.teases, b.only) = (true, Some(kind));
+                b.at_once(Plan::Stand { hobby: None, secs: 60.0 });
+                b.finds(&self.figure.player.ctx, &self.icons);
+                assert!(b.pranks(), "none of these from here");
+            }
+            // The person has a button down there: "button x y", "button" up again. With "it" at what it holds.
+            "button" => {
+                b.down = w.len() > 1;
+                if b.down {
+                    let it = self.was.last().and_then(|(t, _)| match t {
+                        Thing::Icon(id) => self.icons.all.iter().find(|i| i.id == *id).map(|i| i.mid),
+                        Thing::Pane(id) => self.world.pane(*id).map(|q| p(0.5 * (q.r.x0 + q.r.x1), q.r.y0 + 16.0)),
+                    });
+                    self.mouse = if w[1] == "it" { it } else { Some(p(n(1), n(2))) };
+                    self.glide = None;
+                }
+            }
+            "calls" => b.may_tease(false, true),
+            "to" => self.glide = Some((self.mouse.unwrap_or(p(n(1), n(2))), p(n(1), n(2)), 0.0, n(3).max(1e-3))),
             "waits" => self.waits = Some(self.t),
             "jumps" => (b.jumps, b.calm) = (true, true),
             "down" => b.press(&mut self.figure.player, self.mouse.expect("a mouse")),
@@ -156,6 +191,16 @@ impl<'a> Film<'a> {
                 q.r = q.r.moved(m.x as f32 - q.r.x0, 0.0);
             }
         }
+        for (t, at) in std::mem::take(&mut self.buddy.begins) {
+            self.was.push((t, at.unwrap_or_default()));
+        }
+        self.buddy.kept = true;
+        let drops: Vec<(u64, P)> = std::mem::take(&mut self.buddy.drops).iter().filter_map(|t| if let Thing::Icon(id) = t { Some((*id, self.was.iter().find(|w| w.0 == *t)?.1)) } else { None }).collect();
+        for (id, at) in std::mem::take(&mut self.buddy.put).into_iter().chain(drops) {
+            if let Some(i) = self.icons.all.iter_mut().find(|i| i.id == id) {
+                i.mid = at;
+            }
+        }
         self.t += dt;
         if let Some(from) = self.waits {
             use orbiters_buddy::moves::{eager, lets_go};
@@ -177,6 +222,12 @@ impl<'a> Film<'a> {
             }
         };
         fill(view, [74, 104, 128]);
+        for (k, i) in self.icons.all.iter().enumerate() {
+            let c = [[246, 196, 84], [120, 190, 240], [150, 214, 150], [236, 140, 140]][k % 4];
+            fill(r(i.mid.x - 20.0, i.mid.y - 22.0, i.mid.x + 20.0, i.mid.y + 22.0), c.map(|v: i32| (v * 7 / 10) as u8));
+            fill(r(i.mid.x - 17.0, i.mid.y - 19.0, i.mid.x + 17.0, i.mid.y + 19.0), c.map(|v| v as u8));
+            fill(r(i.mid.x - 26.0, i.mid.y + 30.0, i.mid.x + 26.0, i.mid.y + 36.0), [236, 240, 244]);
+        }
         for q in self.world.panes.iter().rev() {
             let q = q.r;
             fill(r(q.x0 - 1.0, q.y0 - 1.0, q.x1 + 1.0, q.y1 + 1.0), [60, 62, 68]);

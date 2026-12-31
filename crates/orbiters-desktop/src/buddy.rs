@@ -14,7 +14,8 @@ use crate::ipc::{Client, Endpoint, Role};
 use crate::overlay_bell::BELL;
 use crate::state::{BuddyDoor, BuddyHeld, BuddyStage, BuddyWord, Snapshot};
 use anyhow::Context as _;
-use orbiters_buddy::windows::{asker, Ask, Door, Held, How, Says, Set};
+use orbiters_buddy::windows::places::Means;
+use orbiters_buddy::windows::{asker, icons, Ask, Door, Held, How, Says, Set};
 use orbiters_buddy::world::p;
 use orbiters_core::app_log::{OrLog as _, Word};
 use orbiters_core::{log_info, log_warn};
@@ -44,6 +45,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
         rests: hears.rests,
         game: hears.game,
         ahead: hears.ahead,
+        // (The desktop's own icons only for the person's own app: whatever is tried out moves none of theirs.)
+        means: means(),
         load: {
             let ctl = ctl.clone();
             Arc::new(move |stop| {
@@ -81,7 +84,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 Says::Home => ctl.buddy(BuddyWord::Home),
                 Says::Failed(e) => fell(&ctl, e),
                 Says::Rests { at } => makes_way::say(at, ctl.clone()),
-                Says::Menu { at, stays, moved } => menu::open(at, stays, moved, ctl.clone(), asker.clone()),
+                Says::Menu { at, stays, moved, waits } => menu::open(at, menu::Now { stays, moved, waits }, ctl.clone(), asker.clone()),
             })
         },
     };
@@ -110,6 +113,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     crate::ipc::leave_now();
     #[cfg(test)]
     Ok(())
+}
+
+/// Where the desktop's icons are had from, and what it put elsewhere is written down.
+pub(crate) fn means() -> Means {
+    Means { icons: (!crate::children::sandboxed()).then(|| Arc::new(icons::desktop) as icons::View), file: Some(orbiters_core::paths::local_data_root().join("desktop-places")) } // i18n: not shown (a file)
 }
 
 /// Whether it rests, and why, in the log.
@@ -152,7 +160,7 @@ struct Hears {
 
 fn set(s: &Snapshot) -> Set {
     let h = &s.settings.home;
-    Set { size: h.desktop_size, pushes: h.desktop_pushes, jumps: h.desktop_jumps }
+    Set { size: h.desktop_size, pushes: h.desktop_pushes, jumps: h.desktop_jumps, teases: h.desktop_annoys }
 }
 
 impl Hears {
@@ -227,7 +235,7 @@ mod tests {
         s.vrchat.running = true;
         assert_eq!(h.news(&s, now), vec![], "the service says what a game is");
         (s.buddy.game, s.settings.home.desktop_size) = (true, 3);
-        assert_eq!(h.news(&s, now), vec![Ask::Game(true), Ask::Set(Set { size: 3, pushes: false, jumps: true })]);
+        assert_eq!(h.news(&s, now), vec![Ask::Game(true), Ask::Set(Set { size: 3, pushes: false, jumps: true, teases: false })]);
         assert!(Hears::new(&s).game, "started beside one, it knows from its first moment");
         s.buddy.game = false;
         assert_eq!(h.news(&s, now), vec![Ask::Game(false)]);
@@ -275,7 +283,7 @@ mod tests {
         assert_eq!(h.news(&s, now), vec![Ask::Rest(true)]);
         s.steamvr.running = false;
         s.settings.home.desktop_size = 3;
-        assert_eq!(h.news(&s, now), vec![Ask::Rest(false), Ask::Set(Set { size: 3, pushes: false, jumps: true })]);
+        assert_eq!(h.news(&s, now), vec![Ask::Rest(false), Ask::Set(Set { size: 3, pushes: false, jumps: true, teases: false })]);
         s.settings.home.on_desktop = false;
         assert_eq!(h.news(&s, now), vec![Ask::Home]);
         assert_eq!(h.news(&s, now), vec![]);

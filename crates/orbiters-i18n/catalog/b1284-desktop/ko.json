@@ -9,7 +9,10 @@
   "Jump for the pointer": "마우스 포인터로 뛰어오르기",
   "Push windows": "창 밀기",
   "Moves your windows a little now and then. They go back when it goes home.": "가끔 창을 조금씩 움직여요. 집으로 돌아가면 창도 제자리로 돌아가요.",
-  "Put windows back": "창 되돌리기",
+  "Annoying mode": "장난꾸러기 모드",
+  "Moves your windows and desktop icons around now and then. One press puts everything back.": "가끔 창과 바탕 화면 아이콘을 이리저리 옮겨요. 한 번만 누르면 모두 제자리로 돌아가요.",
+  "Waits: you may be in a call, or your screen may be shared or recorded.": "기다리는 중: 통화 중이거나 화면이 공유 또는 녹화되고 있을 수 있어요.",
+  "Put everything back": "모두 되돌리기",
   "Bring your avatar home to change this.": "바꾸려면 아바타를 불러들이세요.",
   "While a game runs, it stays on the taskbar and leaves your windows and mouse alone.": "게임이 실행되는 동안에는 작업 표시줄에만 머물고 창과 마우스를 건드리지 않아요."
 }

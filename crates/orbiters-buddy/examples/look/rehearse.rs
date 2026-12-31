@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const DESKTOP: &str = "N4N0BuddyRehearsal";
 
 /// Whether this thread is on the desktop nobody sees. Everything here stops where it is not.
-fn unseen() -> bool {
+pub fn unseen() -> bool {
     let mut name = [0u16; 64];
     let mut n = 0;
     let ok = unsafe { GetUserObjectInformationW(GetThreadDesktop(GetCurrentThreadId()), UOI_NAME, name.as_mut_ptr().cast(), 128, &mut n) } != 0;
@@ -88,10 +88,17 @@ pub struct Rehearsal {
     strip: Option<(String, f32, usize, f32, Vec<Vec<u8>>)>,
     since: Option<Since>,
     others: PROCESS_INFORMATION,
+    pub icons: Option<crate::icons::Stand>,
+    /// How large it is: which of the sizes there are.
+    pub size: usize,
+    /// A button of the person's is down.
+    button: bool,
 }
 impl Drop for Rehearsal {
     fn drop(&mut self) {
-        unsafe { TerminateProcess(self.others.hProcess, 0) };
+        if !self.others.hProcess.is_null() {
+            unsafe { TerminateProcess(self.others.hProcess, 0) };
+        }
     }
 }
 
@@ -103,6 +110,26 @@ pub fn memory(what: &str) {
 }
 fn test_window(id: f32) -> HWND {
     unsafe { FindWindowW(null(), wide(&format!("test {id}")).as_ptr()) }
+}
+/// The person puts a made-up window there: "id,x,y".
+pub fn moved(to: &str) {
+    let n: Vec<i32> = to.split(',').map(|x| x.parse().expect("a number")).collect();
+    unsafe { SetWindowPos(test_window(n[0] as f32), null_mut(), n[1], n[2], 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+}
+/// The made-up windows of a rehearsal that ended as if it crashed go.
+pub fn closes() {
+    for id in 1..10 {
+        unsafe { PostMessageW(test_window(id as f32), WM_CLOSE, 0, 0) };
+    }
+}
+/// Where the made-up windows are.
+pub fn tells() {
+    for id in 1..9 {
+        let (w, mut q) = (test_window(id as f32), unsafe { zeroed::<RECT>() });
+        if !w.is_null() && unsafe { GetWindowRect(w, &mut q) } != 0 {
+            println!("window {id}: {},{} {}x{}", q.left, q.top, q.right - q.left, q.bottom - q.top);
+        }
+    }
 }
 /// The process' cycles so far, and those of a core. (Windows' own times are counted in ticks: work shorter than one is missed.)
 fn cycles() -> [u64; 2] {
@@ -117,6 +144,9 @@ impl Watch for Rehearsal {
     }
     fn pointer(&self) -> Option<P> {
         self.mouse
+    }
+    fn down(&self) -> bool {
+        self.button
     }
 }
 fn bud(a: &mut App) -> &mut Buddy {
@@ -139,7 +169,8 @@ impl Rehearsal {
             let mut on = wide(&format!("WinSta0\\{DESKTOP}"));
             let how = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, lpDesktop: on.as_mut_ptr(), ..zeroed() };
             let mut others = zeroed::<PROCESS_INFORMATION>();
-            assert!(CreateProcessW(null(), line.as_mut_ptr(), null(), null(), 0, CREATE_NO_WINDOW, null(), null(), &how, &mut others) != 0);
+            // (None: those of a rehearsal before this one, that ended in the middle, are there still.)
+            assert!(with.is_empty() || CreateProcessW(null(), line.as_mut_ptr(), null(), null(), 0, CREATE_NO_WINDOW, null(), null(), &how, &mut others) != 0);
             // Its windows are there before the avatar is.
             let last = with.rsplit(';').next().and_then(|q| q.split(',').next()).and_then(|x| x.trim().parse().ok()).unwrap_or(1.0);
             for _ in 0..200 {
@@ -148,7 +179,7 @@ impl Rehearsal {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            Self { mouse: None, down: false, aim: None, cues: read(script), t: 0.0, out: out.into(), glides: vec![], strip: None, since: None, others }
+            Self { mouse: None, down: false, aim: None, cues: read(script), t: 0.0, out: out.into(), glides: vec![], strip: None, since: None, others, icons: None, button: false, size: 1 }
         }
     }
 
@@ -294,6 +325,27 @@ impl Rehearsal {
                 let shown = a.is_shown() && unsafe { IsWindowVisible(a.window()) } != 0;
                 say(&format!("{}, {}", if shown { "shown" } else { "hidden" }, if a.is_made() { "on the graphics card" } else { "nothing on the graphics card" }));
             }
+            // Switched on, or off again; and whether somebody may be in a call.
+            "teases" => a.does(Ask::Set(Set { size: self.size, teases: n(1) > 0.0, ..Set::default() })),
+            "lets" => a.desk().lets = Some(n(1) > 0.0),
+            // The one that comes next, now: "pull", "nudge", "carry" or "swap".
+            "prank" => {
+                let b = bud(a);
+                b.only = crate::film::PRANKS.iter().position(|k| Some(*k) == w.get(1).map(String::as_str));
+                b.looks = true;
+            }
+            "button" => self.button = n(1) > 0.0,
+            // The pointer goes to what it holds.
+            "tohold" => self.mouse = bud(a).in_hand().or(self.mouse),
+            "hands" => say(&format!("moves {:?}, out {}", bud(a).in_hand(), a.puts().any())),
+            "icons" => self.icons.as_ref().expect("icons").tells(),
+            "windows" => tells(),
+            // The person puts icon k there.
+            "puticon" => self.icons.as_ref().expect("icons").put(n(1) as usize, [n(2) as i32, n(3) as i32]),
+            // As a crash: nothing is put back, nothing is said.
+            "dies" => unsafe {
+                TerminateProcess(GetCurrentProcess(), 7);
+            },
             "pushes" => bud(a).pushes = n(1) > 0.0,
             "stays" => bud(a).stays = n(1) > 0.0,
             "size" => a.does(Ask::Set(Set { size: n(1) as usize, ..Set::default() })),
@@ -338,7 +390,7 @@ impl Rehearsal {
 }
 
 /// A window's own picture as the compositor has it, blue green red alpha.
-fn print(w: HWND) -> Option<([i32; 2], [usize; 2], Vec<u8>)> {
+fn print(w: HWND, how: u32) -> Option<([i32; 2], [usize; 2], Vec<u8>)> {
     unsafe {
         let mut q = zeroed::<RECT>();
         if w.is_null() || IsWindowVisible(w) == 0 || GetWindowRect(w, &mut q) == 0 {
@@ -352,8 +404,8 @@ fn print(w: HWND) -> Option<([i32; 2], [usize; 2], Vec<u8>)> {
         let mut bits = null_mut();
         let map = CreateDIBSection(dc, &head, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
         let old = SelectObject(to, map);
-        // 2: with what the graphics card drew.
-        let ok = PrintWindow(w, to, 2) != 0;
+        // 2: with what the graphics card drew. (0: painted now, straight into this. On a desktop that is not shown nothing is painted.)
+        let ok = if how == 0 { SendMessageW(w, WM_PRINT, to as usize, (PRF_CLIENT | PRF_ERASEBKGND) as isize) >= 0 } else { PrintWindow(w, to, how) != 0 };
         GdiFlush();
         let px = std::slice::from_raw_parts(bits.cast::<u8>(), (wide * high * 4) as usize).to_vec();
         SelectObject(to, old);
@@ -377,6 +429,18 @@ fn whole(a: &mut App, mouse: Option<P>) -> (u32, u32, Vec<u8>) {
 /// The windows are drawn where Windows says they are, the overlay is what it has in it.
 fn part(a: &mut App, mouse: Option<P>, from: [i32; 2], [w, h]: [usize; 2]) -> (u32, u32, Vec<u8>) {
     let mut px = [74, 104, 128, 255].repeat(w * h);
+    // The icons as Windows draws them.
+    if let Some(([ix, iy], [iw, ih], pic)) = crate::icons::list().and_then(|w| print(w, 0)) {
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                let (sx, sy) = (x + from[0] - ix, y + from[1] - iy);
+                if sx >= 0 && sy >= 0 && sx < iw as i32 && sy < ih as i32 {
+                    let q = &pic[(sy as usize * iw + sx as usize) * 4..][..3];
+                    px[(y as usize * w + x as usize) * 4..][..3].copy_from_slice(&[q[2], q[1], q[0]]);
+                }
+            }
+        }
+    }
     let mut fill = |b: R, c: [u8; 3]| {
         let b = b.moved(-from[0] as f32, -from[1] as f32);
         for y in b.y0.max(0.0) as usize..(b.y1.max(0.0) as usize).min(h) {
@@ -404,7 +468,7 @@ fn part(a: &mut App, mouse: Option<P>, from: [i32; 2], [w, h]: [usize; 2]) -> (u
         fill(b.r, [32, 34, 40]);
     }
     // What the compositor has is over black: how clear it is comes from the same picture taken once more.
-    if let Some((at, [ow, oh], pic)) = print(a.window()) {
+    if let Some((at, [ow, oh], pic)) = print(a.window(), 2) {
         // (On its way out of a window that one is larger than its picture.)
         let [cw, ch] = orbiters_buddy::draw::extent(bud(a).drawn()).map(|n| n as usize);
         let clear = a.taken();

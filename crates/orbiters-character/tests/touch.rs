@@ -328,3 +328,72 @@ fn with_less_motion_a_touch_is_a_small_thing() {
         assert!(p.time == time && !p.touch.awake(), "{}: over, and where it was", act.id);
     }
 }
+
+/// Where a tail ends is a point set by hand, and some are far off in the open: the bone has the size of an avatar a hundred times
+/// smaller. It swings by that point, but nobody clicks on it, it lies on the ground no differently, and a click throws nothing about.
+#[test]
+fn a_tail_that_ends_far_off_is_touched_where_it_is() {
+    // (All of the tail, or its last bone alone: then there is none before it to say how long that is.)
+    let with = |far: f32, alone: bool| {
+        let mut c = character(Build::DIGITIGRADE);
+        let last = c.skeleton.names.iter().rposition(|n| n.starts_with("Tail")).unwrap();
+        let tail = c.phys_bones.iter_mut().find(|p| p.object == "Tail").unwrap();
+        tail.endpoint_position = Vec3::new(0.0, 0.3, -1.0).normalize() * far;
+        if alone {
+            tail.root = last;
+        }
+        let (rig, skel) = Rig::new(&c).unwrap();
+        let model = Model::new(&c, &skel, &rig.faces, rig.floor).unwrap();
+        Player::new(&c, Arc::new(rig), skel, model.binds, &ACTS[0])
+    };
+    let mut found = vec![];
+    for (act, alone) in ACTS.iter().flat_map(|a| [(a, false), (a, true)]) {
+        // The same avatar with a tail that ends where it is seen to, and with one that ends 17 metres away.
+        let [mut near, mut far] = [with(0.12, alone), with(17.0, alone)].map(|mut p| {
+            p.play(act);
+            p.seek(act.intro_len + 3.2);
+            (0..5).for_each(|_| p.advance(1.0 / 60.0));
+            p
+        });
+        let u = far.rig.unit;
+        let at = |p: &Player, k: Part| p.rig.part(&p.skel, k).0 / u;
+        let hit = far.aim(Spot::Tail);
+        let off = hit.at.distance(at(&far, Part::Hips) * u) / u;
+        if off > 2.0 {
+            found.push(format!("{}, alone {alone}: its tail is taken {off:.1} from its hips", act.id));
+        }
+        // Beside it there is nothing.
+        let from = Vec3::new(0.0, 1.0, 5.0) * u;
+        let beside = (0..200).filter_map(|i| {
+            let (x, y) = ((i % 20) as f32 * 0.4 - 3.8, (i / 20) as f32 * 0.4 - 0.8);
+            let to = Vec3::new(x, y, 0.0) * u;
+            let hit = far.hit(from, (to - from).normalize())?;
+            let bones = far.skel.world.iter().map(|m| m.w_axis.truncate()).filter(|b| (*b - from).cross((to - from).normalize()).length() < 0.35 * u).count();
+            (bones == 0).then_some(hit.spot)
+        });
+        let beside = beside.count();
+        if beside > 0 {
+            found.push(format!("{}, alone {alone}: {beside} places beside it are its {:?}", act.id, hit.spot));
+        }
+        for p in [&mut near, &mut far] {
+            let hit = p.aim(Spot::Tail);
+            p.touch.seed(7);
+            p.press(hit);
+        }
+        let mut most = 0.0f32;
+        for i in 0..40 {
+            if i == 6 {
+                near.let_go();
+                far.let_go();
+            }
+            near.advance(1.0 / 60.0);
+            far.advance(1.0 / 60.0);
+            most = [Part::HandL, Part::HandR, Part::UpperChest].into_iter().map(|k| at(&near, k).distance(at(&far, k))).fold(most, f32::max);
+        }
+        println!("{}, alone {alone}: taken {off:.2} from the hips, {beside} beside, {most:.4} apart", act.id);
+        if most > 0.06 {
+            found.push(format!("{}, alone {alone}: a click throws it {most:.2} farther than with a tail that ends at its end", act.id));
+        }
+    }
+    assert!(found.is_empty(), "{} found\n{}", found.len(), found.join("\n"));
+}

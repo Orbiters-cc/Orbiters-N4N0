@@ -9,7 +9,7 @@
 //!
 //! It is drawn far away ([`FAR_M`]), behind everything of ours, by a renderer of its own that goes with it, device and all.
 
-use crate::controller::streak::any_or_log_unless_passing;
+use crate::controller::streak::{any_or_log_unless_passing, Rounds};
 use orbiters_core::app_log::OrLog as _;
 use super::cache::Disk;
 use super::catalog::Capture;
@@ -47,11 +47,13 @@ pub fn light_copies_before_vr(busy: impl Fn() -> Option<bool> + Send + 'static, 
     const FIRST: Duration = Duration::from_secs(15);
     const LOOK: Duration = Duration::from_secs(5);
     const AGAIN: Duration = Duration::from_secs(600);
+    const ROUNDS: u32 = 12;
     std::thread::Builder::new().name("3d-worlds-lights-early".into()).spawn(move || {
         orbiters_projects::discovery::low_priority();
         std::thread::sleep(FIRST);
         let mut calm = 0;
-        for _round in 0..12 {
+        let mut rounds = Rounds { away: 0, said_at: ROUNDS };
+        for _round in 0..ROUNDS {
             // Quiet twice in a row: not between a game's end and the next one's start.
             while calm < 2 {
                 match busy() {
@@ -65,8 +67,12 @@ pub fn light_copies_before_vr(busy: impl Fn() -> Option<bool> + Send + 'static, 
             if let Ok(true) = made {
                 return;
             }
-            // (Orbiters away for a moment is no fault: they are tried again, 60346, 60350.)
-            any_or_log_unless_passing(made, "the light copies were not made"); // i18n: not shown (the log)
+            // (Orbiters away for a moment is no fault: they are tried again, 60346, 60350. Away in every round, it is said once.)
+            if rounds.says(&made) {
+                made.or_log("the light copies were not made");
+            } else if let Err(e) = made {
+                orbiters_core::log_info!("the light copies were not made: {e:#}", e = e); // i18n: not shown (the log)
+            }
             calm = 0;
             std::thread::sleep(AGAIN);
         }

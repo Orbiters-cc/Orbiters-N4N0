@@ -191,3 +191,25 @@ fn retries_take_turns_on_their_thread() {
     assert_eq!(next(), [News::Still { what: "second", times: 1, next: Duration::from_secs(10) }]);
     assert_eq!(begins.recv(), Ok("second"));
 }
+
+/// One that panics on its thread is asked for again later, and the next has its turn.
+#[test]
+fn a_retry_that_panics_does_not_stop_the_next() {
+    let Some(gpu) = Offscreen::new().ok() else { return };
+    let (ctx, textures) = (Context::default(), gpu.textures().clone());
+    let tries = Tries::of(&mut textures.write().callback_resources);
+    tries.all().at_once = false;
+    let short = || Refusal { short: true, code: None, said: String::new(), told: false };
+    tries.put_off("first", short(), || panic!("on purpose, for the test"));
+    tries.put_off("second", short(), || Ok(done()));
+    assert_eq!(look(&ctx, &textures).len(), 2);
+    seam::pass(Duration::from_secs(6));
+    let began = Instant::now();
+    let mut news = Vec::new();
+    while news.len() < 2 {
+        assert!(began.elapsed() < Duration::from_secs(20), "it waits for good: {news:?}");
+        news.extend(look(&ctx, &textures));
+        std::thread::yield_now();
+    }
+    assert_eq!(news, [News::Still { what: "first", times: 1, next: Duration::from_secs(10) }, News::Back { what: "second", times: 1 }]);
+}

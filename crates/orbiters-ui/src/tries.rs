@@ -319,18 +319,38 @@ pub fn look(ctx: &Context, textures: &crate::blur::Textures) -> Vec<News> {
 /// Asks once more, on a thread of its own.
 fn ask(again: Again, at_once: bool, ctx: &Context) -> Answer {
     let answer = Answer::default();
-    let (to, ctx) = (answer.clone(), ctx.clone());
+    let leaves = Leaves { to: answer.clone(), ctx: ctx.clone() };
     let work = move || {
         let made = again();
-        *to.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(made);
-        ctx.request_repaint();
+        leaves.answer(made);
     };
     if at_once {
         work();
-    } else if let Err(e) = std::thread::Builder::new().name("orbiters-again".into()).spawn(work) {
-        *answer.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Err(Refusal::no_thread(&e)));
+    } else {
+        // (No thread to be had is no memory either: `leaves` says so.)
+        let _ = std::thread::Builder::new().name("orbiters-again".into()).spawn(work);
     }
     answer
+}
+
+/// Leaves an answer in every case, and has a frame take it: a retry that panicked, or never began, would hold up all the others for as long as
+/// the window lives. It counts as short of memory, and is asked for again.
+struct Leaves {
+    to: Answer,
+    ctx: Context,
+}
+
+impl Leaves {
+    fn answer(&self, made: Result<Put, Refusal>) {
+        self.to.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(made);
+    }
+}
+
+impl Drop for Leaves {
+    fn drop(&mut self) {
+        self.answer(Err(Refusal { short: true, code: None, said: String::new(), told: false }));
+        self.ctx.request_repaint();
+    }
 }
 
 /// A shader's text as it is compiled.

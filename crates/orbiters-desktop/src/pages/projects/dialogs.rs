@@ -933,7 +933,7 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         }
         (Stage::Working, _) => {
             let (step, asks) = match &progress {
-                Some(setup::Progress::Working { step, asks }) => (step.clone(), asks.clone()),
+                Some(setup::Progress::Working { step, asks, .. }) => (step.clone(), asks.clone()),
                 _ => (None, None),
             };
             let said = match (asks, step) {
@@ -944,6 +944,13 @@ fn setup_steps(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
             let title = if update.is_some() { tr!("My Avatar is updating {asset} in Unity", asset = what) } else { tr("My Avatar is adding N4N0 in Unity").to_string() };
             (Tone::Info, None, title, said)
         }
+        // Only the person says so: the project does not show it.
+        (Stage::Reached, _) if matches!(&progress, Some(setup::Progress::Reached { version }) if version.is_empty()) => (
+            Tone::Ok,
+            Some(icons::CHECK),
+            tr("You finished it in Unity").to_string(),
+            tr!("This page cannot see {asset} on the avatar yet: check in Unity that it is there, and save the scene. Then upload the avatar from the VRChat SDK panel (VRChat SDK menu, Show Control Panel).", asset = what),
+        ),
         (Stage::Reached, _) => {
             let version = match &progress {
                 Some(setup::Progress::Reached { version }) => version.clone(),
@@ -1219,8 +1226,21 @@ fn setup_footer(ui: &mut Ui, cx: &mut Cx, state: &mut State) {
         }
         Stage::Working => {
             show_unity(state, ui);
-            // Unity goes on by itself; the dialog only stops following it.
-            if widgets::activated(&Button::new(tr("Close")).variant(Variant::Ghost).id_salt("setup-close").show(ui)) {
+            // It does not go on by itself: done another way in Unity, or asked anew.
+            if state.flow.as_ref().is_some_and(|f| matches!(f.progress, Some(setup::Progress::Working { held: true, .. }))) {
+                let again = Button::new(tr("Ask again")).icon(icons::ARROW_COUNTER_CLOCKWISE).variant(Variant::Secondary).enabled(!state.running()).id_salt("setup-ask-again").show(ui);
+                state.anchors.insert("setup-ask-again".into(), again.rect);
+                if widgets::activated(&again.on_hover_text(tr("Takes the unanswered question back and asks Unity again, in a new window"))) {
+                    state.ask_setup_again();
+                }
+                let words = if updating(state).is_some() { tr("I updated it in Unity") } else { tr("I added it in Unity") };
+                let done = Button::new(words).icon(icons::CHECK).variant(Variant::Secondary).id_salt("setup-done-there").show(ui);
+                state.anchors.insert("setup-done-there".into(), done.rect);
+                if widgets::activated(&done) {
+                    state.setup_done_in_unity(&ctx, cx);
+                }
+            } else if widgets::activated(&Button::new(tr("Close")).variant(Variant::Ghost).id_salt("setup-close").show(ui)) {
+                // Unity goes on by itself; the dialog only stops following it (above, where the row has no room, by its cross).
                 state.close_modal(&ctx);
             }
         }
@@ -1320,6 +1340,8 @@ mod setup_stage_tests {
             sent: None,
             progress: None,
             since,
+            reached: None,
+            ended: false,
             unity: Default::default(),
         }
     }
@@ -1336,7 +1358,7 @@ mod setup_stage_tests {
         assert_eq!(stage_of(Some(&f), t0 + Duration::from_secs(119)), Stage::Confirm);
         assert_eq!(stage_of(Some(&f), t0 + LOST_AFTER), Stage::Lost, "said, with what to do");
         assert_eq!(confirm_step(Stage::Lost), Step::Waiting, "never failed because the person took a while (batch 1236)");
-        f.progress = Some(setup::Progress::Working { step: Some("Importing…".into()), asks: None });
+        f.progress = Some(setup::Progress::Working { step: Some("Importing…".into()), asks: None, held: false });
         assert_eq!(stage_of(Some(&f), t0 + Duration::from_secs(300)), Stage::Working, "his own Update, under way");
         f.progress = Some(setup::Progress::Reached { version: "1.0.26".into() });
         assert_eq!(stage_of(Some(&f), t0 + Duration::from_secs(300)), Stage::Reached, "on to the upload");

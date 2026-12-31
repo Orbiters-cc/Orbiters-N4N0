@@ -181,6 +181,7 @@ fn net_ticks(utc: &str) -> Option<i64> {
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct LedgerEntry {
+    avatar: String,
     avatar_name: String,
     asset_name: String,
     asset_id: u64,
@@ -233,6 +234,43 @@ fn read_ledger(project: &Path) -> Option<Ledger> {
     std::fs::read(project.join("Library/OrbitersMyAvatar/gallery-ledger.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(b.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&b)).ok())
+}
+
+/// An installation My Avatar's ledger has on an avatar.
+pub(crate) struct Installed {
+    /// The avatar's `GlobalObjectId` in Unity.
+    pub avatar: String,
+    pub avatar_name: String,
+    pub version: String,
+}
+
+impl Installed {
+    /// The one of `scenes` its avatar is in (the id holds the scene file's GUID); empty when it was never saved with one, none
+    /// when it is in another.
+    pub fn scene<'a>(&self, project: &Path, scenes: impl Iterator<Item = &'a str>) -> Option<String> {
+        let guid = self.avatar.split('-').nth(2).unwrap_or("");
+        if guid.is_empty() || guid.bytes().all(|b| b == b'0') {
+            return Some(String::new());
+        }
+        let is = |s: &&str| std::fs::read_to_string(project.join(format!("{s}.meta"))).is_ok_and(|m| m.lines().any(|l| l.strip_prefix("guid: ").is_some_and(|g| g.trim() == guid)));
+        scenes.filter(|s| !s.is_empty()).find(is).map(str::to_owned)
+    }
+}
+
+/// The installations of `asset_id` since `since` (ticks) that are on their avatars, from My Avatar's ledger.
+pub(crate) fn installed_since(project: &Path, asset_id: u64, since: i64) -> Vec<Installed> {
+    let entries = read_ledger(project).map(|l| l.entries).unwrap_or_default();
+    let on = entries.into_iter().filter(|e| e.asset_id == asset_id && e.removed_at == 0 && e.installed_at >= since);
+    on.map(|e| Installed { avatar: e.avatar, avatar_name: e.avatar_name, version: e.version }).collect()
+}
+
+/// The version of `item` the avatar `id` was built with since `since` (ticks), from its manifest in `dir`.
+pub(crate) fn built_since(dir: &Path, project: &Path, id: &str, item: &crate::setup::Item, since: i64) -> Option<String> {
+    let manifest = read_manifest(dir, id).filter(|m| text(&m["project"]).is_some_and(|p| crate::discovery::same(Path::new(&p), project)))?;
+    manifest["written_utc"].as_str().and_then(net_ticks).filter(|when| *when >= since)?;
+    let listed = manifest["gallery"].as_array().into_iter().flatten().find(|i| i["asset_id"].as_u64() == Some(item.asset_id));
+    // (N4N0 put on without the gallery is in no list of it.)
+    listed.and_then(|i| text(&i["version"])).or_else(|| text(&manifest["n4n0"]["version"]).filter(|_| item.name == "N4N0"))
 }
 
 /// Whether each of `avatars` (id, name) of the project at `project` carries N4N0 (`ids`: N4N0's gallery asset ids, both servers'),

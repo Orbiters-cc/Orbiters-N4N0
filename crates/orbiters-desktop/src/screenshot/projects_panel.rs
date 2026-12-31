@@ -194,6 +194,8 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
         "projects-setup-switch-there",
         "projects-setup-refused-there",
         "projects-setup-long-wait",
+        "projects-setup-asks",
+        "projects-setup-said-done",
         "projects-setup-stopped",
         "projects-n4n0-continue",
     ] {

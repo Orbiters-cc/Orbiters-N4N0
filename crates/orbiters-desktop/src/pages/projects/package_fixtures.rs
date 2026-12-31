@@ -66,7 +66,7 @@ impl State {
                     ..Default::default()
                 });
             }
-            "projects-n4n0-continue" | "projects-setup-other-server" | "projects-setup-other-server-again" | "projects-setup-other-server-open" | "projects-setup-other-project" | "projects-setup-close-yourself" | "projects-setup-switch-there" | "projects-setup-refused-there" | "projects-setup-long-wait" | "projects-setup-stopped" => {
+            "projects-n4n0-continue" | "projects-setup-other-server" | "projects-setup-other-server-again" | "projects-setup-other-server-open" | "projects-setup-other-project" | "projects-setup-close-yourself" | "projects-setup-switch-there" | "projects-setup-refused-there" | "projects-setup-long-wait" | "projects-setup-asks" | "projects-setup-said-done" | "projects-setup-stopped" => {
                 let why = tr("Nothing was changed: the project's packages are as they were").to_string();
                 let mut flow = Flow::stopped(first.clone(), first.avatars[0].clone(), None, why);
                 flow.acknowledged = true;
@@ -119,6 +119,16 @@ impl State {
                         if let Some(p) = self.scan.projects.get(1) {
                             self.sessions.insert(p.path.clone(), (orbiters_projects::editor::Session::Open { pid: 4242 }, None));
                         }
+                    }
+                    "projects-setup-asks" | "projects-setup-said-done" => {
+                        flow.request = Some("00000000-0000-4000-8000-000000000001".into());
+                        flow.progress = Some(if name == "projects-setup-asks" {
+                            let question = "Adding N4N0 replaces 1 texture your project already has, for every avatar and scene using them."; // i18n: not shown (My Avatar's own words, sample data of the screenshot scenes)
+                            orbiters_projects::setup::Progress::Working { step: None, asks: Some(question.into()), held: true }
+                        } else {
+                            orbiters_projects::setup::Progress::Reached { version: String::new() }
+                        });
+                        self.sessions.insert(first.path.clone(), (orbiters_projects::editor::Session::Open { pid: 4242 }, None));
                     }
                     "projects-setup-long-wait" | "projects-n4n0-continue" => {
                         flow.request = Some("00000000-0000-4000-8000-000000000001".into());

@@ -511,3 +511,39 @@ fn a_toolkit_installed_and_not_loaded_leads_to_opening_unity_again() {
     r.see(None);
     r.goes_on_once();
 }
+
+/// A question answered in Unity and still asked, N4N0 on the avatar by the person's own hand: the dialog ends with what they say,
+/// or asks anew, and leaves Unity nothing of the old request (Toolkit would come to no later one).
+#[test]
+fn a_question_that_stays_open_in_unity_does_not_keep_the_dialog() {
+    use orbiters_projects::setup;
+    for way in ["setup-done-there", "setup-ask-again"] {
+        let (temp, project, avatar) = made_up(way);
+        let (dir, library) = (project.path.join("UserSettings/Orbiters/SetupRequests"), project.path.join("Library/OrbitersMyAvatar"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&library).unwrap();
+        let mut sent = setup::request(avatar.clone(), 29, Server::Production.api(), "0").unwrap();
+        sent.created_utc = "2026-12-02T21:25:40Z".into();
+        std::fs::write(dir.join(format!("{}.json", sent.id)), serde_json::to_vec(&sent).unwrap()).unwrap();
+        std::fs::write(dir.join(format!("{}.state.json", sent.id)), r#"{"at":0,"job":"t","installed":[]}"#).unwrap();
+        let job = serde_json::json!({"jobs": [{"avatar": "a", "avatarName": avatar.name, "scenePath": avatar.scene, "assetId": 29, "version": "1.0.41", "stage": "preview",
+            "waiting": "conflicts", "questionSummary": "Replace it?", "updatedAt": i64::MAX}]});
+        std::fs::write(library.join("gallery-jobs.json"), job.to_string()).unwrap();
+        let mut h = Harness::new("projects-setup-asks");
+        let f = h.state.flow.as_mut().unwrap();
+        f.progress = Some(setup::progress(&project.path, &sent).unwrap());
+        (f.project, f.avatar, f.request, f.sent) = (project.clone(), avatar, Some(sent.id.clone()), Some(sent.clone()));
+        h.frames(3);
+        h.press(way);
+        assert!(h.state.error.is_none(), "{way}: {:?}", h.state.error);
+        let left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        let f = h.state.flow.as_ref().unwrap();
+        if way == "setup-done-there" {
+            assert_eq!((stage_of(Some(f), Instant::now()), left.len()), (Stage::Reached, 0), "{left:?}");
+        } else {
+            let new = f.sent.as_ref().unwrap();
+            assert!(new.id != sent.id && left == [format!("{}.json", new.id)], "{left:?}");
+        }
+        std::fs::remove_dir_all(&temp).unwrap();
+    }
+}

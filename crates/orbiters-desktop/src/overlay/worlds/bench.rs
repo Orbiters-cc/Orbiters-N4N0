@@ -111,7 +111,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let (adapter, device, queue, low) = open(backend)?;
     if let Some(((dir, kept), listing)) = waves {
         let number = |name: &str, or: f32| option(name).and_then(|v| v.parse().ok()).unwrap_or(or);
-        return super::waves::film(&device, &queue, &START, Path::new(kept), Path::new(listing), number("--count", 2.0) as usize, number("--rate", 20.0), &|| process_vram_mb(&adapter), Path::new(dir));
+        return super::waves::film(&device, &queue, &START, Path::new(kept), Path::new(listing), number("--count", 2.0) as usize, number("--rate", 20.0), args.iter().any(|a| a == "--calm"), &|| process_vram_mb(&adapter), Path::new(dir));
     }
     if let Some(dir) = option("--versus") {
         return super::film::versus(&device, &queue, &pictures, quality, tangents, control, Path::new(dir));

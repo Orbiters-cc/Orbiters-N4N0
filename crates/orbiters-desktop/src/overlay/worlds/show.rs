@@ -132,7 +132,7 @@ pub fn night(seed: u64) -> Light {
         let glow = (-away * 7.0).exp();
         rgb.extend(std::iter::repeat_n([0.012 + 0.045 * glow, 0.016 + 0.06 * glow, 0.035 + 0.11 * glow], SKY));
     }
-    Light { world: String::new(), gaussians: g, sky: Some(SkyMap { width: SKY as u32, rgb }) }
+    Light { world: String::new(), who: light::Who::default(), gaussians: g, sky: Some(SkyMap { width: SKY as u32, rgb }) }
 }
 
 /// What a thread got ready: the next picture, and it in one set with the one before it.
@@ -197,7 +197,7 @@ impl Queue {
                 },
             };
             let light = Arc::new(light);
-            let both = Arc::new(if calm { light::both(&light, &Light { world: String::new(), gaussians: Gaussians::default(), sky: light.sky.clone() }) } else { light::both(&now, &light) });
+            let both = Arc::new(if calm { light::both(&light, &Light { world: String::new(), who: light::Who::default(), gaussians: Gaussians::default(), sky: light.sky.clone() }) } else { light::both(&now, &light) });
             let _ = tx.send(Ok(Ready { light, both }));
         };
         self.coming = std::thread::Builder::new().name("launching-next".into()).spawn(run).is_ok().then_some(rx);
@@ -267,6 +267,8 @@ pub struct Show {
     view: View,
     queue: Queue,
     stage: Stage,
+    /// The one before the one that shows, whose name stays until the wave is there.
+    before: Option<Arc<Light>>,
     calm: bool,
     began: Instant,
     first: Option<Duration>,
@@ -280,6 +282,7 @@ impl Show {
             view: View::far(&format!("{key}.launching"), FAR_M),
             queue: Queue::begin(calm),
             stage: Stage::Stays { since: None, long: Duration::ZERO },
+            before: None,
             calm,
             began: Instant::now(),
             first: None,
@@ -316,6 +319,13 @@ impl Show {
         self.queue.world().filter(|_| !self.leaving)
     }
 
+    /// The picture there is to name at `reaches` metres from the person: the next one's from when its wave is there. None for a night, none before the
+    /// first and none once it goes.
+    pub fn named(&self, reaches: f32) -> Option<&Light> {
+        let there = self.view.change_reach().is_some_and(|far| far >= reaches);
+        named(&self.stage, self.calm, there, self.before.as_deref(), &self.queue.now).filter(|_| !self.leaving)
+    }
+
     /// One turn.
     pub fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client) {
         self.view.update(overlay, steamvr);
@@ -342,6 +352,7 @@ impl Show {
                     return;
                 }
                 if first {
+                    self.before = None;
                     let Some(both) = self.queue.take() else { return };
                     self.view.show_changing(overlay, steamvr, both, light);
                 } else if self.calm {
@@ -353,6 +364,7 @@ impl Show {
                     if !self.view.takes_next() {
                         return;
                     }
+                    self.before = Some(self.queue.now.clone());
                     let Some(both) = self.queue.take() else { return };
                     self.view.change_to(both, light);
                 }
@@ -420,9 +432,45 @@ impl Show {
     }
 }
 
+/// [`Show::named`], of what there is: `there`, the wave has come as far as the name.
+fn named<'a>(stage: &Stage, calm: bool, there: bool, before: Option<&'a Light>, now: &'a Light) -> Option<&'a Light> {
+    let light = match stage {
+        Stage::Stays { long, .. } => Some(now).filter(|_| !long.is_zero()),
+        // (With reduced motion there is dark between two, with nothing to name.)
+        Stage::Loading | Stage::Changing if calm => None,
+        Stage::Fading => None,
+        Stage::Loading => before,
+        Stage::Changing => if there { Some(now) } else { before },
+    };
+    light.filter(|l| !l.world.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A name goes with its picture: the one before stays until the wave is there, the nights have none, and reduced motion names none in the dark.
+    #[test]
+    fn a_picture_is_named_from_when_its_wave_is_there() {
+        let of = |world: &str| Light { world: world.into(), ..night(1) };
+        let (pines, pier, dark) = (of("Sample Pines"), of("Sample Pier"), night(2));
+        let whole = Stage::Stays { since: None, long: STAYS };
+        let name = |stage: &Stage, calm, there, before, now| named(stage, calm, there, before, now).map(|l| l.world.as_str());
+        assert_eq!(name(&Stage::Stays { since: None, long: Duration::ZERO }, false, false, None, &pines), None, "before the first");
+        assert_eq!(name(&Stage::Loading, false, false, None, &pines), None);
+        assert_eq!(name(&Stage::Changing, false, false, None, &pines), None);
+        assert_eq!(name(&Stage::Changing, false, true, None, &pines), Some("Sample Pines"));
+        assert_eq!(name(&whole, false, true, None, &pines), Some("Sample Pines"));
+        assert_eq!(name(&Stage::Loading, false, false, Some(&pines), &pier), Some("Sample Pines"));
+        assert_eq!(name(&Stage::Changing, false, false, Some(&pines), &pier), Some("Sample Pines"));
+        assert_eq!(name(&Stage::Changing, false, true, Some(&pines), &pier), Some("Sample Pier"));
+        assert_eq!(name(&Stage::Changing, false, true, Some(&pines), &dark), None);
+        assert_eq!(name(&whole, false, true, Some(&pines), &dark), None);
+        assert_eq!(name(&whole, true, false, None, &pier), Some("Sample Pier"));
+        for stage in [Stage::Fading, Stage::Loading, Stage::Changing] {
+            assert_eq!(name(&stage, true, true, Some(&pines), &pier), None);
+        }
+    }
 
     #[test]
     fn the_least_lately_shown_come_first_and_one_alone_takes_turns_with_the_night() {

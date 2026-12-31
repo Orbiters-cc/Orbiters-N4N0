@@ -23,6 +23,7 @@ mod fireworks_stage;
 mod new_year_thanks;
 pub mod coverage;
 pub mod quit_veil;
+mod launch_label;
 pub mod launching;
 pub mod ear_mark;
 pub mod voice_chip;
@@ -2017,6 +2018,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                     if let Some(event) = walk::PlaySpaceEvent::from_event(&e) {
                         if let Some(orbit)=t.orbit.as_mut() { orbit.invalidate_camera_tracking(); }
                         t.walk.play_space_event(&steamvr, event);
+                        if matches!(event, walk::PlaySpaceEvent::StandingReset | walk::PlaySpaceEvent::SeatedReset) { t.launching.recentred(); }
                         if let Ok(mut play) = steamvr.chaperone_setup() { t.space.play_space_event(&mut play, event); }
                     }
                 }
@@ -2149,7 +2151,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // From the press on Play until VRChat shows its own picture (overlay/launching.rs).
         let taken = t.worlds.view.active();
         let menu = t.orbit.as_ref().is_some_and(|o| o.menu_is_open());
-        t.launching.update(&overlay, &steamvr, &snap, vrchat_shows, menu, taken, Instant::now());
+        t.launching.update(&overlay, &steamvr, &mut presenter, &snap, vrchat_shows, menu, taken, Instant::now());
         if t.launching.takes_the_room() {
             if let Some(orbit) = t.orbit.as_mut() {
                 orbit.make_room();

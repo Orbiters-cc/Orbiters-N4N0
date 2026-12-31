@@ -8,6 +8,7 @@
 //! It is overlays of this process alone, never the compositor's own fade: SteamVR takes them down with the process, however it ends
 //! ([`crate::overlay::quit_veil`] says why).
 
+use super::launch_label::{self, Label};
 use super::worlds::show::Show as Pictures;
 use super::{Presenter, KEY};
 use crate::launching::{self, Card, Facts, Part, Show};
@@ -77,6 +78,8 @@ pub struct LaunchingHost {
     show: Show,
     made: Option<Made>,
     pictures: Option<Pictures>,
+    /// Whose world is around the person.
+    label: Label,
     /// The next start's, with nothing of them up: their device and programs made and the first picture read, so that a press shows it at once.
     ready: Option<(Pictures, Instant)>,
     /// A menu of ours was open then.
@@ -99,14 +102,14 @@ pub struct LaunchingHost {
 
 impl Default for LaunchingHost {
     fn default() -> Self {
-        Self { show: Show::new(LaunchMode::Vr), made: None, pictures: None, ready: None, menu_at: None, refused: None, card: None, pictured: None, since: Instant::now(), looked: false, roomed: None, room: false, timed: None }
+        Self { show: Show::new(LaunchMode::Vr), made: None, pictures: None, label: Label::default(), ready: None, menu_at: None, refused: None, card: None, pictured: None, since: Instant::now(), looked: false, roomed: None, room: false, timed: None }
     }
 }
 
 impl LaunchingHost {
     /// Whether anything of it is up: the loop turns at its full pace.
     pub fn up(&self) -> bool {
-        self.made.is_some() || self.card.is_some() || self.pictures.is_some()
+        self.made.is_some() || self.card.is_some() || self.pictures.is_some() || self.label.up()
     }
 
     /// The pictures around the person, while there are any: they are served between the loop's turns.
@@ -117,6 +120,11 @@ impl LaunchingHost {
     /// Once for each start pressed here: the menu it was pressed in closes, so that the card and the pictures have the room.
     pub fn takes_the_room(&mut self) -> bool {
         std::mem::take(&mut self.room)
+    }
+
+    /// The person said where ahead is (SteamVR's recentring): the label is there again.
+    pub fn recentred(&mut self) {
+        self.label.recentred();
     }
 
     /// What the card before the eyes says.
@@ -167,7 +175,7 @@ impl LaunchingHost {
 
     /// One turn. `shows`: SteamVR has VRChat's picture; `menu`: a menu of ours is open. `taken`: a 3D picture somebody opened is up: it stays,
     /// and the show has none of its own.
-    pub(super) fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, snap: &crate::state::Snapshot, shows: bool, menu: bool, taken: bool, now: Instant) {
+    pub(super) fn update(&mut self, overlay: &vr::Overlay, steamvr: &vr::Client, presenter: &mut Presenter, snap: &crate::state::Snapshot, shows: bool, menu: bool, taken: bool, now: Instant) {
         // (Never beside VRChat: it is minutes of a processor's core.)
         let alone = !snap.vrchat.running && !matches!(snap.launcher.game, Game::Starting(_) | Game::Running(_));
         if !self.looked && alone && snap.settings.vr_space.launching && now.saturating_duration_since(self.since) >= LOOKS_AFTER && self.show.idle(now) {
@@ -185,7 +193,10 @@ impl LaunchingHost {
             (self.roomed, self.room) = (Some(id), true);
         }
         // (Not while the service is asked: the menu it was pressed in is there still, and the card would change its place a moment later.)
-        self.card = frame.says.filter(|_| !self.show.asking()).map(|says| Card { id: frame.id, says, world: self.pictures.as_ref().and_then(|p| p.world()).map(str::to_owned) });
+        self.card = frame.says.filter(|_| !self.show.asking()).map(|says| Card { id: frame.id, says, world: self.pictures.as_ref().and_then(|p| p.world()).filter(|_| !self.label.names()).map(str::to_owned) });
+        if frame.pictures && !self.show.asking() {
+            self.label.stand(steamvr);
+        }
         if let Some(pictures) = self.pictures.as_mut() {
             if !frame.pictures || taken {
                 pictures.leave();
@@ -196,8 +207,11 @@ impl LaunchingHost {
                 self.pictures = None;
             }
         }
+        let words = self.pictures.as_ref().and_then(|p| p.named(launch_label::AWAY_M)).and_then(launch_label::Words::of);
+        self.label.update(overlay, steamvr, presenter, words, snap.settings.reduce_motion, !frame.pictures || taken, now);
         if frame.ground <= 0.0 && !frame.pictures {
             self.timed = None;
+            self.label.destroy(overlay);
             if let Some(made) = self.made.take() {
                 Self::let_go(overlay, &made);
             }
@@ -257,6 +271,7 @@ impl LaunchingHost {
     }
 
     pub fn destroy(&mut self, overlay: &vr::Overlay) {
+        self.label.destroy(overlay);
         for mut pictures in self.pictures.take().into_iter().chain(self.ready.take().map(|(ready, _)| ready)) {
             pictures.destroy(overlay);
         }

@@ -34,11 +34,34 @@ const PART: &str = "light";
 pub static SHOWING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 const MAGIC: &[u8; 8] = b"N4LIGHT1";
 
+/// Who is named with a picture, as Orbiters names them to everyone. It stands beside the copy, not in it: copies made before there was a label
+/// for them have it as soon as the list is read, and it follows the list from then on. Nothing is asked for because of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Who {
+    /// The world's author.
+    pub author: Option<String>,
+    /// Who took the picture and shared it. Orbiters' own pictures name nobody.
+    pub uploader: Option<String>,
+}
+
+impl Who {
+    pub fn of(e: &Entry) -> Self {
+        let said = |name: &Option<String>| name.as_deref().map(str::trim).filter(|n| !n.is_empty()).map(str::to_owned);
+        Self { author: said(&e.author), uploader: said(&e.uploader).filter(|_| !e.official) }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A light copy.
 #[derive(Clone, Debug)]
 pub struct Light {
     /// Its world's name.
     pub world: String,
+    pub who: Who,
     pub gaussians: Gaussians,
     /// [`SKY`] across.
     pub sky: Option<SkyMap>,
@@ -124,7 +147,7 @@ impl Light {
     /// Of a downloaded tree.
     pub fn of_tree(tree: &Tree, sky: Option<&SkyMap>, view: &StartView, world: &str) -> Self {
         let (gaussians, sky) = settled(cut(tree, view.eye(), MOST), sky, view);
-        Self { world: world.to_string(), gaussians, sky }
+        Self { world: world.to_string(), who: Who::default(), gaussians, sky }
     }
 
     pub fn file(&self) -> Vec<u8> {
@@ -160,7 +183,7 @@ impl Light {
             return None;
         }
         let sky = (sky > 0).then(|| SkyMap { width: sky as u32, rgb: texels.chunks_exact(3).map(|c| [c[0], c[1], c[2]].map(|v| f32::from(v) / 255.0)).collect() });
-        Some(Self { world, gaussians, sky })
+        Some(Self { world, who: Who::default(), gaussians, sky })
     }
 }
 
@@ -196,7 +219,7 @@ impl Lights<'_> {
         if self.0.names().contains(&name) {
             return true;
         }
-        let made = self.0.write(&name, &Light::of_tree(tree, sky, &e.view, &e.name).file(), &Validators { url: PART.to_string(), ..Default::default() });
+        let made = self.0.write(&name, &Light::of_tree(tree, sky, &e.view, &e.name).file(), &Validators { url: PART.to_string(), who: Who::of(e), ..Default::default() });
         let mut names = self.names();
         // (As listed: the least lately used first.)
         while names.len() > KEPT {
@@ -206,17 +229,24 @@ impl Lights<'_> {
         made
     }
 
-    /// The list was read: a copy whose picture is not in it for everyone any more goes.
+    /// The list was read: a copy whose picture is not in it for everyone any more goes, and those that stay name who the list names.
     pub fn keep_only(&self, listed: &[Entry]) {
-        let may: std::collections::HashSet<String> = listed.iter().filter(|e| for_everyone(e)).map(|e| Key::of(e).file(PART)).collect();
-        for name in self.names().into_iter().filter(|n| !may.contains(n)) {
-            self.0.remove(&name);
+        let may: std::collections::HashMap<String, Who> = listed.iter().filter(|e| for_everyone(e)).map(|e| (Key::of(e).file(PART), Who::of(e))).collect();
+        for name in self.names() {
+            match may.get(&name) {
+                None => self.0.remove(&name),
+                Some(who) => {
+                    if let Some(about) = self.0.about(&name).filter(|a| a.who != *who) {
+                        self.0.say(&name, &Validators { who: who.clone(), ..about });
+                    }
+                }
+            }
         }
     }
 
     pub fn read(&self, name: &str) -> Option<Light> {
-        let (bytes, _) = self.0.read(name)?;
-        let light = Light::parse(&bytes);
+        let (bytes, about) = self.0.read(name)?;
+        let light = Light::parse(&bytes).map(|l| Light { who: about.who, ..l });
         match light {
             Some(_) => self.0.touch(name),
             None => self.0.remove(name),
@@ -313,7 +343,7 @@ mod tests {
 
     #[test]
     fn a_file_comes_back_as_it_was_and_a_broken_one_is_none() {
-        let light = Light { world: "Made-up world é".into(), gaussians: some(50), sky: Some(SkyMap { width: SKY as u32, rgb: vec![[0.2, 0.4, 0.6]; SKY * SKY / 2] }) };
+        let light = Light { world: "Made-up world é".into(), who: Who::default(), gaussians: some(50), sky: Some(SkyMap { width: SKY as u32, rgb: vec![[0.2, 0.4, 0.6]; SKY * SKY / 2] }) };
         let bytes = light.file();
         let back = Light::parse(&bytes).unwrap();
         assert_eq!((back.world.as_str(), back.gaussians.len()), ("Made-up world é", 50));
@@ -359,6 +389,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Copies made before there was a label for them name who the list names once it is read, and follow it; Orbiters' own name nobody; and a picture no
+    /// longer public is gone with the names of who made it. Read again, a copy counts as used no later than it was.
+    #[test]
+    fn who_is_named_follows_the_list_and_goes_with_the_picture() {
+        let dir = std::env::temp_dir().join(format!("orbiters-who-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let disk = Disk::new(dir.clone(), 1 << 30, 0);
+        let lights = Lights(&disk);
+        let mut e = entry(1);
+        (e.author, e.uploader, e.official) = (Some("Mei".into()), Some(" Kite ".into()), false);
+        let name = Key::of(&e).file(PART);
+        // (As the versions before kept it.)
+        assert!(disk.write(&name, &Light { world: e.name.clone(), who: Who::default(), gaussians: some(20), sky: None }.file(), &Validators { url: PART.into(), ..Default::default() }));
+        assert!(!String::from_utf8(std::fs::read(dir.join(format!("{name}.json"))).unwrap()).unwrap().contains("who"));
+        assert_eq!(lights.read(&name).unwrap().who, Who::default());
+        let used = || std::fs::metadata(dir.join(format!("{name}.bin"))).unwrap().modified().unwrap();
+        let before = used();
+        lights.keep_only(std::slice::from_ref(&e));
+        assert_eq!(used(), before);
+        assert_eq!(lights.read(&name).unwrap().who, Who { author: Some("Mei".into()), uploader: Some("Kite".into()) });
+        (e.author, e.official) = (Some("  ".into()), true);
+        lights.keep_only(std::slice::from_ref(&e));
+        assert!(lights.read(&name).unwrap().who.is_empty());
+        e.official = false;
+        lights.keep_only(std::slice::from_ref(&e));
+        assert_eq!(lights.read(&name).unwrap().who.uploader.as_deref(), Some("Kite"));
+        e.only_for = Some(Vec::new());
+        lights.keep_only(&[e]);
+        assert!(lights.names().is_empty() && std::fs::read_dir(&dir).unwrap().next().is_none(), "nothing of it is left");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_first_start_gets_a_few_small_public_pictures_and_no_other() {
         let of = |id: u64, splats: u32, favorites: u64| {
@@ -377,7 +439,7 @@ mod tests {
 
     #[test]
     fn two_in_one_set_the_ones_that_go_first() {
-        let light = |n, sky| Light { world: String::new(), gaussians: some(n), sky };
+        let light = |n, sky| Light { world: String::new(), who: Who::default(), gaussians: some(n), sky };
         let c = both(&light(30, None), &light(20, Some(SkyMap { width: SKY as u32, rgb: vec![[0.5; 3]; SKY * SKY / 2] })));
         assert_eq!(c.gaussians.len(), 50);
         let change = c.change.as_ref().unwrap();

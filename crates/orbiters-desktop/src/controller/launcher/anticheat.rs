@@ -28,6 +28,8 @@ pub(in crate::controller) struct Guard {
     /// The next start was waited for already; it is the second try.
     passed: bool,
     again: bool,
+    /// "Quit everything" asked VRChat to close since the last start.
+    closed: bool,
 }
 
 #[cfg(test)]
@@ -170,7 +172,7 @@ impl Controller {
         let (turn, claim, again) = {
             let mut rt = self.launcher.locked();
             rt.eac.turn += 1;
-            rt.eac.held = None;
+            (rt.eac.held, rt.eac.closed) = (None, false);
             (rt.eac.turn, rt.claims_made, std::mem::take(&mut rt.eac.again))
         };
         self.publish_machine(|m| m.start_held = None);
@@ -190,6 +192,8 @@ impl Controller {
                     match following.look(&look, gap) {
                         Said::Wait => {}
                         Said::Up => return,
+                        // Closed by "Quit everything" before it was up: that is no failure to tell the person, nor to start again (60339).
+                        Said::Failed(why) if ctl.launcher.locked().eac.closed => return ctl.anticheat_failed(&machine, errand, Failure { kind: Kind::Cancelled, ..why }, claim, again),
                         Said::Failed(why) => return ctl.anticheat_failed(&machine, errand, why, claim, again),
                     }
                 }
@@ -199,7 +203,11 @@ impl Controller {
 
     /// The start did not happen: it is over (Play is free at once), said, and made once more where waiting is all it needs.
     fn anticheat_failed(self: &Shared, machine: &Arc<dyn Machine>, errand: Errand, why: Failure, claim: u64, again: bool) {
-        orbiters_core::log_warn!("VRChat did not start: {kind} {code} {words}", kind = orbiters_core::app_log::Word(why.kind.word()), code = why.code.unwrap_or(0), words = orbiters_core::app_log::Word(orbiters_core::anticheat::known_words(&why.words))); // i18n: not shown (the log)
+        if why.kind == Kind::Cancelled {
+            orbiters_core::log_info!("VRChat did not start: cancelled by the person"); // i18n: not shown (the log)
+        } else {
+            orbiters_core::log_warn!("VRChat did not start: {kind} {code} {words}", kind = orbiters_core::app_log::Word(why.kind.word()), code = why.code.unwrap_or(0), words = orbiters_core::app_log::Word(orbiters_core::anticheat::known_words(&why.words))); // i18n: not shown (the log)
+        }
         *self.launcher_started.locked() = None;
         self.launcher_unclaim(claim);
         {
@@ -235,6 +243,12 @@ impl Controller {
         };
         self.anticheat_forget();
         Some(self.launcher_run(Errand { pressed: carry::is_pressed(), ..errand }))
+    }
+
+    /// "Quit everything" asks VRChat to close.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub(in crate::controller) fn anticheat_closed(&self) {
+        self.launcher.locked().eac.closed = true;
     }
 
     /// "Cancel", or the card put away: nothing starts by itself any more.

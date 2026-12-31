@@ -460,6 +460,9 @@ impl Controller {
                 // Identified at the confirmation, from the system itself (never the app's view, which can be late).
                 let targets = targets(&here.processes()).only(selection);
                 let mut told = |state: State| {
+                    if state == State::ClosingVrchat {
+                        ctl.anticheat_closed();
+                    }
                     ctl.update(|s| s.quit_all.state = state);
                 };
                 run_cancellable(&here, &targets, &mut told, (VRCHAT_WAIT, STEAMVR_WAIT), GRACE, &GATE)

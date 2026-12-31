@@ -5223,3 +5223,22 @@ fn a_start_waits_for_the_driver_of_the_vrchat_just_quit() {
     c.launcher_run(Errand::plain(LaunchMode::Desktop, None));
     assert_eq!(other.started.lock().unwrap().len(), 1);
 }
+
+/// 60339: "Quit everything" while VRChat is still starting. The start is over, with no failure told and nothing started again by itself.
+#[test]
+fn a_start_ended_by_quit_everything_is_no_failure() {
+    use orbiters_core::anticheat::{Driver, Logged, Look};
+    let machine = Arc::new(Pretend { installed: true, ..Default::default() });
+    let c = controller(machine.clone());
+    *machine.eac.lock().unwrap() = Some(Look { launcher: true, ..Default::default() });
+    let there: Arc<dyn Machine> = machine.clone();
+    *c.launcher_started.lock().unwrap() = Some(Instant::now());
+    c.anticheat_follow(&there, Errand::plain(LaunchMode::Desktop, None), orbiters_core::visited::now() as i64, vec![]);
+    c.anticheat_closed();
+    let ended = Logged { opened: orbiters_core::visited::now() as i64 + 5, finished: Some((206, "EAC unload timeout".into())) };
+    *machine.eac.lock().unwrap() = Some(Look { logged: Some(ended), driver: Driver::Loaded, ..Default::default() });
+    eventually_so(|| c.launcher_started.lock().unwrap().is_none());
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(c.view().launcher.start_held, None, "nothing is said to have failed");
+    assert!(machine.started.lock().unwrap().is_empty(), "and it does not start again");
+}

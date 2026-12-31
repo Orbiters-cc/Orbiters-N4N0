@@ -54,6 +54,11 @@ impl Face {
     }
 }
 
+/// Windows' refusal of `call`: `shown` as before, the call and its code to the log.
+fn refused(call: &'static str, e: &windows::core::Error, shown: String) -> anyhow::Error {
+    orbiters_core::app_log::fault(call, Some(e.code().0.into()), shown)
+}
+
 /// The render thread's side: where the faces' textures are made.
 pub struct RenderSide {
     d3d12: ID3D12Device,
@@ -84,7 +89,7 @@ impl RenderSide {
     pub fn fresh_of(&self, device: &wgpu::Device, size: [u32; 2]) -> anyhow::Result<(wgpu::Texture, Face)> {
         let (resource, face) = if self.plain.get() {
             self.plain(size).or_else(|e| {
-                log_warn!("3D view: no textures SteamVR reads itself, it copies them: {e}", e = format!("{e:#}"));
+                log_warn!("3D view: no textures SteamVR reads itself, it copies them: {e:#}", e = e);
                 self.plain.set(false);
                 self.opened(size)
             })
@@ -163,13 +168,13 @@ impl RenderSide {
         };
         let mut texture = None;
         // SAFETY: a valid description and out parameter; a device's textures may be made on any thread.
-        unsafe { self.d3d11.CreateTexture2D(&desc, None, Some(&mut texture)) }.map_err(|e| anyhow!("{}", tr!("a shared face texture: {error}", error = e)))?;
+        unsafe { self.d3d11.CreateTexture2D(&desc, None, Some(&mut texture)) }.map_err(|e| refused("CreateTexture2D", &e, tr!("a shared face texture: {error}", error = e)))?;
         let texture: ID3D11Texture2D = texture.with_context(|| tr("no shared face texture"))?;
         // SAFETY: plain queries of a live texture.
-        let handle = unsafe { texture.cast::<IDXGIResource>().and_then(|r| r.GetSharedHandle()) }.map_err(|e| anyhow!("{}", tr!("sharing a face texture: {error}", error = e)))?;
+        let handle = unsafe { texture.cast::<IDXGIResource>().and_then(|r| r.GetSharedHandle()) }.map_err(|e| refused("GetSharedHandle", &e, tr!("sharing a face texture: {error}", error = e)))?;
         let mut resource: Option<ID3D12Resource> = None;
         // SAFETY: the handle of a live shared texture on this device's adapter, which the opened resource keeps.
-        unsafe { self.d3d12.OpenSharedHandle(handle, &mut resource) }.map_err(|e| anyhow!("{}", tr!("opening a face texture: {error}", error = e)))?;
+        unsafe { self.d3d12.OpenSharedHandle(handle, &mut resource) }.map_err(|e| refused("OpenSharedHandle", &e, tr!("opening a face texture: {error}", error = e)))?;
         let resource = resource.with_context(|| tr("no shared face texture"))?;
         // SAFETY: a plain query of a live resource.
         let flags = unsafe { resource.GetDesc() }.Flags;
@@ -199,20 +204,20 @@ impl RenderSide {
             Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
             Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS,
         };
-        let device1: ID3D11Device1 = self.d3d11.cast().map_err(|e| anyhow!("{e}"))?;
+        let device1: ID3D11Device1 = self.d3d11.cast()?;
         let mut resource: Option<ID3D12Resource> = None;
         // SAFETY: valid descriptions; the out parameter is an Option of the asked interface.
         unsafe { self.d3d12.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_SHARED, &desc, D3D12_RESOURCE_STATE_COMMON, None, &mut resource) }
-            .map_err(|e| anyhow!("{}", tr!("a shared face texture: {error}", error = e)))?;
+            .map_err(|e| refused("CreateCommittedResource", &e, tr!("a shared face texture: {error}", error = e)))?;
         let resource = resource.with_context(|| tr("no shared face texture"))?;
         // SAFETY: a shared resource of this device; its handle is ours to close, once opened.
         let texture = unsafe {
-            let handle = self.d3d12.CreateSharedHandle(&resource, None, SHARED_ACCESS, PCWSTR::null()).map_err(|e| anyhow!("{}", tr!("sharing a face texture: {error}", error = e)))?;
+            let handle = self.d3d12.CreateSharedHandle(&resource, None, SHARED_ACCESS, PCWSTR::null()).map_err(|e| refused("CreateSharedHandle", &e, tr!("sharing a face texture: {error}", error = e)))?;
             let opened = device1.OpenSharedResource1::<ID3D11Texture2D>(handle);
             let _ = CloseHandle(handle);
             opened
         }
-        .map_err(|e| anyhow!("{}", tr!("opening a face texture: {error}", error = e)))?;
+        .map_err(|e| refused("OpenSharedResource1", &e, tr!("opening a face texture: {error}", error = e)))?;
         Ok((resource, Face { texture, shared: None, width: width / 2 }))
     }
 }

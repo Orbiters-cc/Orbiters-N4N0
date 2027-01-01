@@ -212,10 +212,13 @@ impl Holds {
         use windows::Win32::System::Diagnostics::Debug::{ContinueDebugEvent, DebugActiveProcess, DebugSetProcessKillOnExit, WaitForDebugEvent, DEBUG_EVENT, EXIT_PROCESS_DEBUG_EVENT};
         let (held, over) = (std::sync::Arc::new(AtomicBool::new(false)), std::sync::Arc::new(AtomicBool::new(false)));
         let (holds, lets_go) = (held.clone(), over.clone());
+        // (held before the caller closes it: one that ends already lets nobody hold it)
+        let (is_held, holding) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
             // SAFETY: the debugger of a process this test's app started; every event is answered on the thread that asked for it.
             unsafe {
                 DebugActiveProcess(pid).unwrap();
+                is_held.send(()).unwrap();
                 let _ = DebugSetProcessKillOnExit(false);
                 let mut event = DEBUG_EVENT::default();
                 while WaitForDebugEvent(&mut event, 60_000).is_ok() {
@@ -233,6 +236,7 @@ impl Holds {
                 }
             }
         });
+        holding.recv().unwrap();
         Self { held, over, thread: Some(thread) }
     }
 
@@ -508,7 +512,7 @@ fn comes(run: &Run) -> isize {
 #[test]
 #[ignore = "runs the built programs on an idle computer: see the module's note"]
 fn a_new_window_that_opens_behind_another_comes_before_it() {
-    let run = Run::alone();
+    let run = Run::alone(&["--hidden"]);
     assert!(until(Duration::from_secs(60), || log(&run).contains("ready")), "the service runs: {}", log(&run));
     let cover = Cover::new();
     run.start_again(&["--page", "home"]);
@@ -521,11 +525,28 @@ fn a_new_window_that_opens_behind_another_comes_before_it() {
     assert!(until(Duration::from_secs(5), || run.lines("the window stands") == 1), "{}", log(&run));
 }
 
+/// The same for the app opened with nothing of it there ("it loads, then nothing"): its first window is as much asked for.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn the_first_window_of_the_app_comes_before_what_fills_the_screen() {
+    // (before the window is: that takes the app half a second)
+    let run = Run::alone(&["--page", "home"]);
+    let cover = Cover::new();
+    let at = cover.stays_until(|| {
+        let at = comes(&run);
+        std::thread::sleep(Duration::from_millis(400));
+        at
+    });
+    assert!(until(Duration::from_secs(5), || cover.is_behind(at)), "it stays behind: {}", log(&run));
+    assert!(until(Duration::from_secs(5), || run.lines("the window stands") == 1), "{}", log(&run));
+    assert_eq!(run.lines("the start of the app asks for the window: one was started with it"), 1, "{}", log(&run));
+}
+
 /// The window is asked for again and again until it is seen: one that was up and that the person puts in the taskbar right away stays there.
 #[test]
 #[ignore = "runs the built programs on an idle computer: see the module's note"]
 fn a_window_put_in_the_taskbar_right_after_it_came_stays_there() {
-    let run = Run::alone();
+    let run = Run::alone(&["--hidden"]);
     assert!(until(Duration::from_secs(60), || log(&run).contains("ready")), "the service runs: {}", log(&run));
     let minimized = |at: isize| {
         let at = HWND(at as *mut _);

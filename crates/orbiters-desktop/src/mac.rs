@@ -183,7 +183,7 @@ pub fn run_service(service: Arc<Service>) -> anyhow::Result<()> {
 /// A click on one of the app's notifications (`system_notice::mac`): the window, in front.
 fn open_window() {
     if let Some(service) = SERVICE.get() {
-        service.show_window();
+        service.show_window_for(crate::service::Asks::Notification);
     }
 }
 

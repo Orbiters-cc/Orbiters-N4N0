@@ -106,6 +106,7 @@ pub fn stage(stage: &'static str) {
     if OVER.load(Ordering::Relaxed) {
         return;
     }
+    outside::stage(stage);
     let now = SystemTime::now();
     let (own, me) = (own_work(), std::thread::current().id());
     let slow = {
@@ -422,6 +423,114 @@ const STAGES_A_LINE: usize = 6;
 /// `main 14.2, linked 22.0, …`
 fn said(stages: &[(&'static str, Duration)]) -> String {
     stages.iter().map(|(s, d)| format!("{s} {:.1}", d.as_secs_f64() * 1000.0)).collect::<Vec<_>>().join(", ")
+}
+
+/// How far this process came, where another can read it that hears nothing of it (batch 1323): a window that never linked said nothing, and
+/// whether anything of its own had run at all was not known (60317, 60388). Two words in the memory of the session, under the process's
+/// number; nothing of it is a file, and it is gone with the process.
+pub mod outside {
+    /// A word's room, its end included.
+    const WORD: usize = 32;
+
+    #[cfg(windows)]
+    mod win {
+        use super::WORD;
+        use std::sync::atomic::{AtomicPtr, Ordering};
+        use windows::core::HSTRING;
+        use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows::Win32::System::Memory::{CreateFileMappingW, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile, FILE_MAP_READ, FILE_MAP_WRITE, PAGE_READWRITE};
+
+        static SHOWN: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+
+        fn name(pid: u32) -> HSTRING {
+            HSTRING::from(format!("Local\\OrbitersStart-{pid}"))
+        }
+
+        pub fn show() {
+            // SAFETY: memory of Windows' own paging file, as large as said; the mapping and its view are kept until the process ends.
+            unsafe {
+                let Ok(mapping) = CreateFileMappingW(INVALID_HANDLE_VALUE, None, PAGE_READWRITE, 0, 2 * WORD as u32, &name(std::process::id())) else { return };
+                let view = MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, 2 * WORD);
+                SHOWN.store(view.Value.cast(), Ordering::Release);
+            }
+        }
+
+        pub fn write(at: usize, word: &str) {
+            let shown = SHOWN.load(Ordering::Acquire);
+            if shown.is_null() {
+                return;
+            }
+            let mut text = [0u8; WORD];
+            let n = word.len().min(WORD - 1);
+            text[..n].copy_from_slice(&word.as_bytes()[..n]);
+            // SAFETY: a view of two words, `at` is one of them; who reads half a word of it takes it for none it knows.
+            unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), shown.add(at * WORD), WORD) };
+        }
+
+        pub fn of(pid: u32) -> Option<[String; 2]> {
+            let mut text = [0u8; 2 * WORD];
+            // SAFETY: another process's mapping of the size asked for (or none), copied out and closed.
+            unsafe {
+                let mapping = OpenFileMappingW(FILE_MAP_READ.0, false, &name(pid)).ok()?;
+                let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, text.len());
+                let read = !view.Value.is_null();
+                if read {
+                    std::ptr::copy_nonoverlapping(view.Value.cast(), text.as_mut_ptr(), text.len());
+                    let _ = UnmapViewOfFile(view);
+                }
+                let _ = CloseHandle(mapping);
+                read.then_some(())?;
+            }
+            let word = |of: &[u8]| String::from_utf8_lossy(of.split(|b| *b == 0).next().unwrap_or_default()).into_owned();
+            Some([word(&text[..WORD]), word(&text[WORD..])])
+        }
+    }
+
+    /// From now on this process says how far it is.
+    #[cfg(windows)]
+    pub use win::show;
+
+    pub(super) fn stage(stage: &str) {
+        #[cfg(windows)]
+        win::write(0, stage);
+        #[cfg(not(windows))]
+        let _ = (stage, WORD);
+    }
+
+    /// How far its link to the service is.
+    pub fn link(said: &str) {
+        #[cfg(windows)]
+        win::write(1, said);
+        #[cfg(not(windows))]
+        let _ = said;
+    }
+
+    /// The last stage of the start of the process `pid`, and how far its link is; none: nothing of its own has run yet, or it says nothing.
+    pub fn of(pid: u32) -> Option<[String; 2]> {
+        #[cfg(windows)]
+        return win::of(pid);
+        #[cfg(not(windows))]
+        {
+            let _ = pid;
+            None
+        }
+    }
+
+    #[cfg(all(test, windows))]
+    #[test]
+    fn another_process_reads_how_far_this_one_is() {
+        let me = std::process::id();
+        assert_eq!(of(me), None, "it has not said that it says");
+        show();
+        link("asks for its link");
+        stage("main");
+        stage("a word far longer than any of a start's stages is");
+        let [stage, link] = of(me).unwrap();
+        assert_eq!((stage.len(), link.as_str()), (WORD - 1, "asks for its link"));
+        super::outside::stage("log");
+        assert_eq!(of(me).unwrap()[0], "log", "nothing of the longer one is left");
+        assert_eq!(of(0xFFFF_FFF1), None);
+    }
 }
 
 #[cfg(test)]

@@ -157,8 +157,9 @@ pub enum Verdict {
     End(Why),
 }
 
-/// A window's process that has not linked after this long is not going to.
-const LINKS_WITHIN: Duration = Duration::from_secs(60);
+/// A window's process that has not linked after this long is not going to: its link is the first thing it does ([`crate::window::link_first`]),
+/// so that all it had to do until then is to be read. The longest seen, on the slowest disks: 7.4 s.
+const LINKS_WITHIN: Duration = Duration::from_secs(45);
 /// A window that closes has this long to be gone (its own state is saved within: `ipc::leave_soon`).
 const LEAVES_WITHIN: Duration = Duration::from_secs(4);
 /// A thread that was not given the processor for this long waits for what does not come (a disk that wakes answers in less).
@@ -634,7 +635,7 @@ pub fn may_go_wrong() -> bool {
 }
 
 /// A development build's window made to go wrong: `ORBITERS_TEST_WINDOW=<file>`, whose word says how, and a number after it how many windows
-/// do, one after the other (one, without). Each takes one, so that the next windows are well: `fail` (it ends), `card` (it ends, unless it
+/// do, one after the other (one, without). Each takes one, so that the next windows are well: `stopped` (none of it runs), `fail` (it ends), `card` (it ends, unless it
 /// draws without the graphics card), `silent` (it never links), `start` (its start stops), `small` (minimized before its first frame), `turn`
 /// and `leave` (stuck before a frame, and as it closes); `app`: the whole app ends as it starts. A release build never reads it.
 pub fn test_word(word: &str) -> bool {
@@ -700,7 +701,7 @@ mod tests {
         assert_eq!(said(40, &start(40, 9)), Verdict::Wait, "something of it worked 9 s ago: 12 s of one step were seen on a busy computer");
         assert_eq!(said(45, &start(45, 0)), Verdict::End(Why::Start));
         assert_eq!(said(9, &Stands { drew: true, ..start(9, 9) }), Verdict::Wait);
-        assert!(!never_links(S(14), S(14)) && never_links(S(15), S(10)) && !never_links(S(59), S(9)) && never_links(S(60), S(0)));
+        assert!(!never_links(S(14), S(14)) && never_links(S(15), S(10)) && !never_links(S(44), S(9)) && never_links(S(45), S(0)));
     }
 
     /// 60098 to 60104: a window that is refused a surface at every try is not looked at for 90 s; one that had drawn keeps its last frame

@@ -319,16 +319,16 @@ fn when_no_window_opens_a_message_box_says_so_and_tries_again() {
     let run = started();
     let service = run.service.id();
     let told = || message_box(service);
-    word(&run, "fail 6");
+    word(&run, "fail 99");
     run.ask("--show");
     assert!(until(Duration::from_secs(30), || told().is_some()), "nothing is said: {}", log(&run));
     let (first, text) = told().unwrap();
     assert!(text.starts_with("The window of Orbiters - N4N0 could not open.") && text.contains("Restart this computer."), "{text}");
     assert!(window(&run).is_none(), "nothing goes on behind it");
-    // Opened again: three more that fail, and one box again, not two.
+    // Opened again: the others fail as well, and one box again, not two. (A window that fails at once may be over before the box is, and is one more.)
     run.ask("--show");
     assert!(until(Duration::from_secs(30), || told().is_some_and(|(hwnd, _)| hwnd != first)), "{}", log(&run));
-    assert!(!run.root.join("window-word").exists(), "six windows ended");
+    std::fs::remove_file(run.root.join("window-word")).unwrap();
     press(told().unwrap().0, 4); // IDRETRY
     another_comes(&run, None, Duration::from_secs(30));
     assert!(told().is_none());
@@ -386,5 +386,183 @@ fn a_window_that_is_well_stays_and_comes_back() {
     }
     std::thread::sleep(Duration::from_secs(15));
     assert_eq!(window(&run), Some(pid), "the same window: {}", log(&run));
+    assert!(!log(&run).contains("did not come up"), "{}", log(&run));
+}
+
+/// The program this run's service starts its window from ([`Layout::Own`]).
+fn program(run: &Run) -> PathBuf {
+    run.root.join("Programs").join("Orbiters - N4N0").join(format!("orbiters-desktop{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// 60388: an antivirus looks at the program of the window, and Windows is at its start for as long as that takes. Nothing was on screen
+/// meanwhile, and no line in the log; now it is said after 5 s, the app goes on, and the window comes as soon as it can.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn while_windows_is_held_at_the_windows_program_it_is_said_and_the_window_comes_after() {
+    let run = Run::start(Layout::Own, None);
+    assert!(until(Duration::from_secs(60), || log(&run).contains("ready")), "the service runs: {}", log(&run));
+    let held = crate::children::tests::HeldFile::new(&program(&run));
+    run.ask("--show");
+    assert!(until(Duration::from_secs(10), || held.is_waited_for()), "its start is held (precondition)");
+    let said = until(Duration::from_secs(12), || log(&run).contains("a notice says that it is being opened"));
+    drop(held);
+    assert!(said, "nothing is said: {}", log(&run));
+    let freed = Instant::now();
+    assert!(until(Duration::from_secs(20), || window(&run).and_then(hwnd).is_some()), "no window: {:?}\n{}", tree(run.service.id()), log(&run));
+    eprintln!("a window {:?} after its program was free", freed.elapsed());
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(log(&run).contains("ms to start the window's program") && !log(&run).contains("did not come up"), "{}", log(&run));
+}
+
+/// The same as the app is opened: the rest of it was held with it, its tray too, and it could not quit.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn an_app_whose_window_is_held_starts_all_the_same_and_quits() {
+    // Held from where the folder of the captures is made, just before the window is started: the program's own start reads its file as well.
+    let held_at_its_window = || {
+        let run = Run::start_as(Layout::Own, None, &["--page", "home"]);
+        let begun = Instant::now();
+        while !run.root.join("documents").join("Sessions").is_dir() && begun.elapsed() < Duration::from_secs(60) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let held = crate::children::tests::HeldFile::new(&program(&run));
+        let it_is = until(Duration::from_secs(4), || held.is_waited_for()) && window(&run).is_none();
+        it_is.then_some((run, held))
+    };
+    let (mut run, held) = (0..5).find_map(|_| held_at_its_window()).expect("its window's start is held (precondition)");
+    let ready = until(Duration::from_secs(20), || log(&run).contains("ready"));
+    let quit = ready && {
+        run.ask("--quit");
+        // (Windows keeps the process until it is done with the start that its thread is in: nothing of the app runs any more)
+        let service = &mut run.service;
+        until(Duration::from_secs(12), || crate::children::ended(service).is_some())
+    };
+    drop(held);
+    assert!(ready, "the app waits for its window: {}", log(&run));
+    assert!(log(&run).contains("Windows is still at the start of the window's program"), "it was its window that was held (precondition): {}", log(&run));
+    assert!(quit, "it does not quit: {}", log(&run));
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(tree(run.service.id()).is_empty(), "nothing of it comes after");
+}
+
+/// An antivirus has the program for itself for some seconds: Windows refuses its start. Three were refused within a second, and the person was
+/// told to restart the computer.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn a_window_whose_program_is_in_use_opens_once_it_is_free() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let run = Run::start(Layout::Own, None);
+    assert!(until(Duration::from_secs(60), || log(&run).contains("ready")), "the service runs: {}", log(&run));
+    let for_itself = std::fs::File::options().read(true).share_mode(0).open(program(&run)).unwrap();
+    run.ask("--show");
+    std::thread::sleep(Duration::from_secs(4));
+    let told = message_box(run.service.id()).is_some();
+    drop(for_itself);
+    assert!(!told && !log(&run).contains("no window came up"), "{}", log(&run));
+    assert!(until(Duration::from_secs(20), || window(&run).and_then(hwnd).is_some()), "no window: {}", log(&run));
+}
+
+/// 60317, 60388, 60389: a window's process that never linked, looked at for 60 s, and nothing was known of it. Another one comes, and the line
+/// says how far the first came.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn a_window_of_which_nothing_runs_is_replaced_and_told() {
+    let run = started();
+    word(&run, "stopped");
+    run.ask("--show");
+    assert!(until(Duration::from_secs(30), || window(&run).is_some()), "it starts");
+    let old = window(&run);
+    another_comes(&run, old, Duration::from_secs(30));
+    let said = log(&run);
+    assert!(said.contains("never linked, nothing of its own has run"), "{said}");
+    // And what was before it, for whoever reads the report.
+    assert!(said.contains("before it: no window and no desktop avatar of this run had ended"), "{said}");
+}
+
+/// A file the window reads before it linked was held: it never linked. What Home showed last is not worth a window.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn a_file_of_homes_that_is_held_does_not_hold_the_window() {
+    let run = started();
+    let file = run.root.join("cache").join("home-seen.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "{}").unwrap();
+    let held = crate::children::tests::HeldFile::new(&file);
+    run.ask("--show");
+    assert!(until(Duration::from_secs(20), || held.is_waited_for()), "it reads it (precondition): {}", log(&run));
+    let asked = Instant::now();
+    assert!(until(Duration::from_secs(12), || window(&run).and_then(hwnd).is_some() && log(&run).contains("presented")), "held: {}", log(&run));
+    eprintln!("a window {:?} after it read that file", asked.elapsed());
+    std::thread::sleep(Duration::from_secs(14));
+    drop(held);
+    assert!(!log(&run).contains("did not come up"), "{}", log(&run));
+}
+
+/// A window that closed is in the log with how long Windows held it, and once more before one that does not come up.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn how_long_the_last_window_was_held_is_in_the_trail_of_one_that_does_not_come_up() {
+    let run = started();
+    let old = opened(&run);
+    let holds = Holds::the(old);
+    // SAFETY: posted to a window of the process this test started.
+    unsafe { PostMessageW(hwnd(old), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
+    assert!(until(Duration::from_secs(10), || holds.has_it()), "it closes");
+    std::thread::sleep(Duration::from_secs(3));
+    drop(holds);
+    assert!(until(Duration::from_secs(5), || log(&run).contains("was held by Windows for")), "{}", log(&run));
+    word(&run, "stopped");
+    run.ask("--show");
+    assert!(until(Duration::from_secs(30), || log(&run).contains("did not come up")), "{}", log(&run));
+    let said = log(&run);
+    let held = said.lines().find(|l| l.contains("before it: a window ended")).unwrap_or_else(|| panic!("{said}"));
+    let ms: u64 = held.rsplit("held by Windows for ").next().and_then(|l| l.split(' ').next()).and_then(|n| n.parse().ok()).unwrap_or_else(|| panic!("{held}"));
+    assert!((2500..9000).contains(&ms), "{held}");
+}
+
+/// Each of the small files that the window's own thread reads before its first picture, held: every window waited for it, and after 50 s the
+/// person was told that none could open. They are a help, and done without.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn no_file_of_its_own_that_is_held_keeps_the_window_from_coming() {
+    let run = started();
+    let close = || {
+        let pid = window(&run).unwrap();
+        // SAFETY: posted to a window of the process this test started.
+        unsafe { PostMessageW(hwnd(pid), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
+        assert!(until(Duration::from_secs(10), || window(&run).is_none()), "it closes");
+    };
+    opened(&run);
+    close();
+    let (config, cache) = (run.root.join("config"), run.root.join("cache"));
+    let mut files: Vec<PathBuf> = [config.join("window-place.json"), cache.join("gpus.json"), cache.join("where.json"), cache.join("home-seen.json")].into_iter().filter(|f| f.is_file()).collect();
+    files.extend(files_of(&cache.join("shaders")).into_iter().filter(|f| f.extension().is_some_and(|e| e == "dxbc")).take(3));
+    assert!(files.len() >= 5, "they are there (precondition): {files:?}");
+    let mut waited = 0;
+    // (the person's own place for it, which is not where a window opens that does not know it)
+    let mut place: serde_json::Value = serde_json::from_slice(&std::fs::read(&files[0]).unwrap()).unwrap();
+    for side in ["left", "right"] {
+        place["rect"][side] = (place["rect"][side].as_i64().unwrap() + 40).into();
+    }
+    std::fs::write(&files[0], place.to_string()).unwrap();
+    for file in &files {
+        let pictures = log(&run).matches(" presented ").count();
+        let held = crate::children::tests::HeldFile::new(file);
+        run.ask("--show");
+        let begun = Instant::now();
+        let came = until(Duration::from_secs(9), || log(&run).matches(" presented ").count() > pictures);
+        let took = begun.elapsed();
+        waited += usize::from(held.is_waited_for());
+        drop(held);
+        assert!(came, "{} held the window: {}", file.display(), log(&run));
+        eprintln!("held {}: a window after {took:?}", file.file_name().unwrap().to_string_lossy());
+        std::thread::sleep(Duration::from_secs(2));
+        close();
+        if file == &files[0] {
+            let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+            assert_eq!(kept, place, "where the person left it is not lost");
+        }
+    }
+    assert!(waited >= 4, "they are read (precondition): {waited} of {}", files.len());
     assert!(!log(&run).contains("did not come up"), "{}", log(&run));
 }

@@ -258,6 +258,44 @@ pub(crate) mod stack {
         "vcruntime140.dll", "d3d11.dll", "d3d12.dll", "d3d12core.dll", "dxgi.dll", "dxcore.dll", "d3dcompiler_47.dll", "directxdatabasehelper.dll", "nvwgf2umx.dll", "nvldumdx.dll", "nvapi64.dll",
         "amdxx64.dll", "amdxc64.dll", "igd10iumd64.dll", "igd12umd64.dll", "vrclient_x64.dll", "openvr_api.dll",
     ];
+    /// The module `name`, as a report names it: one of [`NAMED`], ours, or "other".
+    fn module(name: &str, ours: Option<&str>) -> &'static str {
+        let name = name.to_ascii_lowercase();
+        if ours == Some(name.as_str()) {
+            return "app"; // i18n: not shown (the log)
+        }
+        NAMED.iter().find(|n| **n == name).map_or("other", |n| n.trim_end_matches(".dll")) // i18n: not shown (the log)
+    }
+
+    /// How many modules the process `pid` has loaded so far, and the last of them: what a process waits in that has not come to its first line
+    /// (a program that puts itself into others, an antivirus at a file of Windows').
+    pub(crate) fn loaded_by(pid: u32) -> (usize, &'static str) {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn K32EnumProcessModules(process: HANDLE, modules: *mut HMODULE, size: u32, needed: *mut u32) -> i32;
+            fn K32GetModuleBaseNameW(process: HANDLE, module: HMODULE, name: *mut u16, size: u32) -> u32;
+        }
+        let ours = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()));
+        // SAFETY: a process opened to be read, closed at once; each list and its size are of this frame.
+        unsafe {
+            let Ok(process) = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid) else { return (0, "not known") }; // i18n: not shown (the log)
+            let (mut modules, mut needed, mut name) = ([HMODULE::default(); 512], 0u32, [0u16; 260]);
+            let listed = K32EnumProcessModules(process, modules.as_mut_ptr(), size_of_val(&modules) as u32, &mut needed) != 0;
+            let n = if listed { (needed as usize / size_of::<HMODULE>()).min(modules.len()) } else { 0 };
+            let last = match n {
+                0 => "not known", // i18n: not shown (the log)
+                n => {
+                    let len = K32GetModuleBaseNameW(process, modules[n - 1], name.as_mut_ptr(), name.len() as u32) as usize;
+                    module(&String::from_utf16_lossy(&name[..len.min(name.len())]), ours.as_deref())
+                }
+            };
+            let _ = CloseHandle(process);
+            (n, last)
+        }
+    }
+
     /// Calls said in a report: past these it is the loop's own way in.
     const SAID: usize = 24;
 
@@ -274,13 +312,9 @@ pub(crate) mod stack {
 
     fn reported(call: &str, ours: Option<&str>) -> String {
         let (module, offset) = call.rsplit_once('+').unwrap_or((call, ""));
-        let module = module.to_ascii_lowercase();
-        if ours == Some(module.as_str()) {
-            return format!("app+{offset}"); // i18n: not shown (the log)
-        }
-        match NAMED.iter().find(|n| **n == module) {
-            Some(name) => format!("{}+{offset}", name.trim_end_matches(".dll")),
-            None => "other".into(), // i18n: not shown (the log)
+        match self::module(module, ours) {
+            "other" => "other".into(), // i18n: not shown (the log)
+            known => format!("{known}+{offset}"),
         }
     }
 

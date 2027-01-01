@@ -350,15 +350,18 @@ impl Seen {
     }
 
     fn load() -> Vec<Seen> {
-        std::fs::read(Self::file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        // (in a moment, or as at a first start: the window waits for it)
+        orbiters_core::at_hand::read(Self::file()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
     }
 
     fn keep(seen: &[Seen]) {
         if Self::load() != seen {
             if let Ok(json) = serde_json::to_vec(seen) {
                 let file = Self::file();
-                let _ = std::fs::create_dir_all(file.parent().unwrap_or(std::path::Path::new(".")));
-                let _ = std::fs::write(file, json);
+                let _ = orbiters_core::at_hand::within(move || {
+                    let _ = std::fs::create_dir_all(file.parent().unwrap_or(std::path::Path::new(".")));
+                    std::fs::write(file, json)
+                });
             }
         }
     }

@@ -231,11 +231,28 @@ fn file() -> std::path::PathBuf {
 
 /// The place kept, if any.
 pub fn load() -> Option<Placement> {
-    serde_json::from_slice(&std::fs::read(file()).ok()?).ok()
+    // (in a moment, or as by default: the window waits for it)
+    let read = orbiters_core::at_hand::within(|| std::fs::read(file()).ok());
+    if read.is_none() {
+        NOT_READ.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    serde_json::from_slice(&read??).ok()
 }
+
+/// The file did not answer: the window is where it opens by default, and that is not where the person left it.
+static NOT_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Keeps `placement` (best effort: the next start opens as by default without it).
 pub fn save(placement: &Placement) -> bool {
+    // (the first place of a window that was put nowhere: what is kept stays, until the person moves it)
+    if NOT_READ.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    let placement = *placement;
+    orbiters_core::at_hand::within(move || keep(&placement)).unwrap_or(false)
+}
+
+fn keep(placement: &Placement) -> bool {
     let path = file();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);

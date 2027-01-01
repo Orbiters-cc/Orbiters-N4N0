@@ -16,6 +16,8 @@ for the window's start (batch 1230) and one for Linux (batch 1237), in `src/dx12
   read back (its magic and its size); a missing or damaged file is compiled again. The window's start compiled the same
   dozen shaders at every start (egui's own and the interface's glow, blur, backdrop and backgrounds): measured 200 ms of
   a 560 ms start on this computer (`scripts/start-bench.py`).
+  A file that is not read within half a second (an antivirus looks at it) is compiled again, and the folder is left alone until it
+  answers (batch 1323): one file held kept the window from opening.
 
 - `dx12::make_device_early(filter)` / `dx12::let_go_early_device()` (batch 1230 round 2): the D3D12 device of the first
   hardware adapter the filter keeps, made on a thread of its own and held until let go. D3D12 keeps one device per adapter

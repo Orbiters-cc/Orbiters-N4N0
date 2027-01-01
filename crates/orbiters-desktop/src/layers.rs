@@ -51,6 +51,8 @@ const LAYERS: &[(&str, &[&str])] = &[
         "shot_index",
         // Batch 1241: what a slow quit waited for, step by step (std and the core), told by the controller and `children`.
         "quit_times",
+        // Batch 1323: how long Windows held the last windows that ended, for the log (`children`, which starts them).
+        "last_ends",
     ]),
     // What the service does, with no interface.
     // (Batch 1203: what the uninstaller asks the app to undo in other tools, and a Mac's data removal after a quit.)

@@ -124,6 +124,24 @@ pub fn end(pid: u32) -> bool {
     APP.end(pid)
 }
 
+/// With what `child` ended, as soon as nothing of its own code runs any more ([`over`]); the inner one: none, where it was ended by a signal.
+pub fn ended(child: &mut Child) -> Option<Option<i32>> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        if let Some(code) = exit_code_of(child.as_raw_handle()) {
+            return Some(Some(code));
+        }
+    }
+    child.try_wait().ok().flatten().map(|s| s.code())
+}
+
+/// The same of the program `pid`, if this process started it; none while it runs, and of any other. Its links say nothing of that: Windows
+/// closes them only once it is gone (60607: a window that had closed was asked for an answer for 20 s).
+pub fn ended_with(pid: u32) -> Option<i32> {
+    APP.ended_with(pid)
+}
+
 /// Whether nothing of `child`'s own code runs any more. Windows can take seconds more to let go of what it held (a graphics driver's: 2 to 4 s,
 /// production 59394 and 59822): nobody waits for that.
 pub fn over(child: &mut Child) -> bool {
@@ -275,6 +293,10 @@ impl Family {
         let mut family = self.0.locked();
         family.known.retain(Known::alive);
         family.known.iter().map(|k| (k.pid, k.what)).collect()
+    }
+
+    pub fn ended_with(&self, pid: u32) -> Option<i32> {
+        self.0.locked().known.iter().find(|k| k.pid == pid).and_then(Known::exit_code)
     }
 
     pub fn end(&self, pid: u32) -> bool {
@@ -555,7 +577,7 @@ pub(crate) fn is_trial() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A program that waits a minute and leaves only when ended.
@@ -575,6 +597,68 @@ mod tests {
         };
         cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         cmd
+    }
+
+    /// A program that ended and that Windows does not let go of, as a graphics driver does it for seconds: this process is its debugger, and
+    /// looks at its end only when this is dropped.
+    #[cfg(windows)]
+    pub(crate) struct HeldAtItsEnd {
+        pub(crate) child: Child,
+        event: windows::Win32::System::Diagnostics::Debug::DEBUG_EVENT,
+    }
+
+    #[cfg(windows)]
+    impl HeldAtItsEnd {
+        /// `started`: starts the command it is given, which is a program that waits. It ends with `code`.
+        pub(crate) fn new(code: u32, started: impl FnOnce(&mut Command) -> Child) -> Self {
+            use std::os::windows::io::AsRawHandle;
+            use std::os::windows::process::CommandExt;
+            use windows::Win32::Foundation::{DBG_CONTINUE, HANDLE};
+            use windows::Win32::System::Diagnostics::Debug::{ContinueDebugEvent, WaitForDebugEvent, DEBUG_EVENT, EXIT_PROCESS_DEBUG_EVENT};
+            use windows::Win32::System::Threading::{TerminateProcess, CREATE_NO_WINDOW, DEBUG_ONLY_THIS_PROCESS};
+            let child = started(sleeper().creation_flags((CREATE_NO_WINDOW | DEBUG_ONLY_THIS_PROCESS).0));
+            let (mut event, mut told) = (DEBUG_EVENT::default(), false);
+            let begun = Instant::now();
+            loop {
+                assert!(begun.elapsed() < Duration::from_secs(30), "its end was not seen");
+                // SAFETY: the debugger's own calls, on the thread that started the program, and an end asked for by its owner's handle.
+                unsafe {
+                    if WaitForDebugEvent(&mut event, 200).is_ok() {
+                        if event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT {
+                            return Self { child, event };
+                        }
+                        let _ = ContinueDebugEvent(event.dwProcessId, event.dwThreadId, DBG_CONTINUE);
+                    } else if !std::mem::replace(&mut told, true) {
+                        TerminateProcess(HANDLE(child.as_raw_handle()), code).unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for HeldAtItsEnd {
+        fn drop(&mut self) {
+            use windows::Win32::Foundation::DBG_CONTINUE;
+            // SAFETY: as above.
+            let _ = unsafe { windows::Win32::System::Diagnostics::Debug::ContinueDebugEvent(self.event.dwProcessId, self.event.dwThreadId, DBG_CONTINUE) };
+            let _ = self.child.wait();
+        }
+    }
+
+    /// 60606, 60607: its exit code is set, and Windows has yet to let go of it.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_is_over_is_known_while_windows_still_holds_it() {
+        let family = Family::new();
+        let mut held = HeldAtItsEnd::new(7, |cmd| family.start(cmd, "test", Tie::Own).unwrap());
+        assert!(matches!(held.child.try_wait(), Ok(None)), "it is not gone");
+        assert_eq!((ended(&mut held.child), family.ended_with(held.child.id())), (Some(Some(7)), Some(7)));
+        assert!(over(&mut held.child));
+        let mut runs = family.start(&mut sleeper(), "test", Tie::Own).unwrap();
+        assert_eq!((ended(&mut runs), family.ended_with(runs.id()), family.ended_with(1)), (None, None, None));
+        runs.kill().unwrap();
+        let _ = runs.wait();
     }
 
     #[test]

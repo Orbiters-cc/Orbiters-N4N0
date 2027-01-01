@@ -83,6 +83,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 }
                 Says::Landed => ctl.buddy(BuddyWord::Landed),
                 Says::Home => ctl.buddy(BuddyWord::Home),
+                // Nothing here needs taking down one by one: what it moved is back, its window is hidden.
+                Says::Over => {
+                    #[cfg(not(test))]
+                    crate::ipc::leave_now();
+                }
                 Says::Failed(e) => fell(&ctl, e),
                 Says::Rests { at } => makes_way::say(at, ctl.clone()),
                 Says::Menu { at, stays, moved, waits } => menu::open(at, menu::Now { stays, moved, waits }, ctl.clone(), asker.clone()),
@@ -109,7 +114,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     if let Err(e) = orbiters_buddy::windows::run(how, asked, None) {
         fell(&ctl, e);
     }
-    // Nothing here needs taking down one by one: what it moved is back, its window is gone.
+    // (It did not even begin.)
     #[cfg(not(test))]
     crate::ipc::leave_now();
     #[cfg(test)]

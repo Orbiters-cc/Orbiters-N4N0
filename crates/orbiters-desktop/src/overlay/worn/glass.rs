@@ -300,7 +300,16 @@ impl Glass {
             return;
         }
         if self.parts.is_none() && !self.refused {
-            self.parts = Parts::new(overlay).map_err(|e| log_warn!("the mirror's handle: {e}", e = e)).ok(); // i18n: not shown (the log)
+            self.parts = match Parts::new(overlay) {
+                Ok(parts) => Some(parts),
+                Err(e) => {
+                    // (Full, it is no fault: other programs hold most of SteamVR's room.)
+                    if !crate::overlay::slots::is_full(&e) {
+                        log_warn!("the mirror's handle: {e}", e = e); // i18n: not shown (the log)
+                    }
+                    None
+                }
+            };
             self.refused = self.parts.is_none();
         }
         let Some(parts) = &mut self.parts else { return };

@@ -2,10 +2,10 @@
 
 | # | Asked | What there is now | Status |
 |---|---|---|---|
-| 1 | Which call ended the window when the driver suspended the graphics card, and why the loss was not seen before it | The first letter, picture or buffer written after the loss. wgpu begins its own list of commands for it then, and unwrapped the answer. It is the first thing asked of the card since, so nothing before it could know. The same in every version until now, and in wgpu 30.0.2 | ready for nightly.11 (b1325/device-suspended) |
-| 2 | A lost card never ends N4N0 | That answer is an error like any other, in our own copy of wgpu-core: whoever watches the device is told at once. So are three rarer ones (a list that cannot be ended, a wait on a lost card, its clock) | ready for nightly.11 (b1325/device-suspended) |
-| 3 | The window comes back on a new device | As before, once it knows: it opens again on its page, in a process of its own | ready for nightly.11 (b1325/device-suspended) |
-| 4 | The overlay too | The avatar in the headset comes back on a new device. Direct3D has one device for each card in a process, and none other while anything still holds the lost one. All of it is let go of first now, what rests included, and the card is asked again for up to 30 s | ready for nightly.11 (b1325/device-suspended) |
+| 1 | Which call ended the window when the driver suspended the graphics card, and why the loss was not seen before it | The first letter, picture or buffer written after the loss. wgpu begins its own list of commands for it then, and unwrapped the answer. It is the first thing asked of the card since, so nothing before it could know. The same in every version until now, and in wgpu 30.0.2 | released in 0.3.20-nightly.11 |
+| 2 | A lost card never ends N4N0 | That answer is an error like any other, in our own copy of wgpu-core: whoever watches the device is told at once. So are three rarer ones (a list that cannot be ended, a wait on a lost card, its clock) | released in 0.3.20-nightly.11 |
+| 3 | The window comes back on a new device | As before, once it knows: it opens again on its page, in a process of its own | released in 0.3.20-nightly.11 |
+| 4 | The overlay too | The avatar in the headset comes back on a new device. Direct3D has one device for each card in a process, and none other while anything still holds the lost one. All of it is let go of first now, what rests included, and the card is asked again for up to 30 s | released in 0.3.20-nightly.11 |
 
 What holds a device of the headset's card in the service, and what it does once the driver took it:
 

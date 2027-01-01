@@ -973,7 +973,7 @@ fn model_slot(loader: &mut Loader, guid: &str, k: usize, shader_names: &mut Hash
 fn pose(mesh: &ModelMesh, weights: &[f32], bones: &[i64], world: &World, renderer: [f32; 16]) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
     let mut positions = mesh.positions.clone();
     for (i, shape) in mesh.blend_shapes.iter().enumerate() {
-        let w = weights.get(i).copied().unwrap_or(shape.default_weight);
+        let w = shape.held(weights.get(i).copied().unwrap_or(shape.default_weight));
         if w.abs() < 1e-4 || shape.frames.is_empty() {
             continue;
         }

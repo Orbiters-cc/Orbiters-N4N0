@@ -86,6 +86,18 @@ pub struct BlendShape {
     pub default_weight: f32,
 }
 
+impl BlendShape {
+    /// The weight it is whole at, mostly 100. One that was made with a tool can be whole at 2 and be saved at 100.
+    pub fn whole(&self) -> f32 {
+        self.frames.last().map_or(100.0, |f| f.0)
+    }
+    /// A weight as it is drawn: between nothing and the whole shape. VRChat's tools have Unity hold them there ("Clamp BlendShapes"), whatever
+    /// the scene says: what is saved far beyond it is whole, and not a body many times too large.
+    pub fn held(&self, weight: f32) -> f32 {
+        if self.whole() > 0.0 { weight.clamp(0.0, self.whole()) } else { weight }
+    }
+}
+
 pub struct ModelMesh {
     pub name: String,
     pub positions: Vec<[f32; 3]>,

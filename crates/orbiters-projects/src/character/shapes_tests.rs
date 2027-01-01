@@ -87,6 +87,30 @@ fn what_a_face_moves_is_not_for_a_person_to_set() {
     assert!(fs::read(cache::path(&s, &Wearing::default())).unwrap() == before && !cache::path(&s, &wants(&[("Belly", 60)])).exists());
 }
 
+/// A scene can have a shape at 445 or below nothing: it is drawn as VRChat's tools have Unity draw it, and not many times too large.
+#[test]
+fn a_shape_set_beyond_its_whole_is_whole() {
+    let (_d, s) = project();
+    let file = s.project.join("Assets/Model.prefab");
+    let text = fs::read_to_string(&file).unwrap();
+    let own = "  - 0\n  - 0\n  - 25\n";
+    assert!(text.contains(own));
+    saved(&file, text.replace(own, "  - -30\n  - 0\n  - 445\n").as_bytes());
+    let whole = read(&s, &Wearing::default());
+    assert_eq!(worn(&whole), [("Hips wide", 1.), ("Long nails", 1.)]);
+    // One a tool made is whole at 2 already, and saved at 100: it moves the body as far as it was made to, by hand as well.
+    let file = s.project.join("Assets/Tri.asset");
+    let full: String = (0..NAMES.len()).map(|k| format!("    - {}\n", if k == 2 { 2 } else { 100 })).collect();
+    let text = asset(&NAMES).replace("  m_IndexBuffer: ", &format!("    fullWeights:\n{full}  m_IndexBuffer: "));
+    assert!(text.contains("fullWeights"));
+    saved(&file, text.as_bytes());
+    for wearing in [Wearing::default(), wants(&[("Hips wide", 100)])] {
+        let c = read(&s, &wearing);
+        let far = stands(&c.meshes[0]).iter().zip(stands(&whole.meshes[0])).map(|(a, b)| a.0.distance(b.0)).fold(0., f32::max);
+        assert!(far < 1e-4, "{far} too far");
+    }
+}
+
 /// What somebody chose is on the avatar as a worn one is, at the start too, beside what is kept of it without; one that has another name after
 /// an update of the avatar is as in the game, and so is one a face moves.
 #[test]

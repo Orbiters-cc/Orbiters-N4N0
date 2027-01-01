@@ -227,7 +227,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         let (mut offered, mut given) = (vec![], HashSet::new());
         let least = (all || chosen.contains_key(&k)).then(|| shapes::least(&m));
         for (i, shape) in model.blend_shapes.iter().enumerate() {
-            let weight = r.blend_weights.get(i).copied().unwrap_or(shape.default_weight) / 100.;
+            let weight = r.blend_weights.get(i).copied().unwrap_or(shape.default_weight).clamp(0., shape.whole().max(100.)) / 100.;
             let weight = if weight.is_finite() { weight } else { 0. };
             let does = least.is_some_and(|least| shapes::does(shape, least));
             if all && !moved(k, i, &shape.name) {
@@ -555,7 +555,8 @@ pub(super) fn offsets(shape: &scene::model::BlendShape, weight: f32, m: &Mesh) -
     if shape.frames.is_empty() {
         return vec![];
     }
-    let at = if weight == 0. { 100. } else { weight * 100. };
+    let wanted = if weight == 0. { 100. } else { weight * 100. };
+    let at = shape.held(wanted);
     let upper = shape.frames.partition_point(|f| f.0 < at).min(shape.frames.len() - 1);
     let hi = &shape.frames[upper];
     let lo = upper.checked_sub(1).map(|i| &shape.frames[i]);
@@ -566,7 +567,7 @@ pub(super) fn offsets(shape: &scene::model::BlendShape, weight: f32, m: &Mesh) -
         if let Some(frame) = frame {
             for &(v, d) in &frame.1 {
                 if (v as usize) < m.positions.len() {
-                    *delta.entry(v).or_insert(Vec3::ZERO) += Vec3::from(d) * (100. * k / at);
+                    *delta.entry(v).or_insert(Vec3::ZERO) += Vec3::from(d) * (100. * k / wanted);
                 }
             }
         }

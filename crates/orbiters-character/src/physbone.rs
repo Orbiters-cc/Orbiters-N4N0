@@ -66,10 +66,12 @@ pub struct PhysBoneChain {
     meets: Option<Meets>,
     calm: Calm,
 }
-/// What a chain does not go through where it has no collider for it: the ground and the avatar itself.
+/// What a chain does not go through where it has no collider for it: the ground, the avatar itself, and what an animation puts there.
 #[derive(Clone, Debug)]
 struct Meets {
+    unit: f32,
     ground: f32,
+    block: Option<crate::tail::Block>,
     /// Of every link, metres.
     thick: Vec<f32>,
     /// The avatar's own trunk and legs, metres.
@@ -87,6 +89,10 @@ impl Meets {
                     tip += c.out(tip, thick * 0.55).unwrap_or(Vec3::ZERO);
                 }
             }
+            if let Some(b) = &self.block {
+                let (off, way) = b.off(tip / self.unit);
+                tip += way * (thick - off * self.unit).max(0.0);
+            }
             tip.y = tip.y.max(self.ground + thick);
             dir = (tip - start).try_normalize().unwrap_or(dir);
         }
@@ -94,12 +100,12 @@ impl Meets {
     }
 }
 impl PhysBoneChain {
-    /// It lies on the ground at this height and goes round this body. `unit`: a hip height, metres;
+    /// It lies on the ground at this height and on this block, and goes round this body. `unit`: a hip height, metres;
     /// `thick`: of a bone, hip heights.
-    pub(crate) fn meet(&mut self, unit: f32, ground: f32, body: [Capsule; ROUND], thick: impl Fn(usize) -> f32) {
+    pub(crate) fn meet(&mut self, unit: f32, ground: f32, block: Option<crate::tail::Block>, body: [Capsule; ROUND], thick: impl Fn(usize) -> f32) {
         match &mut self.meets {
-            Some(m) => (m.ground, m.body) = (ground, body),
-            None => self.meets = Some(Meets { ground, body, thick: self.links.iter().map(|l| thick(l.child.unwrap_or(l.i)) * unit).collect() }),
+            Some(m) => (m.unit, m.ground, m.block, m.body) = (unit, ground, block, body),
+            None => self.meets = Some(Meets { unit, ground, block, body, thick: self.links.iter().map(|l| thick(l.child.unwrap_or(l.i)) * unit).collect() }),
         }
     }
     pub(crate) fn meet_nothing(&mut self) {

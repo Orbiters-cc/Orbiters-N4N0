@@ -362,13 +362,14 @@ fn a_tail_that_ends_far_off_is_touched_where_it_is() {
         if off > 2.0 {
             found.push(format!("{}, alone {alone}: its tail is taken {off:.1} from its hips", act.id));
         }
-        // Beside it there is nothing.
+        // Beside it there is nothing. (Its last bone may be seen to go on for 0.35, and a click so near that end is one on it.)
+        let near_it = 0.35 + 0.05 + 0.35 * 0.6;
         let from = Vec3::new(0.0, 1.0, 5.0) * u;
         let beside = (0..200).filter_map(|i| {
             let (x, y) = ((i % 20) as f32 * 0.4 - 3.8, (i / 20) as f32 * 0.4 - 0.8);
             let to = Vec3::new(x, y, 0.0) * u;
             let hit = far.hit(from, (to - from).normalize())?;
-            let bones = far.skel.world.iter().map(|m| m.w_axis.truncate()).filter(|b| (*b - from).cross((to - from).normalize()).length() < 0.35 * u).count();
+            let bones = far.skel.world.iter().map(|m| m.w_axis.truncate()).filter(|b| (*b - from).cross((to - from).normalize()).length() < near_it * u).count();
             (bones == 0).then_some(hit.spot)
         });
         let beside = beside.count();

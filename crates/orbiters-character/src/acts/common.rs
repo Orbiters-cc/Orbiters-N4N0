@@ -127,7 +127,7 @@ pub fn hic(p: Pose, t: f32, at: f32, k: f32) -> Pose {
         a.elbow += 16.0 * late;
         a.fingers += Fingers { spread: 0.4 * late, ..fingers(-0.15 * late) };
     }
-    p.tail += Tail { lift: 22.0 * late, curl: 22.0 * late, ..Tail::default() };
+    p.tail += Tail::puffed() * (0.65 * late);
     p
 }
 pub fn hopped(f: &mut Frame, t: f32, at: f32, k: f32) {

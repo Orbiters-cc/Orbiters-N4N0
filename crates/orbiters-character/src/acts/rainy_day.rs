@@ -315,7 +315,7 @@ fn fresh() -> Pose {
     p.neck += j(2.0, -3.0, 0.0);
     p.head += j(-2.0, -4.0, -5.0);
     p = p.arms(Arm { shrug: 2.0, reach: 4.0, fingers: FIST, ..Arm::default() });
-    p.tail = Tail { lift: 14.0, side: 12.0, sway: 26.0, curl: 34.0, ..Tail::default() };
+    p.tail = Tail::low_s(-0.9);
     p
 }
 /// The wave that goes through it from the nose to the tail: `at` seconds into it, all of it `len` long.
@@ -332,8 +332,11 @@ fn shaking(p: Pose, at: f32, len: f32, k: f32) -> Pose {
     p.chest += j(0.0, 8.5 * chest, 3.0 * chest);
     p.spine += j(0.0, 6.0 * hips, 0.0);
     p.pelvis += j(0.0, 10.0 * hips, 2.0 * hips);
-    p.tail.sway += 24.0 * tail;
+    // On through it, wider and later toward the tip: that is where the water flies off.
     p.tail.side += 8.0 * tail;
+    for (i, part) in p.tail.parts.iter_mut().enumerate() {
+        part[1] += (2.0 + 0.7 * i as f32) * w(0.29 + 0.028 * i as f32);
+    }
     p.arm_l.fwd += 8.0 * chest;
     p.arm_r.fwd -= 8.0 * chest;
     p
@@ -414,7 +417,8 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         run = run.arms(over);
         run.arm_r = Arm { fwd: 132.0, elbow: 92.0, ..over };
         run.arm_l = Arm { fwd: 114.0, side: 46.0, elbow: 96.0, ..over };
-        run.tail = Tail { lift: -4.0, side: 16.0, sway: 10.0, curl: 6.0, ..Tail::default() };
+        // Out of the rain with it as well.
+        run.tail = Tail::tucked(-0.6);
         // Stands there, arms held away from itself, and drips.
         let mut wet = stand::relaxed();
         wet.hips.y -= 0.02;
@@ -432,7 +436,8 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
             ..Arm::default()
         };
         wet = wet.arms(hang);
-        wet.tail = Tail { lift: 6.0, side: 24.0, sway: 6.0, curl: -8.0, ..Tail::default() };
+        // Heavy with water.
+        wet.tail = Tail::tucked(-0.7).brisk(-1.0);
         // One hand is flicked dry. As if.
         let mut up = wet;
         up = up.torso(j(-4.0, 0.0, 0.0));
@@ -445,13 +450,13 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         load.neck = j(2.0, 0.0, 0.0);
         load.head = j(-6.0, 0.0, 0.0);
         load = load.arms(Arm { shrug: 6.0, fwd: 6.0, side: 34.0, elbow: 26.0, fingers: Fingers { spread: 0.6, ..fingers(0.1) }, ..Arm::default() });
-        load.tail = Tail { lift: 16.0, curl: 6.0, ..Tail::default() };
+        load.tail = Tail::hangs(-0.5);
         // Dry, tall, and not sure where front is.
         let mut dizzy = stand::relaxed();
         dizzy.hips.y += 0.012;
         dizzy = dizzy.torso(j(-6.0, 0.0, 5.0)).gaze(j(-2.0, 0.0, 12.0));
         dizzy = dizzy.arms(Arm { side: 24.0, fwd: 4.0, elbow: 24.0, fingers: Fingers { spread: 0.5, ..fingers(0.15) }, ..Arm::default() });
-        dizzy.tail = Tail { lift: 24.0, side: 6.0, curl: 40.0, ..Tail::default() };
+        dizzy.tail = Tail::low_s(-0.8);
         let mut sway = dizzy;
         sway = sway.torso(j(2.0, 0.0, -10.0)).gaze(j(2.0, 0.0, -22.0));
         // Something comes from over there. A hand goes up, has it, and takes it round; the head makes room.
@@ -459,7 +464,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         sees = sees.torso(j(-3.0, -9.0, 0.0)).gaze(j(-17.0, -13.0, 0.0));
         sees = sees.arms(Arm { shrug: 4.0, side: 20.0, fwd: 10.0, elbow: 34.0, fingers: Fingers { spread: 0.5, ..fingers(0.12) }, ..Arm::default() });
         sees.arm_l.shrug = 12.0;
-        sees.tail = Tail { lift: 26.0, side: 8.0, curl: 44.0, ..Tail::default() };
+        sees.tail = Tail::hangs(-0.6).tip(34.0, 0.0);
         let mut got = sees + stand::shift(0.5);
         got = got.torso(j(-1.0, 8.0, 3.0)).gaze(j(2.0, 6.0, 0.0));
         let mut under = got;
@@ -676,7 +681,8 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         p.hips.y -= 0.03 * a;
         // Ears and head once more after it.
         p = shaking(p, t - SNEEZE - 0.75, 0.75, 0.42);
-        p.tail += Tail { sway: 18.0 * wave(t, IDLE, 5, 0.1), lift: 12.0 * a, curl: 8.0 * wave(t, IDLE, 3, 0.3) + 20.0 * a, ..Tail::default() };
+        // Against the towel; stiff with the sneeze that comes; and that goes out at its tip.
+        p.tail += Tail { side: -9.0 * s, ..Tail::default() }.tip(0.0, -24.0 * saw(t - 0.12)) + Tail::puffed() * (0.55 * c) + Tail::whip(t - SNEEZE, 44.0);
         p
     });
     drift(&mut f.pose, t, IDLE, 47, 0.8);

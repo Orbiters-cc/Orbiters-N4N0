@@ -8,7 +8,7 @@ const STEPS: u32 = 7;
 const START: f32 = -0.89;
 /// Where its nose is at the glass.
 const NEAR: f32 = 2.5;
-/// It ends turned toward the cards, so that the bent back and the tail over it show.
+/// It ends turned toward the cards, so that the bent back and the tail behind it show.
 const TURN: f32 = -36.0;
 /// Wags a second: whole ones in the idle.
 const WAGS: f32 = 26.0 / IDLE;
@@ -28,7 +28,7 @@ fn stance(ctx: &Ctx, z: f32, turned: f32) -> [Foot; 2] {
     [l.moved(0.06, 0.0, 0.0), r.moved(-0.07, 0.0, 6.0)]
 }
 
-/// Bent toward you over its own knees, head up, tail up behind it.
+/// Bent toward you over its own knees, head up, the tail low and awake behind it.
 fn ready() -> Pose {
     let mut p = Pose {
         hips: vec3(0.0, -0.20, -0.14),
@@ -42,7 +42,8 @@ fn ready() -> Pose {
     };
     let a = Arm { shrug: 9.0, reach: 8.0, fwd: 30.0, side: 14.0, elbow: 20.0, fingers: Fingers { spread: 0.5, ..fingers(0.2) }, ..Arm::default() };
     p = p.arms(a);
-    p.tail = Tail { lift: 88.0, side: -10.0, sway: -14.0, curl: 44.0, ..Tail::default() };
+    // Against the bow: down and out to the side one sees, its tip already asking for a game.
+    p.tail = Tail { lift: -10.0, ..Tail::counter(1.0) }.tip(26.0, 0.0).brisk(0.6);
     p
 }
 fn on_knees(ctx: &Ctx, hold: f32) -> [Hand; 2] {
@@ -62,8 +63,7 @@ fn on_knees(ctx: &Ctx, hold: f32) -> [Hand; 2] {
 }
 /// The tail of a happy dog: `k` strength, whole wags in a loop.
 fn wag(phase: f32, k: f32) -> Tail {
-    let s = (phase * std::f32::consts::TAU).sin();
-    Tail { side: 30.0 * s * k, sway: 95.0 * s * k, ..Tail::default() }
+    Tail::lash(phase, 118.0 * k)
 }
 
 fn path(t: f32) -> Root {
@@ -165,8 +165,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         p = p.torso(j(9.0 * wiggle, 0.0, 6.5 * s)).gaze(j(-10.0 * wiggle, 0.0, 0.0));
         let glad = Ease::InOut.over(t, BOOP + 0.1, BOOP + 0.4);
         // Kept low while it hops backwards: up there it would fly over the head.
-        p.tail.lift -= 78.0 * window(t, 2.3, 3.95, 0.35);
-        p.tail.curl -= 40.0 * window(t, 2.3, 3.95, 0.35);
+        p.tail = p.tail.mix(Tail::trails(-0.4), window(t, 2.3, 3.95, 0.35));
         p.tail += wag((t - 4.9) * WAGS, glad * (1.0 - 0.8 * Ease::InOut.over(t, 4.2, 4.9)));
         p
     });
@@ -234,6 +233,8 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         p.head.yaw = 3.0 * k;
         p.hips.x += 0.014 * wave(t, IDLE, 3, 0.1);
         let u = up(t);
+        // (Up on its feet for joy, and for as long as that lasts the tail is up with it.)
+        p.tail = p.tail.mix(Tail::raised(0.8), 0.7 * u);
         p.hips += vec3(0.0, 0.115, 0.115) * u;
         p.pelvis.pitch -= 16.0 * u;
         p = p.torso(j(-13.0, 0.0, 0.0) * u);
@@ -385,7 +386,7 @@ fn shakes_all_over(m: &Moment) -> Does {
         .gaze(j(8.0 * k, 17.0 * wave(0.0, 0.12, 0.9), 0.0))
         .torso(j(3.0 * k, 9.0 * wave(0.07, 0.25, 1.15), 0.0))
         .shrug(6.0 * k)
-        .tail(Tail { sway: 40.0 * wave(0.2, 0.5, 1.55), ..Tail::default() });
+        .tail(Tail { side: 10.0 * wave(0.17, 0.45, 1.45), ..Tail::default() }.tip(0.0, 60.0 * wave(0.26, 0.6, 1.7)));
     d.add.pelvis.yaw += 5.0 * wave(0.13, 0.4, 1.3);
     d
 }

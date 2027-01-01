@@ -12,6 +12,10 @@ const TOUCHED: Touched = Touched { hangs: &[Hang::floats(Part::Hips, 1.3), Hang:
 /// Hovering seat height of the cloud's top surface (in hip heights), high enough that the dangling paw clears the floor.
 const CLOUD_TOP: f32 = 0.78;
 
+/// What the tail lies on of it.
+fn cushion(at: Vec3) -> crate::tail::Block {
+    crate::tail::Block { mid: at - Vec3::Y * 0.15, half: vec3(0.38, 0.13, 0.26), yaw: 0.0, round: 0.12 }
+}
 fn mark(ctx: &Ctx, cloud_y: f32) -> Root {
     // Character's hips sit right on top of the cloud cushion: neutral hips are at y = 1.0,
     // so setting root.pos.y = cloud_y - 0.94 places hips right on the cloud top; one that is thicker sits higher.
@@ -104,7 +108,8 @@ fn perch_pose(ctx: &Ctx, dangle: f32, knee_tuck: f32) -> Pose {
         wrist_side: 0.0,
         fingers: Fingers { thumb: 0.06, index: 0.08, middle: 0.10, ring: 0.12, little: 0.14, spread: 0.42 },
     };
-    p.tail = Tail { lift: 10.0, side: 36.0, curl: 26.0, sway: 24.0, ..Tail::default() };
+    // Over the side of the cloud.
+    p.tail = Tail { side: 26.0, ..Tail::over_edge(1.0) };
     p
 }
 
@@ -199,6 +204,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
 
     // Sculpted cloud right under the character's hips.
     push_cloud(&mut f, vec3(cloud_x, cloud_y, 0.02), tilt_z, squish, vis);
+    f.tail_meets = Some(cushion(vec3(cloud_x, cloud_y, 0.02)));
 
     // Soft cloud puffs on descent brake.
     if t >= 1.50 {
@@ -286,8 +292,8 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         };
         p.arm_l = p.arm_l.mix(flail_arm, fl * 0.85);
         p.arm_r = p.arm_r.mix(flail_arm, fl * 0.85);
-        p.tail += Tail::wave(5.0, 12.0, u / IDLE * 2.0, 0.75) * (1.0 - 0.65 * dz);
-        p.tail.lift += -12.0 * dz + 18.0 * fl;
+        // It sleeps as well, wakes with a start, and its tip goes after the wisp.
+        p.tail += Tail { lift: -5.0 * dz, brisk: -0.9 * dz, ..Tail::default() }.tip(34.0 * wr.max(wh) - 16.0 * dz, 0.0) + Tail::puffed() * (0.75 * fl) + Tail::flick(u - 10.7, 34.0);
         p
     };
 
@@ -303,6 +309,7 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     apply_perch_hands(&mut f, ctx, l_hold, r_hold, pat_y, wisp_reach, wisp_hold);
 
     push_cloud(&mut f, vec3(0.0, cloud_y, 0.02), tilt_z, squish, 1.0);
+    f.tail_meets = Some(cushion(vec3(0.0, cloud_y, 0.02)));
 
     // Soft sleepy sigh puff while dozing, plus wake-up hiccup puff beneath cloud!
     if t >= 4.55 && t <= 6.00 {
@@ -418,7 +425,7 @@ fn bounces(m: &Moment) -> Does {
     let up = wobble(t, 1.7, 0.34) * k;
     let on = window(t, 0.05, 1.8, 0.25);
     let face = Face { wide: 0.6 * window(t, 0.05, 0.6, 0.12), jaw: 0.2 * on, ..Face::default() }.smile(0.8).grin(0.7 * smooth((t - 0.5) / 0.2)).ears(0.0, 0.0, 0.6 * on);
-    let mut d = Does::at(m.you, face).hips(0.0, -0.10 * up, 0.0).torso(j(-2.0 * on, 0.0, m.side * 4.0 * up)).gaze(j(3.0 * up, 0.0, m.side * 5.0 * on)).shrug(5.0 * up.abs()).tail(Tail { lift: 20.0 * up, ..wag(t, 0.5 * on) });
+    let mut d = Does::at(m.you, face).hips(0.0, -0.10 * up, 0.0).torso(j(-2.0 * on, 0.0, m.side * 4.0 * up)).gaze(j(3.0 * up, 0.0, m.side * 5.0 * on)).shrug(5.0 * up.abs()).tail(Tail { lift: 14.0 * up, ..Tail::default() } + wag(t, 0.5 * on));
     d.add.leg_l.knee += 16.0 * up;
     d
 }

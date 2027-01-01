@@ -34,11 +34,17 @@ pub fn standing(ctx: &Ctx, hobby: Option<&str>, t: f32, quiet: f32) -> Frame {
             f.pose = f.pose + (still - f.pose) * (0.7 * quiet);
         }
     }
+    rests(&mut f, quiet);
     f
 }
+/// What its tail does by itself it leaves, too: each swing of that would be another picture.
+fn rests(f: &mut Frame, quiet: f32) {
+    let t = &mut f.pose.tail;
+    t.still = t.still.max(quiet);
+}
 /// Shoulder against a window's side: the app's "too-cool", whose page begins where the window does. That one stands left of it.
-pub fn leaning(ctx: &Ctx, t: f32, left: bool) -> Frame {
-    let f = standing(ctx, Some("too-cool"), t, 0.0);
+pub fn leaning(ctx: &Ctx, t: f32, left: bool, quiet: f32) -> Frame {
+    let f = standing(ctx, Some("too-cool"), t, quiet);
     if left { f } else { mirror(f) }
 }
 /// The same the other way round, for a frame with nothing but a body in it.
@@ -339,7 +345,8 @@ pub fn sits_down(ctx: &Ctx, t: f32, room: f32) -> Frame {
     for g in &mut f.feet {
         g.roll += 34.0 * Ease::In.over(t, HOP - 0.12, HOP);
         g.pos.y += 0.10 * Ease::In.over(t, HOP, HOP + 0.16);
-        g.hold = 1.0 - Ease::InOut.over(t, HOP, HOP + 0.16);
+        // (Let go while the hips are still high: down there a foot under them has no room, and the knee folds any way it can.)
+        g.hold = 1.0 - Ease::InOut.over(t, HOP - 0.06, HOP + 0.08);
     }
     f.pose = overlap(t, Lag::default(), |t| {
         // Where will it sit? A look down over the shoulder, hands go back for the edge.
@@ -411,6 +418,7 @@ pub fn sitting(ctx: &Ctx, t: f32, room: f32, quiet: f32) -> Frame {
         p
     });
     drift(&mut f.pose, t, ROUND, 71, 0.6 - 0.4 * quiet);
+    rests(&mut f, quiet);
     f.hands = propped(ctx, 1.0);
     for (k, h) in f.hands.iter_mut().enumerate() {
         h.pos += vec3(if k == 0 { -0.05 } else { 0.05 }, 0.0, -0.17) * back(t);
@@ -454,6 +462,7 @@ pub fn asleep(ctx: &Ctx, t: f32, room: f32) -> Frame {
     f.face.ear_back_r += 0.4 * window(dream, 9.5, 9.75, 0.1) * deep;
     breathe(&mut f.pose, &mut f.face, air, 1.0 + 0.9 * deep);
     f.look = Look { at: vec3(-0.2, 0.0, 1.6), eyes: 1.0 - deep, head: 0.3 * (1.0 - deep), ..Look::default() };
+    rests(&mut f, deep);
     f
 }
 
@@ -462,11 +471,13 @@ pub fn gets_up(ctx: &Ctx, t: f32, room: f32) -> Frame {
     let mut f = Frame::new(ctx);
     const PUSH: f32 = 0.26;
     const FEET: f32 = 0.52;
+    // The feet hang before it until the hips are up. Held under them any sooner they have no room there, and the legs fold into a knot.
+    const HELD: [f32; 2] = [0.46, 0.62];
     f.root = Root::at(Vec3::ZERO, track(t, &[(0.1, SIT, Ease::Hold), (FEET, FRONT, Ease::InOut)]));
     f.feet = ctx.stand(&Root::at(Vec3::ZERO, FRONT));
     for g in &mut f.feet {
-        g.hold = Ease::InOut.over(t, PUSH + 0.04, FEET - 0.04);
-        g.pos.y += 0.07 * (1.0 - Ease::In.over(t, PUSH + 0.1, FEET));
+        g.hold = Ease::InOut.over(t, HELD[0], HELD[1]);
+        g.pos.y += 0.07 * (1.0 - Ease::In.over(t, PUSH + 0.1, HELD[1] + 0.04));
         g.roll = 20.0 * (1.0 - Ease::InOut.over(t, PUSH, FEET));
     }
     f.pose = overlap(t, Lag::default().times(0.7), |t| {
@@ -477,7 +488,9 @@ pub fn gets_up(ctx: &Ctx, t: f32, room: f32) -> Frame {
         squat.hips = vec3(0.0, -0.40, -0.06);
         squat = squat.torso(j(36.0, 0.0, 0.0)).gaze(j(-24.0, 0.0, 0.0));
         squat = squat.arms(Arm { fwd: 30.0, side: 28.0, elbow: 40.0, fingers: Fingers::OPEN, ..Arm::default() });
-        (squat.leg_l, squat.leg_r) = (Leg { fwd: 100.0, knee: 110.0, ..Leg::default() }, Leg { fwd: 100.0, knee: 110.0, ..Leg::default() });
+        // (As they are once they stand there.)
+        let under = Leg { fwd: 76.0, knee: 110.0, ..Leg::default() };
+        (squat.leg_l, squat.leg_r) = (under, under);
         track(t, &[(0.0, seated(ctx, room), Ease::Hold), (PUSH, push, Ease::InOut), (FEET, squat, Ease::InOut), (UP - 0.05, easy(), Ease::InOut)])
     });
     f.hands = propped(ctx, 1.0 - Ease::InOut.over(t, PUSH + 0.05, FEET));

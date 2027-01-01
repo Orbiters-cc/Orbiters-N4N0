@@ -57,7 +57,8 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     let ahead = f.root.point(vec3(0.0, ctx.body.eyes, 3.0));
     let you = vec3(0.1, ctx.body.eyes, 7.0);
     f.look = Look { at: ahead.lerp(you, Ease::InOut.over(t, 0.35, 0.85)), eyes: 1.0, head: 0.85, body: 0.0, ..Look::default() };
-    f.pose.tail.lift += 6.0;
+    // It runs on a little when the feet have stopped, then falls beside the leg that rests.
+    f.pose.tail += Tail::whip(t - 1.66, 34.0) + Tail::low_s(-0.9) * Ease::InOut.over(t, 2.05, 3.15);
     // It comes out of the dark behind the page, which hides nothing by itself.
     f.skin.opacity = smooth(t / 0.4);
     f
@@ -83,7 +84,8 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     f.pose.arm_r.fwd += n.z * 1.2;
     f.pose.arm_l.fingers = f.pose.arm_l.fingers + fingers(0.05 * noise(t, IDLE, 3, 8));
     f.pose.arm_r.fingers = f.pose.arm_r.fingers + fingers(0.05 * noise(t, IDLE, 3, 9));
-    f.pose.tail = f.pose.tail + Tail { lift: 6.0, sway: 24.0 * wave(t, IDLE, 3, 0.1), curl: 8.0 * wave(t, IDLE, 2, 0.3), ..Tail::default() };
+    // Always beside the leg that rests, so it changes sides with the weight, after it. The tip goes up at the page, and flicks with the ear.
+    f.pose.tail += Tail::low_s(-(curve_loop(t - 0.30, IDLE, SIDE) / 0.6).clamp(-1.0, 1.0)) + Tail::default().tip(26.0 * window(t, 4.75, 6.9, 0.5), 0.0) + Tail::flick(t - 7.36, 34.0);
     f.face = Face { ear_back_l: 0.16 * window(t, 7.3, 7.62, 0.12), ..Face::default() }.smile(0.45 - 0.2 * smooth(side.abs())).blink(blinks(t, IDLE, 4, 5));
     breathe(&mut f.pose, &mut f.face, breath(t, IDLE, 3), 1.0);
     let eyes = ctx.body.eyes;

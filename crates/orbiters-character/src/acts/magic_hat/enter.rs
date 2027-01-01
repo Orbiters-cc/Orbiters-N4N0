@@ -178,7 +178,7 @@ pub fn silk(t: f32, ctx: &Ctx) -> Frame {
         let mut hidden = stand::relaxed();
         hidden.arm_l = Arm { side: 74.0, twist: 40.0, elbow: 30.0, ..Arm::default() };
         hidden.arm_r = hidden.arm_l;
-        hidden.tail = Tail { lift: -20.0, ..Tail::default() };
+        hidden.tail = Tail { lift: -20.0, ..Tail::tucked(0.8) };
         let mut wide = stand::relaxed() + stand::shift(-0.35);
         wide = wide.torso(j(-13.0, 6.0, 4.0)).gaze(j(1.0, -4.0, -4.0));
         wide.arm_l = Arm { shrug: 3.0, fwd: 16.0, side: 62.0, twist: -62.0, elbow: 66.0, forearm: 0.0, fingers: OFFERS, ..Arm::default() };

@@ -175,7 +175,7 @@ fn sneezes(m: &Moment) -> Does {
     let after = window(t, SNEEZE + 0.75, 2.8, 0.22);
     let face = Face { jaw: 0.6 * up.min(1.0) + 0.2 * c, nose_snarl: 0.5 * up.min(1.0) + 0.5 * c, wide: 0.5 * after, ..Face::default() }.blink((0.75 * up + c).min(1.0)).brows(0.6 * up.min(1.0) + 0.6 * after).ears(0.8 * c, 0.0, 0.5 * after).smile(0.4 * after);
     let mut d = Does { head: 0.3, ..Does::at(m.you, face) };
-    d = d.torso(j(-8.0 * up + 19.0 * c, 0.0, 0.0)).gaze(j(-12.0 * up + 15.0 * c, 0.0, 0.0)).shrug(11.0 * up + 9.0 * c).hips(0.0, 0.006 * up - 0.018 * c, -0.024 * c).tail(Tail { lift: 26.0 * c, curl: 24.0 * c, ..Tail::default() });
+    d = d.torso(j(-8.0 * up + 19.0 * c, 0.0, 0.0)).gaze(j(-12.0 * up + 15.0 * c, 0.0, 0.0)).shrug(11.0 * up + 9.0 * c).hips(0.0, 0.006 * up - 0.018 * c, -0.024 * c).tail(Tail::puffed() * (0.5 * up.min(1.0)) + Tail::whip(t - SNEEZE, 44.0));
     d.toes = [7.0 * window(t, SNEEZE - 0.04, SNEEZE + 0.44, 0.20); 2];
     d
 }

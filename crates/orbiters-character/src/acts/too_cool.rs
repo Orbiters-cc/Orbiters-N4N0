@@ -65,7 +65,8 @@ fn leaning() -> Pose {
         ..Arm::default()
     };
     p.arm_r = Arm { fwd: 28.0, side: 12.0, twist: 42.0, elbow: 98.0, fingers: Fingers { spread: 0.2, ..fingers(0.18) }, ..Arm::default() };
-    p.tail = Tail { lift: 4.0, side: 26.0, sway: 66.0, curl: 30.0, ..Tail::default() };
+    // Leaning, so it only hangs; the tip lies over to the side that is free.
+    p.tail = Tail::hangs(1.0).tip(14.0, 0.0);
     p
 }
 /// Arms crossed: the left one under, its hand behind the right upper arm; the right hand lies on the left one.
@@ -252,7 +253,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     f.pose = overlap(t, Lag::default().times(1.2), |t| {
         let mut easy = stand::relaxed();
         easy.head = j(-6.0, 0.0, 0.0);
-        easy.tail = Tail { lift: 8.0, side: 12.0, sway: 30.0, curl: 20.0, ..Tail::default() };
+        easy.tail = Tail::hangs(0.6);
         let mut lean = leaning();
         lean.arm_l = Arm { side: 6.0, fwd: -4.0, elbow: 14.0, ..easy.arm_l };
         lean.arm_r = Arm { side: 14.0, ..easy.arm_r };
@@ -327,7 +328,9 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         p = p.torso(j(-3.0, 0.0, 0.0) * (x + 1.4 * bang_at(t)));
         p.arm_l.shrug += 9.0 * bang_at(t);
         p.arm_r.shrug += 9.0 * bang_at(t);
-        p.tail += Tail { sway: 30.0 * wave(t, IDLE, 4, 0.1), curl: 22.0 * wave(t, IDLE, 3, 0.3), ..Tail::default() };
+        // Bored, tip only. It holds its breath as the thing grows, puffs up at the bang, and then it is annoyed: twice.
+        let bang = there * LARGE[1] + (1.0 - there) * 99.0;
+        p.tail = p.tail.tip(0.0, 26.0 * wave(t, IDLE, 4, 0.1)) + Tail { lift: 10.0 * x, still: 0.6 * x, ..Tail::default() } + Tail::puffed() * bang_at(t) + Tail::flick(t - bang - 1.05, 44.0) + Tail::flick(t - bang - 1.55, 36.0) + Tail::flick(t - 13.1, -28.0);
         p
     });
     drift(&mut f.pose, t, IDLE, 51, 0.8);

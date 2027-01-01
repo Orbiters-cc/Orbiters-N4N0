@@ -34,7 +34,7 @@ fn rest_pose(_ctx: &Ctx) -> Pose {
         Arm { shrug: -2.0, reach: 8.0, fwd: 36.0, side: 16.0, twist: -14.0, elbow: 82.0, forearm: -62.0, wrist: -8.0, wrist_side: 0.0, fingers: CUP_FINGERS };
     p.arm_l = cup_arm;
     p.arm_r = Arm { fwd: 40.0, side: 14.0, ..cup_arm };
-    p.tail = Tail { lift: 18.0, side: -32.0, curl: 28.0, sway: -22.0, ..Tail::default() };
+    p.tail = Tail::low_s(-1.0).tip(18.0, 0.0);
     p
 }
 
@@ -307,8 +307,8 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         p.hips += vec3(0.0, -0.02 * nf - 0.02 * ct, -0.02 * nf);
         p = p.torso(j(-6.0 * nf + 6.0 * bl + 10.0 * ct, 4.0 * ct, -3.5 * nf + 2.5 * sw));
         p = p.gaze(j(5.0 * nf - 5.0 * bl + 16.0 * ct, 0.0, -5.0 * nf + 4.0 * ct));
-        p.tail += Tail::wave(5.0, 12.0, u / IDLE * 2.0, 0.8);
-        p.tail.lift += 14.0 * nf + 10.0 * ct;
+        // It holds still for the flake, laughs, comes close in the cold of the snow, and shakes with the fingers.
+        p.tail = p.tail.mix(Tail::tucked(-0.8), 0.85 * ct) + Tail::puffed() * (0.45 * nf) + Tail::lash(u * 2.0, 34.0 * window(u, 5.10, 6.25, 0.26) + 30.0 * window(u, 11.15, 12.25, 0.22));
         p
     };
 

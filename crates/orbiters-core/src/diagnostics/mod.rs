@@ -1476,6 +1476,11 @@ pub fn ended_on_error(e: &anyhow::Error) {
 
 /// The words of a trail's line for another start that found the run there.
 const OPENED_AGAIN: &str = "service the app was started again"; // i18n: not shown (a report)
+/// What such a start says itself where it asked the run for nothing. It is the same line in a trail (60666 read as an app opened in vain).
+pub const HIDDEN_START: &str = "a hidden start beside the app that runs: it is asked for nothing"; // i18n: not shown (the log)
+/// How the service's line begins about a window that is up, and what is in it of one nobody sees.
+pub const WINDOW_STANDS: &str = "the window stands"; // i18n: not shown (the log)
+pub const WINDOW_BEHIND: &str = "behind other windows"; // i18n: not shown (the log)
 
 /// The trail of `before`'s unclean end in `lines` (the app's log, the oldest first): the service's lines after the last marker
 /// of its consent and run ([`consent_marker`]), in the order of the file whatever their times, up to the start of the run that

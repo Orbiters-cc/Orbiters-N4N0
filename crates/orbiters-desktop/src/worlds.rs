@@ -985,7 +985,7 @@ fn read_infos(known: &Known, server: Server, mut worlds: Vec<(String, Option<Cac
                     orbiters_ui::anim::wake(ctx);
                 }
             };
-            std::thread::Builder::new().name("world-infos-one-by-one".into()).spawn_scoped(scope, read).expect("world infos thread");
+            std::thread::Builder::new().name("world-infos-one-by-one".into()).spawn_scoped(scope, read).or_log("a thread could not be started"); // i18n: not shown (the log)
         }
     });
 }
@@ -1036,7 +1036,7 @@ impl Infos {
                         std::thread::sleep(Duration::from_millis(50));
                     }
                 })
-                .expect("world infos thread");
+                .or_log("a thread could not be started"); // i18n: not shown (the log)
         }
         let (k, ctx) = (known.clone(), ctx.clone());
         std::thread::Builder::new()
@@ -1080,7 +1080,7 @@ impl Infos {
                     }
                 }
             })
-            .expect("world infos thread");
+            .or_log("a thread could not be started"); // i18n: not shown (the log)
         Self { known, asked: Default::default(), tx, ctx: clock, _here: here }
     }
 

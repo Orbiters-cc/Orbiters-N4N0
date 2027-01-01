@@ -9,9 +9,11 @@
 //! `cargo test -p orbiters-desktop quit_tests -- --ignored --test-threads=1`. A window appears for a moment (it does not take
 //! the foreground). Nothing of the person's own app, folders or registry is touched: the sandbox's single instance is its own.
 
+use orbiters_core::locks::RwLocked;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -44,10 +46,21 @@ fn built(name: &str) -> PathBuf {
     exe.parent().and_then(Path::parent).unwrap().join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 
+/// The desktop these tests share: a test that covers all of it has it alone ([`Run::alone`]).
+static DESKTOP: RwLock<()> = RwLock::new(());
+
+enum Held {
+    With(#[allow(dead_code)] RwLockReadGuard<'static, ()>),
+    #[cfg(windows)]
+    Alone(#[allow(dead_code)] std::sync::RwLockWriteGuard<'static, ()>),
+}
+
 struct Run {
     root: PathBuf,
     exe: PathBuf,
     service: Child,
+    /// (let go of last: after the run is ended)
+    _desktop: Held,
 }
 
 impl Run {
@@ -56,6 +69,16 @@ impl Run {
     }
 
     fn start_as(layout: Layout, hang: Option<&str>, as_what: &[&str]) -> Self {
+        Self::start_on(Held::With(DESKTOP.read_locked()), layout, hang, as_what)
+    }
+
+    /// The same with no other run beside it.
+    #[cfg(windows)]
+    fn alone(as_what: &[&str]) -> Self {
+        Self::start_on(Held::Alone(DESKTOP.write_locked()), Layout::Dev, None, as_what)
+    }
+
+    fn start_on(desktop_of: Held, layout: Layout, hang: Option<&str>, as_what: &[&str]) -> Self {
         let root = std::env::temp_dir().join(format!("orbiters-quit-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(root.join("config")).unwrap();
         if std::env::var_os("ORBITERS_TEST_PROGRAMS").is_some() {
@@ -86,7 +109,7 @@ impl Run {
         let service = cmd.spawn().unwrap();
         #[cfg(windows)]
         let exe = if layout == Layout::Own { desktop } else { exe };
-        Self { root, exe, service }
+        Self { root, exe, service, _desktop: desktop_of }
     }
 
     /// `--show`/`--quit` to this run's service, as a second launch and the tray do.

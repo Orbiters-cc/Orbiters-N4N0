@@ -179,10 +179,14 @@ pub enum ToClient {
         id: String,
         reply: crate::controller::groups::Reply,
     },
-    /// Come to the front.
-    Show,
-    /// Say whether you are up ([`crate::window_up`]).
-    AreYouUp,
+    /// Come to the front; `wanted`: before whatever is there, the person asked for the window itself.
+    Show {
+        wanted: bool,
+    },
+    /// Say whether you are up ([`crate::window_up`]). `wanted`: the person asked for the window itself, and it opens for that.
+    AreYouUp {
+        wanted: bool,
+    },
     /// You did not come up and are ended: say where your own thread stands ([`crate::window_up::given_up`]).
     GivenUp,
     /// Come to the front on this page of the app's (`"projects"`, where My Avatar is), as the menus around VRChat ask.
@@ -271,14 +275,8 @@ impl<'de> Deserialize<'de> for ToClient {
                         let (id, reply) = pair!("id", "reply");
                         ToClient::Groups { id, reply }
                     }
-                    "show" => {
-                        while map.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
-                        ToClient::Show
-                    }
-                    "are_you_up" => {
-                        while map.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
-                        ToClient::AreYouUp
-                    }
+                    "show" => ToClient::Show { wanted: field!("wanted") },
+                    "are_you_up" => ToClient::AreYouUp { wanted: field!("wanted") },
                     "given_up" => {
                         while map.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
                         ToClient::GivenUp
@@ -1429,7 +1427,7 @@ impl Client {
                         break;
                     }
                 };
-                let urgent = matches!(msg, ToClient::Show | ToClient::AreYouUp | ToClient::GivenUp | ToClient::ShowPage { .. } | ToClient::Close | ToClient::Notice { .. });
+                let urgent = matches!(msg, ToClient::Show { .. } | ToClient::AreYouUp { .. } | ToClient::GivenUp | ToClient::ShowPage { .. } | ToClient::Close | ToClient::Notice { .. });
                 match msg {
                     ToClient::SmoothingAck { id, revision } => {
                         let mut held = c.state.locked();
@@ -1490,11 +1488,16 @@ impl Client {
                         // Nothing to draw for it.
                         continue;
                     }
-                    ToClient::Show => {
-                        crate::window_up::wanted();
+                    ToClient::Show { wanted } => {
+                        if wanted {
+                            crate::window_up::wanted();
+                        }
                         c.show.store(true, Ordering::Relaxed);
                     }
-                    ToClient::AreYouUp => {
+                    ToClient::AreYouUp { wanted } => {
+                        if wanted {
+                            crate::window_up::wanted();
+                        }
                         let c = c.clone();
                         crate::window_up::asked(move |stands| c.send(&ToService::WindowStands { stands }));
                     }
@@ -2497,7 +2500,7 @@ pub(crate) mod tests {
         assert_eq!(wakes.load(Ordering::SeqCst), 0, "minimized window must not wake");
 
         // 4. Urgent command (`Show`) while minimized/occluded DOES wake immediately.
-        write_line(&mut writer, &ToClient::Show).unwrap();
+        write_line(&mut writer, &ToClient::Show { wanted: true }).unwrap();
         wait_for_dispatch(&client, &mut writer);
         assert!(client.take_show());
         assert!(wakes.load(Ordering::SeqCst) >= 1, "urgent Show wakes immediately");

@@ -804,7 +804,9 @@ pub(crate) fn buffer(d: &wgpu::Device, label: &str, size: usize, usage: wgpu::Bu
     })
 }
 fn filled(d: &wgpu::Device, q: &wgpu::Queue, label: &str, data: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
-    Upload::Now(q).filled(d, label, data, usage)
+    let to = buffer(d, label, data.len(), usage);
+    q.write_buffer(&to, 0, &data[..data.len() & !3]);
+    to
 }
 pub(crate) fn bound(d: &wgpu::Device, label: &str, layout: &wgpu::BindGroupLayout, resources: &[wgpu::BindingResource]) -> wgpu::BindGroup {
     let entries: Vec<_> = resources.iter().enumerate().map(|(i, r)| wgpu::BindGroupEntry { binding: i as u32, resource: r.clone() }).collect();
@@ -934,6 +936,14 @@ fn sent(d: &wgpu::Device, upload: &Upload, c: &Character, made: &Made, stop: &(d
     pictures.into_iter().map(|p| p.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner)).collect()
 }
 
+/// Submits an avatar's copies as soon as they are there.
+fn submitted(q: &wgpu::Queue) -> impl FnMut(wgpu::CommandBuffer, u64) -> bool + Send {
+    move |copies, _| {
+        q.submit([copies]);
+        true
+    }
+}
+
 /// An avatar's materials on the graphics card, which [`Stage::wear`] puts in the place of those it has.
 pub struct Clothes {
     materials: Vec<wgpu::BindGroup>,
@@ -946,9 +956,12 @@ pub struct Clothes {
 impl Clothes {
     /// Takes a while, as [`Stage::new`] does; `stop` ends it early.
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, pipes: &Pipes, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Option<Self> {
-        let upload = Upload::Now(q);
+        let mut send = submitted(q);
+        let upload = Upload::new(&mut send, stop, Some(q));
         let pictures = sent(d, &upload, c, &Made::default(), stop);
-        (!stop()).then(|| Self::of(d, &upload, pipes, c, &pictures))
+        let all = (!stop()).then(|| Self::of(d, &upload, pipes, c, &pictures));
+        upload.finish();
+        all
     }
 
     fn of(d: &wgpu::Device, upload: &Upload, pipes: &Pipes, c: &Character, pictures: &[Option<wgpu::TextureView>]) -> Self {
@@ -969,17 +982,26 @@ impl Clothes {
 impl Stage {
     /// The avatar's buffers and pictures, and what plays it. Takes a while: on a worker. `stop` ends it early.
     pub fn new(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
-        Self::of(d, &Upload::Now(q), pipes, c, false, &Made::default(), stop)
+        Self::by(d, q, pipes, c, false, &Made::default(), stop)
     }
 
     /// The same with less of it.
     pub fn made(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, made: &Made, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
-        Self::of(d, &Upload::Now(q), pipes, c, false, made, stop)
+        Self::by(d, q, pipes, c, false, made, stop)
     }
 
     /// The same for whoever wears it: its face can be told ([`crate::wear::FaceTold`]).
     pub fn told(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
-        Self::of(d, &Upload::Now(q), pipes, c, true, &Made::default(), stop)
+        Self::by(d, q, pipes, c, true, &Made::default(), stop)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn by(d: &wgpu::Device, q: &wgpu::Queue, pipes: Arc<Pipes>, c: &Character, told: bool, made: &Made, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
+        let mut send = submitted(q);
+        let upload = Upload::new(&mut send, stop, Some(q));
+        let stage = Self::of(d, &upload, pipes, c, told, made, stop);
+        upload.finish();
+        stage
     }
 
     fn of(d: &wgpu::Device, upload: &Upload, pipes: Arc<Pipes>, c: &Character, told: bool, made: &Made, stop: &(dyn Fn() -> bool + Sync)) -> Result<Option<(Self, Player)>, Missing> {
@@ -1050,7 +1072,7 @@ impl Stage {
         let vertices = upload.filled(d, "character corners", bytemuck::cast_slice(&model.vertices), if bends { U::VERTEX | U::STORAGE } else { U::VERTEX });
         let indices = upload.filled(d, "character triangles", bytemuck::cast_slice(&model.indices), U::INDEX);
         let bytes = bytes + vertices.size() + indices.size();
-        let mut stage = Self::with(d, upload, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, laid, shines, clear: c.materials.iter().any(|m| m.clear > 0.0) });
+        let mut stage = Self::with(d, pipes, Avatar { materials, pieces, vertices, indices, reach, casts, bones, morphs: model.morphs, laid, shines, clear: c.materials.iter().any(|m| m.clear > 0.0) });
         stage.bytes = bytes;
         drop(t);
         let _t = takes("stage: player");
@@ -1082,7 +1104,7 @@ impl Stage {
 
     /// Another one of the same avatar, for pictures of it beside this one: what it is made of is shared, what a moment needs is its
     /// own.
-    pub fn again(&self, d: &wgpu::Device, q: &wgpu::Queue) -> Self {
+    pub fn again(&self, d: &wgpu::Device) -> Self {
         let avatar = Avatar {
             materials: self.materials.clone(),
             pieces: self.pieces.clone(),
@@ -1096,17 +1118,18 @@ impl Stage {
             shines: self.shines,
             clear: self.clear,
         };
-        let mut again = Self::with(d, &Upload::Now(q), self.pipes.clone(), avatar);
+        let mut again = Self::with(d, self.pipes.clone(), avatar);
         (again.rich, again.hidden) = (self.rich, self.hidden.clone());
         again
     }
 
-    fn with(d: &wgpu::Device, upload: &Upload, pipes: Arc<Pipes>, a: Avatar) -> Self {
+    fn with(d: &wgpu::Device, pipes: Arc<Pipes>, a: Avatar) -> Self {
         use wgpu::BufferUsages as U;
         let globals = buffer(d, "character frame", size_of::<Globals>(), U::UNIFORM);
         let shadow = target(d, "character shadow", [SHADOW, SHADOW], 1, DEPTH).create_view(&Default::default());
         let palette = buffer(d, "character bones", a.bones * size_of::<Mat4>() * (1 + ECHOES), U::STORAGE);
-        let morph = upload.filled(d, "character face", &vec![0; (a.morphs.slots + 1) * 32], U::STORAGE);
+        // (All zeros, as every new buffer is: nothing of it is sent.)
+        let morph = buffer(d, "character face", (a.morphs.slots + 1) * 32, U::STORAGE);
         let skins = buffer(d, "character skins", size_of::<SkinU>() * (2 + ECHOES), U::STORAGE);
         let things = buffer(d, "character things", size_of::<ThingU>() * THINGS, U::STORAGE);
         let card = d.adapter_info();

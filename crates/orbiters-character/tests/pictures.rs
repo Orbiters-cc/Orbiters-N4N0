@@ -152,7 +152,7 @@ fn every_animation_is_drawn_on_the_made_up_figures() {
         // The pictures that stand for them, as a gallery has them.
         let (w, h) = (240, 300);
         let mut took = vec![];
-        let (mut other, mut p) = (stage.again(&card.d, &card.q), player.again());
+        let (mut other, mut p) = (stage.again(&card.d), player.again());
         let mut sheet = vec![0u8; (w * 8 * h * ACTS.len().div_ceil(8) as u32 * 4) as usize];
         for (i, a) in ACTS.iter().enumerate() {
             let began = std::time::Instant::now();
@@ -193,7 +193,7 @@ fn what_it_wears_comes_off_and_a_flame_flares() {
     (stage.pointed, stage.hidden) = (None, (0..=shirt).map(|m| m == shirt).collect());
     assert!(differs(&whole, &card.draw(&mut stage, &player).0) > 3000);
     // Its pictures in the gallery wear what it wears.
-    assert_eq!(stage.again(&card.d, &card.q).hidden, stage.hidden);
+    assert_eq!(stage.again(&card.d).hidden, stage.hidden);
     stage.hidden = vec![];
     assert_eq!(differs(&whole, &card.draw(&mut stage, &player).0), 0);
     stage.rich.flares = false;

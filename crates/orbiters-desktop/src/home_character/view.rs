@@ -554,7 +554,7 @@ impl View {
     /// For pictures of it beside the one on the page; none until that stands there in its light.
     pub fn twin(&self) -> Option<Twin> {
         let (made, gpu) = (self.made.as_ref().filter(|_| self.is_it())?, self.gpu.clone()?);
-        Some(Twin { stage: made.stage.again(&gpu.device, &gpu.queue), player: made.player.again(), pipes: self.pipes.clone()?, light: self.light?, gpu, extras: self.extras.clone() })
+        Some(Twin { stage: made.stage.again(&gpu.device), player: made.player.again(), pipes: self.pipes.clone()?, light: self.light?, gpu, extras: self.extras.clone() })
     }
 
     /// What the chosen animation plays with, once it is there. What takes longer than a frame is made on a worker.

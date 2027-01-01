@@ -1860,8 +1860,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     }
     // The headset SteamVR uses, recorded; SteamVR's startup switches chosen while it ran, told (batch 1216).
     let vr = backend.view().settings.vr_start.clone();
-    let mut vr_start_seen = vr.steamvr_pending.clone();
-    let (headset, told) = if steamvr_itself { crate::vr_start::on_steamvr(&steamvr, &vr) } else { Default::default() };
+    // (This process knows one run of SteamVR: it ends with it.)
+    const THIS_RUN: u32 = 0;
+    let (headset, told) = if steamvr_itself { crate::vr_start::on_steamvr(&steamvr, THIS_RUN, &vr) } else { Default::default() };
     if headset.is_some() || !told.is_empty() {
         client.send(&crate::ipc::ToService::VrStartReport { headset, told });
     }
@@ -2107,12 +2108,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         sounds.countdown(snap.n4n0.photo_countdown);
         // What is pressed this turn was pressed on pictures of the member shown before it.
         backend.shown(settling.turn(snap.n4n0.account_epoch, Instant::now()), orbiters_n4n0::Surface::Overlay);
-        if snap.settings.vr_start.steamvr_pending != vr_start_seen {
-            vr_start_seen = snap.settings.vr_start.steamvr_pending.clone();
-            if steamvr_itself && !vr_start_seen.is_empty() {
-                if let Some(told) = crate::vr_start::on_steamvr_switches(&steamvr, &snap.settings.vr_start) {
-                    client.send(&crate::ipc::ToService::VrStartReport { headset: None, told });
-                }
+        // (A new choice at once, and one SteamVR did not take a few times more.)
+        let pending = &snap.settings.vr_start.steamvr_pending;
+        if steamvr_itself && crate::vr_start::switches_due(THIS_RUN, pending) {
+            let told = crate::vr_start::on_steamvr_switches(&steamvr, THIS_RUN, pending);
+            if !told.is_empty() {
+                client.send(&crate::ipc::ToService::VrStartReport { headset: None, told });
             }
         }
         // The runtime can accept our connection before its applications service is ready.

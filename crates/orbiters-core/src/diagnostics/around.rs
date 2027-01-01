@@ -41,6 +41,8 @@ struct Memory {
     held: u64,
     app: u64,
     vrchat: u64,
+    /// The other programs Windows lists among the largest: how many, and what they hold together.
+    others: (u32, u64),
 }
 
 /// The events around a run's end, the oldest first, each with its time (seconds since 1970).
@@ -72,7 +74,7 @@ fn number(xml: &str, name: &str) -> Option<u32> {
 
 fn memory(xml: &str) -> Memory {
     let mb = |name: &str| tag(xml, name).and_then(|(v, _)| v.trim().parse::<u64>().ok()).unwrap_or(0) >> 20;
-    let mut out = Memory { limit: mb("SystemCommitLimit"), held: mb("SystemCommitCharge"), app: 0, vrchat: 0 }; // i18n: not shown (names of an event)
+    let mut out = Memory { limit: mb("SystemCommitLimit"), held: mb("SystemCommitCharge"), app: 0, vrchat: 0, others: (0, 0) }; // i18n: not shown (names of an event)
     let mut rest = xml;
     while let Some((name, after)) = tag(rest, "Name") { // i18n: not shown (a name of an event)
         let Some((held, after)) = tag(after, "CommitCharge") else { break }; // i18n: not shown (a name of an event)
@@ -82,6 +84,8 @@ fn memory(xml: &str) -> Memory {
             out.app += held;
         } else if name == "vrchat.exe" {
             out.vrchat += held;
+        } else {
+            out.others = (out.others.0 + 1, out.others.1 + held);
         }
         rest = after;
     }
@@ -199,8 +203,8 @@ impl Around {
                 What::Started(kind) => format!("Windows started {when} (kind {kind:?})"), // i18n: not shown (a report)
                 What::Wakes => format!("the computer woke {when}"), // i18n: not shown (a report)
                 What::ShortOfMemory(m) => format!(
-                    "Windows said memory ran out {when}: {} of {} MB given, the app's programs {} MB, VRChat {} MB", // i18n: not shown (a report)
-                    m.held, m.limit, m.app, m.vrchat
+                    "Windows said memory ran out {when}: {} of {} MB given, the app's programs {} MB, VRChat {} MB, {} others of the largest {} MB", // i18n: not shown (a report)
+                    m.held, m.limit, m.app, m.vrchat, m.others.0, m.others.1
                 ),
                 What::GraphicsRestarted => format!("the graphics driver was started again {when}"), // i18n: not shown (a report)
             });
@@ -232,6 +236,7 @@ mod tests {
             memory_mb: Some(40),
             left_mb: None,
             limit_mb: None,
+            holders: None,
             installed: Some(true),
             generation: 3,
             error: None,
@@ -290,7 +295,7 @@ mod tests {
         assert_eq!(
             around.said(&run()),
             [
-                "Windows said memory ran out 40 s before its last sign of life: 24509 of 24576 MB given, the app's programs 300 MB, VRChat 12288 MB",
+                "Windows said memory ran out 40 s before its last sign of life: 24509 of 24576 MB given, the app's programs 300 MB, VRChat 12288 MB, 1 others of the largest 4096 MB",
                 "the graphics driver was started again 120 s before its last sign of life"
             ]
         );

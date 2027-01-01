@@ -141,3 +141,5 @@ wgpu-hal = { path = "vendor/wgpu-hal" }
 wgpu-core = { path = "vendor/wgpu-core" }
 # vendor/iroh/ORBITERS.md: a device that came back is dialled where it is, not where it was.
 iroh = { path = "vendor/iroh" }
+# vendor/if-addrs/ORBITERS.md: a computer whose memory is full is an error, never a panic.
+if-addrs = { path = "vendor/if-addrs" }

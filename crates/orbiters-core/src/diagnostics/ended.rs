@@ -359,6 +359,9 @@ pub(crate) fn why(before: &super::Running, crash: Option<&Record>, panic: Option
     if let Some((left, limit)) = before.left_mb.zip(before.limit_mb) {
         facts.push(format!("the computer then had {left} MB of {limit} MB left to give")); // i18n: not shown (a report)
     }
+    if let Some(holders) = &before.holders {
+        facts.push(holders.to_string());
+    }
     if let Some(refused) = crash.and_then(|c| c.refused) {
         facts.push(refused.said());
     }
@@ -1039,6 +1042,7 @@ mod tests {
             memory_mb: Some(812),
             left_mb: None,
             limit_mb: None,
+            holders: None,
             installed: Some(false),
             generation: 3,
             error: None,
@@ -1187,20 +1191,9 @@ mod tests {
         assert_eq!(record.expect("the record").code, 0xE04F_5242);
     }
 
-    /// Production 59070, 59075, 58985 (0.3.17): the service ended itself because Windows refused it memory once, with 39 to 104 MB in use. A
-    /// refusal that lasts a moment is waited out. (The child has a memory limit of its own, taken away after 400 ms.)
+    /// This process short of memory: by a job of its own, which Windows lets no more than so much.
     #[cfg(windows)]
-    #[test]
-    fn memory_refused_for_a_moment_ends_nothing() {
-        let status = child("a_child_short_of_memory_for_a_moment", |_| {});
-        assert_eq!(status.code(), Some(0), "0x{:08X}", status.code().unwrap_or_default());
-    }
-
-    #[cfg(windows)]
-    #[test]
-    #[ignore = "run by memory_refused_for_a_moment_ends_nothing in a process of its own"]
-    fn a_child_short_of_memory_for_a_moment() {
-        use std::alloc::GlobalAlloc as _;
+    mod short {
         #[repr(C)]
         #[derive(Default)]
         struct Limits {
@@ -1221,24 +1214,47 @@ mod tests {
             fn AssignProcessToJobObject(job: isize, process: isize) -> i32;
             fn SetInformationJobObject(job: isize, class: i32, info: *const Limits, length: u32) -> i32;
         }
+
+        pub fn job() -> isize {
+            // SAFETY: a job of no name, for this process (its pseudo-handle) alone.
+            let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            assert!(job != 0 && unsafe { AssignProcessToJobObject(job, -1) } != 0, "{}", std::io::Error::last_os_error());
+            job
+        }
+
+        /// `more` MB than it has now are the most it gets; none: as much as there is.
+        pub fn limit(job: isize, more: Option<usize>) {
+            const EXTENDED: i32 = 9;
+            const PROCESS_MEMORY: u32 = 0x100;
+            let limits = more.map_or_else(Limits::default, |more| Limits { flags: PROCESS_MEMORY, process_memory: (super::memory_mb().unwrap() as usize + more) << 20, ..Limits::default() });
+            // SAFETY: a job of this test's and a structure of ours with its size.
+            assert!(unsafe { SetInformationJobObject(job, EXTENDED, &limits, std::mem::size_of::<Limits>() as u32) } != 0, "{}", std::io::Error::last_os_error());
+        }
+    }
+
+    /// Production 59070, 59075, 58985 (0.3.17): the service ended itself because Windows refused it memory once, with 39 to 104 MB in use. A
+    /// refusal that lasts a moment is waited out. (The child has a memory limit of its own, taken away after 400 ms.)
+    #[cfg(windows)]
+    #[test]
+    fn memory_refused_for_a_moment_ends_nothing() {
+        let status = child("a_child_short_of_memory_for_a_moment", |_| {});
+        assert_eq!(status.code(), Some(0), "0x{:08X}", status.code().unwrap_or_default());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "run by memory_refused_for_a_moment_ends_nothing in a process of its own"]
+    fn a_child_short_of_memory_for_a_moment() {
+        use std::alloc::GlobalAlloc as _;
         if std::env::var_os("ORBITERS_TEST_CRASH_DIR").is_none() {
             return;
         }
-        const EXTENDED: i32 = 9;
-        const PROCESS_MEMORY: u32 = 0x100;
-        let limit = |job: isize, limits: Limits| {
-            // SAFETY: a job of this test's and a structure of ours with its size.
-            assert!(unsafe { SetInformationJobObject(job, EXTENDED, &limits, std::mem::size_of::<Limits>() as u32) } != 0, "{}", std::io::Error::last_os_error());
-        };
-        // SAFETY: a job of no name, for this process (its pseudo-handle) alone.
-        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        assert!(job != 0 && unsafe { AssignProcessToJobObject(job, -1) } != 0, "{}", std::io::Error::last_os_error());
+        let job = short::job();
         let relief = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(400));
-            limit(job, Limits::default());
+            short::limit(job, None);
         });
-        let now = memory_mb().unwrap() as usize;
-        limit(job, Limits { flags: PROCESS_MEMORY, process_memory: (now + 8) << 20, ..Limits::default() });
+        short::limit(job, Some(8));
         let layout = std::alloc::Layout::from_size_align(32 << 20, 8).unwrap();
         // SAFETY: a layout of some size; the block is let go of below.
         assert!(unsafe { std::alloc::System.alloc(layout) }.is_null(), "it is short of memory");
@@ -1251,6 +1267,52 @@ mod tests {
         assert!(times == 1 && (50..=5000).contains(&longest), "{times} {longest}");
         assert_eq!(memory_waits(), None);
         relief.join().unwrap();
+    }
+
+    /// 60696: a computer with no memory left. The list of its addresses, which mDNS asks for as it runs, panicked, and that took the whole app
+    /// down ("stack overflow": none was left for the panic's way out either). It is an error now (vendor/if-addrs/ORBITERS.md).
+    #[cfg(windows)]
+    #[test]
+    fn no_memory_for_the_addresses_ends_nothing() {
+        let status = child("a_child_with_no_memory_for_the_addresses", |_| {});
+        assert_eq!(status.code(), Some(0), "0x{:08X}", status.code().unwrap_or_default());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "run by no_memory_for_the_addresses_ends_nothing in a process of its own"]
+    fn a_child_with_no_memory_for_the_addresses() {
+        use std::alloc::GlobalAlloc as _;
+        /// (The stack this test needs is there before Windows refuses more of it.)
+        #[inline(never)]
+        fn deep() {
+            std::hint::black_box([1u8; 256 * 1024]);
+        }
+        if std::env::var_os("ORBITERS_TEST_CRASH_DIR").is_none() {
+            return;
+        }
+        deep();
+        assert!(!if_addrs::get_if_addrs().unwrap().is_empty());
+        let job = short::job();
+        let (now, relieved) = std::sync::mpsc::channel::<()>();
+        let relief = std::thread::spawn(move || {
+            relieved.recv().unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            short::limit(job, None);
+        });
+        short::limit(job, Some(2));
+        // All that is left, down to less than the list asks for. It is this process' to its end.
+        for size in [16 * 1024, 8 * 1024] {
+            let layout = std::alloc::Layout::from_size_align(size, 8).unwrap();
+            // SAFETY: a layout of some size; the blocks are never looked into.
+            while !unsafe { std::alloc::System.alloc(layout) }.is_null() {}
+        }
+        let refused = if_addrs::get_if_addrs().map(|all| all.len()).map_err(|e| e.kind());
+        now.send(()).unwrap();
+        let after = if_addrs::get_if_addrs().map(|all| all.len()).map_err(|e| e.kind());
+        relief.join().unwrap();
+        assert_eq!(refused, Err(std::io::ErrorKind::OutOfMemory));
+        assert!(after.as_ref().is_ok_and(|n| *n > 0), "a refusal of a moment is waited out: {after:?}");
     }
 
     /// A refusal the run lived through is no cause of an end with another code.

@@ -2329,6 +2329,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     let consent = service.ctl.view().settings.diagnostics;
     orbiters_core::diagnostics::setting_applied(consent.enabled, consent.answered());
     let (usage, counting) = (service.usage.clone(), service.ctl.clone());
+    orbiters_core::diagnostics::programs_are(crate::children::running);
     orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir(), move |how| usage.counted("The run before", how, counting.view().settings.usage.enabled)); // i18n: not shown (a name of the statistics)
     if pending_quit.load(Ordering::Acquire) {
         log_info!("quit arrived during startup; closing cleanly"); // i18n: not shown (the log)

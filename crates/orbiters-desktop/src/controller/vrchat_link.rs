@@ -61,6 +61,47 @@ pub(crate) struct Asked {
     pub popped: BTreeSet<String>,
     #[serde(default)]
     pub never: BTreeSet<String>,
+    /// How often the question was put away without a yes, and when it may come back (batch 1329).
+    #[serde(default)]
+    pub away: BTreeMap<String, Away>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Away {
+    pub times: u32,
+    /// Unix seconds.
+    pub until: i64,
+}
+
+/// The popup put away with its cross is no answer: it comes back another day the account is played. "Not now" is one, for a week.
+/// After [`ASKED_MOST`] in all it is asked on Home, in Settings and where the link is missed alone.
+const AFTER_CLOSED: i64 = 12 * 3600;
+const AFTER_NOT_NOW: i64 = 7 * 24 * 3600;
+const ASKED_MOST: u32 = 3;
+
+impl Asked {
+    /// The popup may come for `id` at `now` (Unix seconds).
+    pub fn up(&self, id: &str, now: i64) -> bool {
+        // (Put away by a version that asked once and kept no time: that was one of the times.)
+        let away = self.away.get(id).copied().or_else(|| self.popped.contains(id).then_some(Away { times: 1, until: 0 }));
+        !self.never.contains(id) && away.is_none_or(|a| a.times < ASKED_MOST && now >= a.until)
+    }
+
+    fn put_away(&mut self, id: &str, until: i64) {
+        let times = self.away.get(id).map_or(u32::from(self.popped.contains(id)), |a| a.times) + 1;
+        self.popped.insert(id.to_string());
+        self.away.insert(id.to_string(), Away { times, until });
+    }
+
+    /// Yes was pressed: nothing is left to ask, whatever Orbiters said.
+    fn answered(&mut self, id: &str) {
+        self.popped.insert(id.to_string());
+        self.away.insert(id.to_string(), Away { times: ASKED_MOST, until: 0 });
+    }
+}
+
+fn unix_s() -> i64 {
+    (super::unix_ms() / 1000) as i64
 }
 
 pub(crate) fn store_path() -> PathBuf {
@@ -310,7 +351,7 @@ impl Linker {
             display_name: p.name.clone(),
             image_url: p.picture.clone(),
             elsewhere: matches!(self.said, Some(Said::Elsewhere { .. })),
-            popup: !asked.popped.contains(&p.vrchat_id),
+            popup: asked.up(&p.vrchat_id, unix_s()),
         });
         let (offer, manual_offer) = match candidate {
             Some(mut o) if asked.never.contains(&o.vrchat_id) || self.not_now.contains(&o.vrchat_id) => {
@@ -323,6 +364,7 @@ impl Linker {
             read: self.accounts.is_some(),
             open,
             max: accounts.max,
+            friends_on_claim: accounts.friends_on_claim,
             accounts: accounts.accounts,
             offer,
             manual_offer,
@@ -341,13 +383,9 @@ impl Linker {
         match ask {
             Ask::Refresh => self.read_at = None,
             Ask::Look => self.look(&now(), Instant::now()),
-            Ask::PopupClosed { vrchat_id } => self.remember(|a| {
-                a.popped.insert(vrchat_id);
-            }),
+            Ask::PopupClosed { vrchat_id } => self.remember(|a| a.put_away(&vrchat_id, unix_s() + AFTER_CLOSED)),
             Ask::NotNow { vrchat_id } => {
-                self.remember(|a| {
-                    a.popped.insert(vrchat_id.clone());
-                });
+                self.remember(|a| a.put_away(&vrchat_id, unix_s() + AFTER_NOT_NOW));
                 self.not_now.insert(vrchat_id);
             }
             Ask::Never { vrchat_id } => self.remember(|a| {
@@ -362,9 +400,7 @@ impl Linker {
                 self.about = Some((p.vrchat_id.clone(), p.name.clone()));
                 let said = self.link(&p, remote);
                 if !matches!(said, Said::Failed { .. }) {
-                    self.remember(|a| {
-                        a.popped.insert(vrchat_id.clone());
-                    });
+                    self.remember(|a| a.answered(&vrchat_id));
                     self.not_now.insert(vrchat_id);
                 }
                 self.said = Some(said);

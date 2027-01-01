@@ -23,7 +23,7 @@ fn refused(status: u16, code: &str) -> anyhow::Error {
 
 impl Fake {
     fn list(&self) -> Accounts {
-        Accounts { accounts: self.linked.borrow().clone(), max: 5 }
+        Accounts { accounts: self.linked.borrow().clone(), max: 5, ..Default::default() }
     }
     fn called(&self) -> Vec<String> {
         self.calls.borrow().clone()
@@ -147,6 +147,34 @@ fn the_account_played_is_offered_with_a_popup_once_and_not_when_closed_linked_or
     assert!(fake.called().is_empty(), "nothing was linked by looking");
 }
 
+/// Batch 1329: many members without a link had played with N4N0 and given no answer. The cross is no answer: the question comes
+/// back another day, "Not now" after a week, three times in all; a yes or "Don't ask again" ends it. A store written by a version that
+/// asked once counts that time.
+#[test]
+fn the_question_put_away_comes_back_another_day_three_times_at_most() {
+    let (day, now) = (24 * 3600, 1_800_000_000);
+    let mut a = Asked::default();
+    assert!(a.up(NOVA, now));
+    a.put_away(NOVA, now + AFTER_CLOSED);
+    assert!(!a.up(NOVA, now + AFTER_CLOSED - 1) && a.up(NOVA, now + day) && a.up(KITE, now));
+    a.put_away(NOVA, now + day + AFTER_NOT_NOW);
+    assert!(!a.up(NOVA, now + 7 * day) && a.up(NOVA, now + 8 * day));
+    a.put_away(NOVA, now + 8 * day + AFTER_CLOSED);
+    assert!(!a.up(NOVA, now + 400 * day), "three times in all");
+    let old: Asked = serde_json::from_str(&format!(r#"{{"popped":["{NOVA}"]}}"#)).unwrap();
+    assert!(old.up(NOVA, now), "asked once by the version before");
+    let mut yes = Asked::default();
+    yes.answered(NOVA);
+    let mut never = old.clone();
+    never.never.insert(NOVA.into());
+    assert!(!yes.up(NOVA, now + 400 * day) && !never.up(NOVA, now));
+    // Twice more for who was asked once, not three times.
+    let mut old = old;
+    old.put_away(NOVA, now);
+    old.put_away(NOVA, now);
+    assert!(!old.up(NOVA, now + 400 * day));
+}
+
 /// The owner, batch 1296: the id of a VRChat account not linked yet goes to Orbiters after Yes, not to put the question. Every read of the
 /// list with the account played, and every other answer, name it to nobody.
 #[test]
@@ -246,6 +274,10 @@ fn an_accounts_standing_is_what_the_list_says_of_it() {
     assert_eq!(of(&Status { read: true, ..Default::default() }), [Standing::Unproven; 2], "nothing is linked");
     let status = Status { read: true, accounts: vec![account(&NOVA.to_uppercase(), true), account(KITE, false)], ..Default::default() };
     assert_eq!(of(&status), [Standing::Proven, Standing::Unproven], "a claim is not proven");
+    // Batch 1329: a server where a claim is enough for "Want to play with you" says so; an account not linked stays what it is.
+    let status = Status { friends_on_claim: true, ..status };
+    assert_eq!(of(&status), [Standing::Proven, Standing::Claimed]);
+    assert_eq!(Status { accounts: Vec::new(), ..status }.standing(NOVA), Standing::Unproven);
 }
 
 /// Batch 1297: an account without a proven link is never named; one refused all the same waits an hour, or until its link changes or

@@ -150,6 +150,8 @@ impl super::Controller {
                         child = Some((c, from));
                         return Step::Wait(Some(RUNNING));
                     }
+                    // (60603)
+                    Err(e) if crate::children::quitting() => orbiters_core::log_info!("kept projects: no round, the app quits: {e:#}", e = e), // i18n: not shown (the log)
                     Err(e) => orbiters_core::log_warn!("kept projects: the round could not start: {e:#}", e = e), // i18n: not shown (the log)
                 }
             }

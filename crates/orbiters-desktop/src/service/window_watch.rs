@@ -15,21 +15,37 @@ use orbiters_core::settings::WindowGpu;
 /// Who asks for the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Asks {
+    /// The person started the app, and it was not there yet.
+    First,
     /// The app was started again.
     Start,
     Tray,
+    /// A press on a notification of the system's.
+    Notification,
     /// A menu or panel of the app's.
     Menu,
     /// The same, for one of its pages: the window does not come before the others for that.
     Page,
+    /// Nobody, just now: a window that ended and has to be there again (its graphics card went, often in the middle of a game), the app back from
+    /// an update that had waited, an error to be read.
     App,
 }
 
 impl Asks {
+    /// The person pressed something for the window: it comes before what is there, a program that fills the screen too.
+    pub(super) fn raises(self) -> bool {
+        match self {
+            Asks::First | Asks::Start | Asks::Tray | Asks::Notification | Asks::Menu => true,
+            Asks::Page | Asks::App => false,
+        }
+    }
+
     pub(super) fn said(self) -> &'static str {
         match self {
+            Asks::First => "the start of the app",     // i18n: not shown (the log)
             Asks::Start => "another start of the app", // i18n: not shown (the log)
             Asks::Tray => "the tray",                  // i18n: not shown (the log)
+            Asks::Notification => "a notification",    // i18n: not shown (the log)
             Asks::Menu => "a menu",                    // i18n: not shown (the log)
             Asks::Page => "a page",                    // i18n: not shown (the log)
             Asks::App => "the app itself",             // i18n: not shown (the log)
@@ -262,11 +278,13 @@ impl Service {
         self.asked.locked().said = Some((link, Instant::now(), stands));
     }
 
-    /// The window was asked for (on `page`): a thread sees to it that it comes up.
-    pub(super) fn see_to_the_window(&self, page: Option<String>) {
+    /// The window was asked for by `who` (on `page`): a thread sees to it that it comes up.
+    pub(super) fn see_to_the_window(&self, who: Asks, page: Option<String>) {
         {
             let mut asked = self.asked.locked();
             asked.times += 1;
+            // (with the count: the thread that is done with the one before forgets this, and looks again for a new count)
+            asked.itself |= who.raises();
             if page.is_some() {
                 asked.page = page;
             }
@@ -677,7 +695,7 @@ mod tests {
     /// Found beside 60666: a new window opened for the person knew nothing of it, and stayed behind what was before it.
     #[test]
     fn a_window_asked_for_is_told_so_and_one_for_a_page_is_not() {
-        for (who, wanted) in [(Asks::Start, true), (Asks::Page, false)] {
+        for (who, wanted) in [(Asks::First, true), (Asks::Start, true), (Asks::Page, false), (Asks::App, false)] {
             let service = crate::service::tests::service();
             let mailbox = Mailbox::new(true);
             // (the start of a window that is held: nothing of it is there yet. Process 0: no process is ended for it, whatever becomes of this)
@@ -696,6 +714,32 @@ mod tests {
             assert_eq!(asks, wanted);
             service.quitting.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// A driver that is reset takes the window's graphics card away, mostly in a game: the window that opens again stays behind that.
+    #[test]
+    fn a_window_opened_again_after_a_lost_device_does_not_come_before_a_game() {
+        let service = crate::service::tests::service();
+        let asks = |mailbox: &Mailbox| loop {
+            let said = mailbox.take().expect("it is asked nothing").0;
+            if let Some(wanted) = said.iter().find_map(|m| if let ToClient::AreYouUp { wanted } = m { Some(*wanted) } else { None }) {
+                break wanted;
+            }
+        };
+        let link = |id, mailbox: &Arc<Mailbox>| service.links.locked().push(Link { id, role: Role::Window, pid: 0, since: Instant::now(), mailbox: mailbox.clone(), writes: Default::default() });
+        // (the start of the one that follows is held: no program is started)
+        service.asked.locked().starting = Some((Instant::now(), false));
+        service.reopen_window_after_loss(910);
+        assert!(crate::service::tests::until(|| service.asked.locked().times == 1), "nobody asks for a new one");
+        let again = Mailbox::new(true);
+        link(911, &again);
+        service.asked.locked().starting = None;
+        assert!(!asks(&again), "it was told to come before the game");
+        // The person opens the app then: that one comes.
+        service.show_window_for(Asks::Start);
+        let said = again.take().expect("it is told nothing").0;
+        assert!(said.iter().any(|m| matches!(m, ToClient::Show { wanted: true })), "the person asked for it");
+        service.quitting.store(true, Ordering::Relaxed);
     }
 
     /// A window that answers nothing: whether somebody stopped it is in the log.

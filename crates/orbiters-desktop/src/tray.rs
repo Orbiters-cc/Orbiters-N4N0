@@ -62,7 +62,7 @@ mod win {
                         }
                         if let Err(err) = ctl.stop_capture(crate::controller::StopOf::Person) {
                             ctl.notify(NoticeKind::Error, err.to_string());
-                            svc.show_window();
+                            svc.show_window_for(crate::service::Asks::App);
                         }
                     });
                 }

@@ -311,7 +311,7 @@ impl Service {
                 log_info!("a page of the window is asked for: a window is there, {stands}", stands = Word(where_it_stands(pid))); // i18n: not shown (the log)
                 allow_foreground(pid);
                 mailbox.post(ToClient::ShowPage { page: page.clone() });
-                self.see_to_the_window(Some(page));
+                self.see_to_the_window(Asks::Page, Some(page));
             }
             None => {
                 *self.page_for_window.locked() = Some(page);
@@ -364,16 +364,12 @@ impl Service {
             if other_gpu && !svc.quitting.load(Ordering::Relaxed) {
                 svc.start_window_if_none(Some(Draws::OtherCard));
             }
-            svc.show_window();
+            svc.show_window_for(Asks::App);
         }).or_log("a thread could not be started");
     }
 
     /// Brings the window to the front, starting a window process when there is none, and sees to it that it comes up (service/window_watch.rs).
-    pub fn show_window(&self) {
-        self.show_window_for(Asks::App);
-    }
-
-    /// The same, and the log has who asked and what came of it (60666: the app was started again, and nothing told what that did).
+    /// The log has who asked and what came of it (60666: the app was started again, and nothing told what that did).
     pub(crate) fn show_window_for(&self, who: Asks) {
         let by = Word(who.said());
         if self.quitting.load(Ordering::Relaxed) {
@@ -381,23 +377,20 @@ impl Service {
             return;
         }
         self.forget_ended_windows();
-        if who != Asks::Page {
-            self.asked.locked().itself = true;
-        }
         let link = self.links.locked().iter().find(|l| l.role == Role::Window).map(|l| (l.pid, l.mailbox.clone(), l.since.elapsed()));
         if let Some((pid, mailbox, age)) = link {
             log_info!("{by} asks for the window: one is there for {s} s, {stands}: it is told to come", by = by, s = age.as_secs(), stands = Word(where_it_stands(pid))); // i18n: not shown (the log)
             allow_foreground(pid);
-            mailbox.post(ToClient::Show);
+            mailbox.post(ToClient::Show { wanted: who.raises() });
         } else {
             let came = self.start_window_if_none(None);
             log_info!("{by} asks for the window: {came}", by = by, came = came); // i18n: not shown (the log)
         }
-        self.see_to_the_window(None);
+        self.see_to_the_window(who, None);
     }
 
     /// The window process started by [`run`] before this service was made (batch 1230: as soon as the service knows it is the
-    /// one running), kept as [`Service::show_window`] keeps the ones it starts.
+    /// one running), kept as [`Service::show_window_for`] keeps the ones it starts.
     fn adopt_window(&self, child: Child, started: Instant) {
         *self.window.locked() = Some((child, started));
     }
@@ -2151,6 +2144,8 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         }
     };
     orbiters_core::start_trace::stage("one instance"); // i18n: not shown (the start trace)
+    // (read before anything tidies the note it is in)
+    let by_itself = !hidden && controller::update::came_back_by_itself();
     // An update is being installed since the person quit: this process would hold its files. Its setup opens the app after it.
     #[cfg(windows)]
     if crate::children::sandboxed_service().is_none() && left_to_the_setup(hidden) {
@@ -2357,10 +2352,14 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     door.open()?;
     orbiters_core::start_trace::stage("listening");
     // The window started above is seen to until it is up; one that could not be started is started once more, as a second launch would.
+    // Whoever opens the app asks for its window, on whatever page (a shared file's, a restart's): it does not stay behind a program that fills
+    // the screen. An update that waited for work to end brings the app back by itself.
+    let who = if hidden { Asks::Start } else if by_itself { Asks::App } else { Asks::First };
     if window_started {
-        service.see_to_the_window(None);
+        log_info!("{by} asks for the window: one was started with it", by = Word(who.said())); // i18n: not shown (the log)
+        service.see_to_the_window(who, None);
     } else if !hidden || opened_early.load(Ordering::Acquire) {
-        service.show_window();
+        service.show_window_for(who);
     }
     orbiters_core::start_trace::done("service", "ready"); // i18n: not shown (the start trace)
     WAS_THERE.store(true, Ordering::Release);

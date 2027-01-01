@@ -32,7 +32,7 @@ pub enum TileAct {
     Around,
     /// It shows small before the person.
     Small,
-    /// Share to …: its friends to choose, on the sheet. On every picture that can be shared (batch 1332).
+    /// Its friends to choose, on the sheet. Always on every picture that can be shared, pointed at or not ([`tile_share`], batch 1332).
     Share,
     /// It goes (only on the one showing).
     Hide,

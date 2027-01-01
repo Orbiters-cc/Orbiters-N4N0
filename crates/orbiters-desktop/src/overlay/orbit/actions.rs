@@ -51,7 +51,7 @@ impl Panels {
         if sheet == Some(Sheet::Social) {
             self.social_follow_pointer();
         }
-        // The gallery's tile pointed at: its buttons come on it (batch 1201 B; on a screen too since batch 1332).
+        // The gallery's tile pointed at: its other buttons come on it beside Share, which is always there (batches 1201 B and 1332).
         let tile = self
             .sheet_pointer
             .filter(|_| sheet == Some(Sheet::Pictures) && self.facts.opened.is_none() && !self.social_picking && !stale)

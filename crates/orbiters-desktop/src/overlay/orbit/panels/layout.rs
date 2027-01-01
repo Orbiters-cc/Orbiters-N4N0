@@ -1640,9 +1640,15 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             let mut out = Vec::new();
             // Under the buttons, and so under them for the pointer too.
             out.extend(tiles_on_page(facts).map(|(i, rect)| Item { action: Action::Capture(i), rect, look: Look::Capture(i) }));
-            // The picture pointed at: its own buttons, over its tile, before the person moves on (batch 1201 B). Only those
-            // whole in view, under the toolbar. Suppressed while picking a picture to send from Social.
+            // Share on every tile (owner, batch 1332), as much of it as is in view: it scrolls with its tile. Then the picture pointed at: its own
+            // buttons, over its tile, before the person moves on (batch 1201 B). Only those whole in view, under the toolbar. None while picking a
+            // picture to send from Social.
             if !facts.social_picking {
+                let view = Rect::from_min_max(pos2(0.0, GALLERY_TOP), pos2(1024.0, 576.0));
+                out.extend(tiles_on_page(facts).filter_map(|(n, tile)| {
+                    let at = tile_share(facts, n, tile)?.intersect(view);
+                    at.is_positive().then_some(Item { action: Action::Tile(n, TileAct::Share), rect: at, look: Look::TileAct(n, TileAct::Share) })
+                }));
                 if let Some((n, rect)) = facts.gallery_pointed.and_then(|n| tiles_on_page(facts).find(|t| t.0 == n)) {
                     let acts = tile_acts(facts, n);
                     for (act, at) in acts.iter().zip(tile_act_rects(rect, acts.len())) {

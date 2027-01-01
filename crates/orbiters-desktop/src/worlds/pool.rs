@@ -9,14 +9,18 @@
 //! - A set that lets a request go (scrolled past, the page closed) takes it out; nobody left asking, it is not read.
 
 use super::{Loaded, Picture};
+use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::Duration;
 
 /// Loaders reading at once.
 pub(super) const LOADERS: usize = 8;
 /// Of those, the most that may be waiting on VRChat's pace.
 const THROUGH_VRCHAT: usize = 2;
+/// When a loader that could not be started is tried again, where there is none.
+const AGAIN: Duration = Duration::from_secs(1);
 
 /// Where a set wants a picture handed: its own list of what arrived, and the interface to wake.
 #[derive(Clone)]
@@ -70,17 +74,34 @@ impl Pool {
             }
         }
         if st.started < LOADERS {
-            st.started += 1;
-            let n = st.started;
-            std::thread::Builder::new().name(format!("pictures-{n}")).spawn(move || self.load()).expect("picture loader");
+            self.one_more(&mut st, |n| self.loader(n));
         }
         drop(st);
         self.ready.notify_one();
     }
 
+    fn loader(&'static self, n: usize) -> std::io::Result<()> {
+        std::thread::Builder::new().name(format!("pictures-{n}")).spawn(move || self.load()).map(drop)
+    }
+
+    /// Starts one that reads. The system may refuse it (production 60696: no memory left, and the window ended there): the others read what
+    /// waits, and where there is none yet, whoever waits for a picture looks again in a moment ([`Self::forward`]).
+    fn one_more(&self, st: &mut State, start: impl FnOnce(usize) -> std::io::Result<()>) {
+        let started = start(st.started + 1);
+        if started.is_ok() {
+            st.started += 1;
+        } else if st.started == 0 {
+            st.askers.values().flatten().for_each(|a| a.ctx.request_repaint_after(AGAIN));
+        }
+        started.or_log("a thread could not be started"); // i18n: not shown (the log)
+    }
+
     /// Brings a waiting picture forward (it is on screen); whether it is waiting.
-    pub(super) fn forward(&self, picture: &Picture) -> bool {
+    pub(super) fn forward(&'static self, picture: &Picture) -> bool {
         let mut st = self.state.locked();
+        if st.started == 0 && !st.queue.is_empty() {
+            self.one_more(&mut st, |n| self.loader(n));
+        }
         let Some(i) = st.queue.iter().position(|p| p == picture) else { return false };
         let p = st.queue.remove(i);
         st.queue.push(p);
@@ -148,4 +169,21 @@ impl Pool {
             orbiters_ui::anim::wake(&a.ctx);
         }
     }
+}
+
+/// 60696: the system had no memory for a thread, and the window ended.
+#[test]
+fn a_loader_that_cannot_be_started_is_started_later() {
+    let pool = Pool { state: Mutex::default(), ready: Condvar::new() };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let ctx = egui::Context::default();
+    ctx.set_request_repaint_callback(move |asked| drop(tx.send(asked.delay)));
+    let mut st = pool.state.locked();
+    let picture = Picture::Session("a session".into());
+    st.askers.insert(picture, vec![Asker { set: 1, done: Arc::default(), ctx, backend: None }]);
+    pool.one_more(&mut st, |n| Err(std::io::Error::from_raw_os_error(if n == 1 { 1455 } else { 0 })));
+    assert_eq!((st.started, rx.try_iter().last()), (0, Some(AGAIN)), "the page looks again");
+    pool.one_more(&mut st, |_| Ok(()));
+    pool.one_more(&mut st, |_| Err(std::io::Error::from_raw_os_error(1455)));
+    assert_eq!((st.started, rx.try_iter().last()), (1, None), "the one there is reads what waits");
 }

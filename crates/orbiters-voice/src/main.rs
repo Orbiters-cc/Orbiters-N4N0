@@ -67,6 +67,8 @@ const STALL: Duration = Duration::from_secs(60);
 /// open) is left for the next one, what came kept: well under [`STALL`] (with the 20 s to connect too), so a silent mirror
 /// never ends the install before the publisher is asked. A slow line that keeps sending has no time limit.
 const SILENT: Duration = Duration::from_secs(20);
+/// How often in all a source that broke off is asked for the rest of a file, after the others.
+const ASKED_AGAIN: usize = 3;
 /// The share of the progress bar the downloads take; unpacking (15 to 30 s) the rest.
 const DOWNLOAD_SHARE: f32 = 0.9;
 /// Microphone packets the capture thread may have waiting for the loop (one every 10 ms or so): more are dropped. Ten seconds (640 KB at
@@ -1359,7 +1361,9 @@ fn forget_other_archives(models: &Path, keep: &Path) {
 }
 
 /// Downloads `model` into `to` from each of its sources in turn ([`voice::Model::sources`] with `mirror`) until one sends the
-/// pinned bytes. A disk that cannot be written to ends it at once; anything else goes on to the next source.
+/// pinned bytes. A disk that cannot be written to ends it at once; anything else goes on to the next source. One that had sent some of it
+/// and broke off is asked for the rest again when no other had it: the publisher's file may be another by now (production 60664: 26 KB from
+/// Orbiters, then silence, and the publisher had replaced its archive).
 fn fetch(model: &voice::Model, mirror: &str, to: &Path, progress: &Progress) -> anyhow::Result<()> {
     fetch_within(model, mirror, to, progress, SILENT)
 }
@@ -1367,7 +1371,9 @@ fn fetch(model: &voice::Model, mirror: &str, to: &Path, progress: &Progress) -> 
 /// [`fetch`], each source left after `silent` without a byte.
 fn fetch_within(model: &voice::Model, mirror: &str, to: &Path, progress: &Progress, silent: Duration) -> anyhow::Result<()> {
     let mut causes = Vec::new();
-    for (source, url) in model.sources(mirror) {
+    let mut ask = std::collections::VecDeque::from(model.sources(mirror));
+    let mut again = ASKED_AGAIN;
+    while let Some((source, url)) = ask.pop_front() {
         // Each source has its own time: the watchdog's clock starts again with it.
         progress.moved();
         match download(&download_agent(&url, silent), &url, source, to, model.expected, progress, silent) {
@@ -1385,10 +1391,15 @@ fn fetch_within(model: &voice::Model, mirror: &str, to: &Path, progress: &Progre
             }
             Err(failed) => {
                 let disk = failed.causes.iter().any(|c| matches!(c, InstallCause::Disk { .. }));
+                let broke_off = matches!(failed.causes.last(), Some(InstallCause::Network { have: 1.., .. } | InstallCause::Silent { have: 1.., .. }));
                 eprintln!("voice: {} from {source:?}: {}", model.mirror_file, orbiters_core::app_log::Plain::plain(&voice::Causes(&failed.causes)));
                 causes.extend(failed.causes);
                 if disk {
                     return Err(anyhow::Error::new(Failed { causes, shown: failed.shown }));
+                }
+                if broke_off && again > 0 {
+                    again -= 1;
+                    ask.push_back((source, url));
                 }
             }
         }
@@ -2364,6 +2375,42 @@ mod tests {
         drop((release, release_up));
         held.join().unwrap();
         held_up.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 60664: Orbiters' copy broke off after a little, and the publisher has another file by now. The rest comes from Orbiters.
+    #[test]
+    fn a_source_that_broke_off_is_asked_for_the_rest_when_no_other_has_it() {
+        let dir = temp("broke-off");
+        let part = dir.join("model.part");
+        let body: Vec<u8> = (0..60_000u32).map(|i| (i % 223) as u8).collect();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mirror = format!("http://127.0.0.1:{}/model", listener.local_addr().unwrap().port());
+        let sent = body.clone();
+        let server = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for first in [true, false] {
+                let (mut socket, _) = listener.accept().unwrap();
+                let (mut request, mut byte) = (Vec::new(), [0u8; 1]);
+                while !request.ends_with(b"\r\n\r\n") && socket.read(&mut byte).unwrap_or(0) == 1 {
+                    request.push(byte[0]);
+                }
+                asked.push(String::from_utf8_lossy(&request).to_lowercase().contains("range: bytes=20000-"));
+                let head = if first {
+                    format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", sent.len())
+                } else {
+                    format!("HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes 20000-{}/{}\r\nConnection: close\r\n\r\n", sent.len() - 20_000, sent.len() - 1, sent.len())
+                };
+                let _ = socket.write_all(head.as_bytes());
+                let _ = socket.write_all(if first { &sent[..20_000] } else { &sent[20_000..] });
+            }
+            asked
+        });
+        let (upstream, upstream_server) = serve(vec![7u8; 61_000], true);
+        fetch_within(&model_of(&upstream, &body), &folder(&mirror), &part, &Progress::new(), Duration::from_secs(4)).unwrap();
+        upstream_server.join().unwrap();
+        assert_eq!(server.join().unwrap(), [false, true], "the whole first, then only the rest");
+        assert_eq!(std::fs::read(&part).unwrap(), body);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

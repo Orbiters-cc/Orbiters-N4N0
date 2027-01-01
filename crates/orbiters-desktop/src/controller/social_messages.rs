@@ -53,7 +53,7 @@ pub(super) fn report_pause(failures: u32) -> Duration {
     REPORT_RETRY.saturating_mul(1 << failures.saturating_sub(1).min(8)).min(REPORT_RETRY_MOST)
 }
 /// A message not taken by Orbiters within this is not sent, with why (review 1204 #7): never "Sending…" for ever.
-const SENDING_MOST: Duration = Duration::from_secs(if cfg!(test) { 6 } else { 45 });
+const SENDING_MOST: Duration = Duration::from_secs(45);
 /// The inbox is read this often while the stream is down, and at least this often anyway.
 const INBOX_EVERY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 const INBOX_ANYWAY: Duration = Duration::from_secs(600);
@@ -824,7 +824,7 @@ impl super::Controller {
         self.update(|s| s.settings.consent.friends = true);
     }
 
-    fn messages_tick(self: &Shared) {
+    pub(super) fn messages_tick(self: &Shared) {
         // With the friends' codes off nobody could find this app: it does not register, but for ChatGPT, which the person let ask on
         // this computer (without the friends then: `messages_report`).
         let signed = self.messages_signed().filter(|_| self.friend_codes_on() || self.chatgpt_switched_on());
@@ -950,7 +950,12 @@ impl super::Controller {
         if messages_open {
             self.messages_report(&api, &token, &stamp, &keys, &account, &friends);
             if self.social_messages.locked().reported.as_deref() != Some(account.as_str()) {
-                let why = self.social_messages.locked().problem.clone().unwrap_or_else(|| tr("Orbiters couldn't be reached. Try again.").to_string());
+                let why = {
+                    let rt = self.social_messages.locked();
+                    // (Turned off since this turn asked: they say so, not that Orbiters could not be reached.)
+                    let off = (rt.open == Some(false)).then(|| tr("Orbiters messages are off right now.").to_string());
+                    off.or_else(|| rt.problem.clone()).unwrap_or_else(|| tr("Orbiters couldn't be reached. Try again.").to_string())
+                };
                 self.messages_settle(&why);
                 self.messages_publish();
                 return;
@@ -1235,11 +1240,16 @@ impl super::Controller {
                 rt.pending.iter().find(|(a, p)| a == account && p.failed.is_none()).map(|(_, p)| (p.clone(), rt.contacts.get(&p.to).cloned()))
             };
             let Some((p, devices)) = next else { return };
+            let mut off = false;
             let outcome = match devices {
                 None => Err(tr("They can't get Orbiters messages right now.").to_string()),
                 Some(devices) => {
                     let plain = Plain { v: 1, from: account.to_string(), to: p.to.clone(), text: p.text.clone(), at: rfc3339(p.at), op: p.op.clone() };
                     send(api, token, keys, &plain, &devices).map_err(|r| {
+                        off = r.is(404, "not_found");
+                        if off {
+                            return tr("Orbiters messages are off right now.").to_string();
+                        }
                         if r.status != 0 && r.status < 500 && r.status != 429 {
                             orbiters_core::log_warn!("messages: not sent ({status})", status = r.status); // i18n: not shown (the log)
                         }
@@ -1248,6 +1258,15 @@ impl super::Controller {
                 }
             };
             if !self.messages_current(stamp) {
+                return;
+            }
+            if off {
+                // Turned off since this turn asked: all that waits says so, and the gate is asked at the next turn.
+                let mut rt = self.social_messages.locked();
+                (rt.open, rt.gate_due, rt.streaming) = (Some(false), None, None);
+                rt.contacts.clear();
+                drop(rt);
+                self.messages_settle(tr("Orbiters messages are off right now."));
                 return;
             }
             match outcome {
@@ -1764,6 +1783,8 @@ pub(super) mod tests {
         pub(in crate::controller) seen: Vec<String>,
         /// The gate shut (every route answers 404), or the device route failing (503).
         pub(in crate::controller) closed: bool,
+        /// It shuts as this is asked ("METHOD route"): the app is in the middle of a turn then.
+        pub(in crate::controller) shuts_at: Option<&'static str>,
         pub(in crate::controller) down: bool,
         /// How many times each "<credential> METHOD route" was asked.
         pub(in crate::controller) asked: BTreeMap<String, usize>,
@@ -1801,6 +1822,9 @@ pub(super) mod tests {
             let (route, query) = path.split_once('?').unwrap_or((path, ""));
             let q = |k: &str| query.split('&').find_map(|p| p.strip_prefix(&format!("{k}="))).unwrap_or("").to_string();
             *self.asked.entry(format!("{token} {method} {route}")).or_default() += 1;
+            if self.shuts_at.is_some_and(|at| at == format!("{method} {route}")) {
+                self.closed = true;
+            }
             if self.closed {
                 return (404, json!({ "code": "not_found" }));
             }

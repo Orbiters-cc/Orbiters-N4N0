@@ -54,6 +54,8 @@ struct Known {
 #[derive(Default)]
 struct Members {
     quitting: bool,
+    /// How many are being started now.
+    starting: usize,
     known: Vec<Known>,
     /// The parts Windows refused to start, with that refusal's code and when it came; a part that starts after all leaves.
     blocked: Vec<(BlockedPart, i32, Instant)>,
@@ -156,7 +158,7 @@ pub fn over(child: &mut Child) -> bool {
 
 /// The exit code of the program behind `handle`, once it is set.
 #[cfg(windows)]
-fn exit_code_of(handle: std::os::windows::io::RawHandle) -> Option<i32> {
+pub(crate) fn exit_code_of(handle: std::os::windows::io::RawHandle) -> Option<i32> {
     use windows::Win32::Foundation::{HANDLE, STILL_ACTIVE};
     use windows::Win32::System::Threading::GetExitCodeProcess;
     let mut code = 0;
@@ -210,11 +212,10 @@ impl Family {
     }
 
     pub const fn new() -> Self {
-        Self(Mutex::new(Members { quitting: false, known: Vec::new(), blocked: Vec::new() }), AtomicU64::new(0))
+        Self(Mutex::new(Members { quitting: false, starting: 0, known: Vec::new(), blocked: Vec::new() }), AtomicU64::new(0))
     }
 
     pub fn start(&self, cmd: &mut Command, what: &'static str, tie: Tie) -> std::io::Result<Child> {
-        // Held while it starts: Quit either sees this one in the list, or this one sees Quit.
         let mut family = self.0.locked();
         if family.quitting {
             return Err(std::io::Error::other(format!("{what} was not started: the app is quitting"))); // i18n: not shown (a log's line)
@@ -225,7 +226,21 @@ impl Family {
         if let Some((_, code, _)) = family.blocked.iter().find(|(p, _, at)| Some(*p) == part && at.elapsed() < BLOCKED_AGAIN_AFTER) {
             return Err(std::io::Error::from_raw_os_error(*code));
         }
-        let child = match cmd.spawn() {
+        // Not held while it starts: an antivirus that looks at the program keeps Windows at it for as long as it likes, and whoever asked for
+        // the others would wait behind it (batch 1323). Quit either sees this one in the list, or this one sees Quit.
+        family.starting += 1;
+        drop(family);
+        let started = cmd.spawn();
+        family = self.0.locked();
+        family.starting -= 1;
+        if family.quitting {
+            drop(family);
+            if let Ok(mut child) = started {
+                let _ = child.kill();
+            }
+            return Err(std::io::Error::other(format!("{what} was not started: the app is quitting"))); // i18n: not shown (a log's line)
+        }
+        let child = match started {
             Ok(child) => child,
             Err(e) => {
                 if let Some(part) = part {
@@ -244,6 +259,9 @@ impl Family {
         }
         if tie == Tie::Job {
             crate::worker::keep_with_service(&child);
+        }
+        if crate::last_ends::is_followed(what) {
+            crate::last_ends::follow(&child, what);
         }
         match Known::of(&child, what) {
             Ok(known) => family.known.push(known),
@@ -319,6 +337,11 @@ impl Family {
 
     pub fn end_all(&self, grace: Duration) -> Vec<(u32, &'static str)> {
         let until = Instant::now() + grace;
+        // (one that is being started now is not in the list yet: a start takes a moment, and one that is held is not waited for)
+        let begun = Instant::now();
+        while self.0.locked().starting > 0 && begun.elapsed() < grace.min(STARTS_IN) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let mut known = std::mem::take(&mut self.0.locked().known);
         loop {
             // (what has ended is Windows' to clear away: a quit does not wait for that, and what comes after it looks for itself)
@@ -351,6 +374,9 @@ impl Family {
         ended
     }
 }
+
+/// What Windows takes to start a program that nobody holds, many times over.
+const STARTS_IN: Duration = Duration::from_secs(1);
 
 /// What a program Windows would not end, as it was leaving, still gets after the others are gone.
 const LEAVING_LONGER: Duration = Duration::from_secs(4);
@@ -552,6 +578,11 @@ pub fn blocked_by_windows(e: &std::io::Error) -> bool {
 /// Windows' ERROR_SHARING_VIOLATION.
 const IN_USE: i32 = 32;
 
+/// Whether the system would not start a program because somebody has its file for itself: an antivirus that looks at it, for seconds.
+pub(crate) fn in_use(e: &std::io::Error) -> bool {
+    cfg!(windows) && (e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(IN_USE))
+}
+
 /// Starts `cmd`, a program written to the disk a moment ago, asked again for as long as `within` while the system denies it: an antivirus that
 /// still looks at a new program has Windows answer "access denied" for it (production 60064: an update's setup, not started and the old
 /// version kept), or "in use by another process" while it holds the file open for itself.
@@ -579,6 +610,8 @@ pub(crate) fn is_trial() -> bool {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    #[cfg(windows)]
+    use std::path::Path;
 
     /// A program that waits a minute and leaves only when ended.
     fn sleeper() -> Command {
@@ -597,6 +630,114 @@ pub(crate) mod tests {
         };
         cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
         cmd
+    }
+
+    /// A file held as an antivirus holds one it looks at: whoever opens it waits, until this is dropped (an opportunistic lock, never answered).
+    #[cfg(windows)]
+    pub(crate) struct HeldFile {
+        file: std::fs::File,
+        over: Box<Overlapped>,
+    }
+
+    #[cfg(windows)]
+    #[repr(C)]
+    struct Overlapped {
+        internal: [usize; 2],
+        offset: u64,
+        event: windows::Win32::Foundation::HANDLE,
+    }
+
+    #[cfg(windows)]
+    impl HeldFile {
+        pub(crate) fn new(path: &std::path::Path) -> Self {
+            use std::os::windows::fs::OpenOptionsExt;
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::Foundation::HANDLE;
+            use windows::Win32::System::Threading::CreateEventW;
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn DeviceIoControl(file: HANDLE, code: u32, given: *const u8, n: u32, got: *mut u8, m: u32, done: *mut u32, over: *mut Overlapped) -> i32;
+            }
+            const FSCTL_REQUEST_BATCH_OPLOCK: u32 = 0x0009_0008;
+            const OVERLAPPED_IO: u32 = 0x4000_0000;
+            let file = std::fs::File::options().read(true).custom_flags(OVERLAPPED_IO).open(path).unwrap();
+            // SAFETY: an event of this process, and a request that its own structure outlives: both are kept in `Self`.
+            unsafe {
+                let mut over = Box::new(Overlapped { internal: [0; 2], offset: 0, event: CreateEventW(None, true, false, None).unwrap() });
+                let (begun, mut done) = (Instant::now(), 0);
+                // (one that just started it may have it open for a moment more)
+                while DeviceIoControl(HANDLE(file.as_raw_handle()), FSCTL_REQUEST_BATCH_OPLOCK, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut done, &mut *over) != 0
+                    || std::io::Error::last_os_error().raw_os_error() != Some(997)
+                {
+                    assert!(begun.elapsed() < Duration::from_secs(5), "{} could not be held: {}", path.display(), std::io::Error::last_os_error());
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Self { file, over }
+            }
+        }
+
+        /// Somebody waits for it now.
+        pub(crate) fn is_waited_for(&self) -> bool {
+            // SAFETY: the event this owns.
+            unsafe { windows::Win32::System::Threading::WaitForSingleObject(self.over.event, 0) == windows::Win32::Foundation::WAIT_OBJECT_0 }
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for HeldFile {
+        fn drop(&mut self) {
+            use std::os::windows::io::AsRawHandle;
+            use windows::Win32::Foundation::{CloseHandle, HANDLE};
+            use windows::Win32::System::Threading::WaitForSingleObject;
+            #[link(name = "kernel32")]
+            unsafe extern "system" {
+                fn CancelIo(file: HANDLE) -> i32;
+            }
+            // SAFETY: the request is over (answered, or given up here) before its structure goes; whoever waits goes on once the file is closed.
+            unsafe {
+                CancelIo(HANDLE(self.file.as_raw_handle()));
+                WaitForSingleObject(self.over.event, 2000);
+                let _ = CloseHandle(self.over.event);
+            }
+        }
+    }
+
+    /// 60388: an antivirus looked at the program being started, and Windows was at it for 4 s. Whoever asks for the other programs does not wait
+    /// behind that, and Quit leaves nothing that starts after it.
+    #[cfg(windows)]
+    #[test]
+    fn a_start_that_windows_is_held_at_holds_up_nobody_else() {
+        use std::os::windows::process::CommandExt;
+        let dir = std::env::temp_dir().join(format!("orbiters-held-start-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("held.exe");
+        std::fs::copy(Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32").join("where.exe"), &program).unwrap();
+        let held = HeldFile::new(&program);
+        let family = std::sync::Arc::new(Family::new());
+        let starts = {
+            let (family, program) = (family.clone(), program.clone());
+            std::thread::spawn(move || family.start(Command::new(program).arg("cmd").stdout(std::process::Stdio::null()).creation_flags(0x0800_0000), "test", Tie::Own).map(|c| c.id()))
+        };
+        let begun = Instant::now();
+        while !held.is_waited_for() {
+            assert!(begun.elapsed() < Duration::from_secs(10), "it is not being started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let family = family.clone();
+            std::thread::spawn(move || tx.send((family.running(), family.ended_with(1), family.begin_quit())));
+        }
+        let answered = rx.recv_timeout(Duration::from_secs(3));
+        let begun = Instant::now();
+        let left = answered.is_ok().then(|| family.end_all(Duration::from_millis(300)));
+        let took = begun.elapsed();
+        drop(held);
+        assert_eq!(answered, Ok((Vec::new(), None, false)), "asked while it is being started");
+        assert!(left.unwrap().is_empty() && took < Duration::from_secs(3), "Quit does not wait for it: {took:?}");
+        assert!(starts.join().unwrap().is_err(), "the app quits: it is not started");
+        assert!(family.running().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A program that ended and that Windows does not let go of, as a graphics driver does it for seconds: this process is its debugger, and

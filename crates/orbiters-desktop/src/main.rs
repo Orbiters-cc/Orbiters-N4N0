@@ -77,6 +77,7 @@ mod idle_service;
 mod ipc;
 mod keys;
 mod language;
+mod last_ends;
 #[cfg(target_os = "linux")]
 mod linux;
 mod link_between;
@@ -256,9 +257,14 @@ fn installed_service_network(installed: bool) {
 pub fn main() -> anyhow::Result<()> {
     // The release's version, for the libraries too (orbiters-version says why it is given here).
     orbiters_version::set(env!("ORBITERS_VERSION"));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // How far a window comes before it links is read by the service, from outside.
+    #[cfg(windows)]
+    if args.first().is_some_and(|a| a == "--window") {
+        orbiters_core::start_trace::outside::show();
+    }
     // The start trace's first stage: the loader's time and the C runtime's are what comes before it.
     orbiters_core::start_trace::stage("main");
-    let args: Vec<String> = std::env::args().skip(1).collect();
     // A double click on a shared automation: the app's window, on its page.
     let (args, automations) = automation_open::asked(args);
     // Lightweight WebView2 profile guard (`--web-guard <root> <folder> <pid>`, LF-10): runs before COM, logs or
@@ -268,6 +274,8 @@ pub fn main() -> anyhow::Result<()> {
         return res;
     }
     harness::start_allowed(&args)?;
+    // A window's link before anything that waits for a file, a lock or a driver: from then on it says itself where it stands.
+    window::link_first(&args);
     #[cfg(windows)]
     hold_the_mta();
     sandbox_switches();

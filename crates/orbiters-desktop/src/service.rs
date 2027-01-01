@@ -1261,6 +1261,9 @@ impl Service {
         }
         let Ok(read_half) = stream.try_clone() else { return };
         let mut reader = BufReader::new(read_half);
+        if role == Role::Window {
+            self.asked.locked().heard = Some((pid, Instant::now()));
+        }
         // The client's mailbox: the newest state first (a client reads a snapshot first), then the other messages in
         // order. A client that stops reading leaves one snapshot waiting, never a growing queue.
         let mailbox = Mailbox::new(true);
@@ -1872,9 +1875,20 @@ fn start_window(exe: &std::path::Path, endpoint: &Endpoint, settings: &Settings,
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console for debug builds
+        // (`stopped`, a test's: nothing of it runs, as where an antivirus holds it before its first line)
+        let stopped = if crate::window_up::test_word("stopped") { 0x4 } else { 0 };
+        cmd.creation_flags(0x0800_0000 | stopped); // CREATE_NO_WINDOW: no console for debug builds
     }
-    match crate::children::start(&mut cmd, "window", crate::children::Tie::Job) {
+    // (an antivirus that looks at the program may have its file for itself for seconds: three windows in a row were refused within one, and the
+    // person was told to update a graphics driver, batch 1323)
+    let begun = Instant::now();
+    let started = loop {
+        match crate::children::start(&mut cmd, "window", crate::children::Tie::Job) {
+            Err(e) if crate::children::in_use(&e) && begun.elapsed() < FREE_WITHIN && !crate::children::quitting() => std::thread::sleep(Duration::from_millis(250)),
+            started => break started,
+        }
+    };
+    match started {
         Ok(child) => {
             allow_foreground(child.id());
             crate::perf::keeper().locked().role(child.id(), "window");
@@ -1887,6 +1901,10 @@ fn start_window(exe: &std::path::Path, endpoint: &Endpoint, settings: &Settings,
     }
 }
 
+/// How long the window's program is asked of Windows again while somebody has its file for itself.
+const FREE_WITHIN: Duration = Duration::from_secs(10);
+/// How long the service's start waits for Windows to start the window's program; it goes on meanwhile, and the window comes when it does.
+const WINDOW_STARTS_WITHIN: Duration = Duration::from_millis(700);
 /// How long the window waits for the rest of the service's start before it is linked all the same.
 const LINK_WITHIN: Duration = Duration::from_millis(1500);
 /// How long the start waits for what an interrupted move of a shared project left ([`crate::device_projects::recover`]).
@@ -1896,6 +1914,16 @@ const FOLDERS_WITHIN: Duration = Duration::from_secs(1);
 /// How long the word that an update is being installed waits for its setup's window.
 #[cfg(any(windows, target_os = "macos"))]
 const SETUP_WINDOW_WITHIN: Duration = Duration::from_secs(20);
+
+/// Starts the window's process on a thread of its own: what comes of it, once Windows is done with it.
+fn start_early(exe: &std::path::Path, endpoint: &Endpoint, settings: &Settings) -> Option<mpsc::Receiver<std::io::Result<Child>>> {
+    let (tx, rx) = mpsc::channel();
+    let (exe, endpoint, settings) = (exe.to_path_buf(), endpoint.clone(), settings.clone());
+    let start = move || {
+        let _ = tx.send(start_window(&exe, &endpoint, &settings, Draws::AsChosen));
+    };
+    std::thread::Builder::new().name("window-start".into()).spawn(start).ok().map(|_| rx)
+}
 
 /// Lets the window (and every other client) link: once, by whoever comes first of the end of the start and [`LINK_WITHIN`]. A
 /// step of the start that waits for the disk, the antivirus or a lock then holds up what it does, never the window (2026-12-23).
@@ -2172,7 +2200,17 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let endpoint = Endpoint { port: listener.local_addr()?.port(), token: uuid::Uuid::new_v4().simple().to_string() };
     let exe = std::env::current_exe()?;
-    let early_window = if hidden { None } else { start_window(&exe, &endpoint, &settings, Draws::AsChosen).ok().map(|child| (child, Instant::now())) };
+    let asked_for = Instant::now();
+    let early_start = if hidden { None } else { start_early(&exe, &endpoint, &settings) };
+    // (the window there, or the start that Windows is still at)
+    let (early_window, late_window) = match early_start.map(|starts| (starts.recv_timeout(WINDOW_STARTS_WITHIN), starts)) {
+        None | Some((Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected), _)) => (None, None),
+        Some((Ok(Ok(child)), _)) => (Some((child, Instant::now())), None),
+        Some((Err(mpsc::RecvTimeoutError::Timeout), starts)) => {
+            log_info!("start: Windows is still at the start of the window's program: the start goes on"); // i18n: not shown (the log)
+            (None, Some(starts))
+        }
+    };
     orbiters_core::start_trace::stage("window started"); // i18n: not shown (the start trace)
     // (the window process reaches nothing of VRChat or SteamVR: the scan is waited for before the controller, which does)
     require_idle_host()?;
@@ -2234,9 +2272,12 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
 
     #[cfg(not(windows))]
     let (quit_tx, quit_rx) = mpsc::channel();
-    let window_started = early_window.is_some();
+    let window_started = early_window.is_some() || late_window.is_some();
     if let Some((child, started)) = early_window {
         service.adopt_window(child, started);
+    }
+    if let Some(starts) = late_window {
+        service.is_starting(asked_for, starts);
     }
     service.the_app.store(true, Ordering::Relaxed);
     #[cfg(not(windows))]

@@ -1134,6 +1134,13 @@ impl OverlaySource {
     }
 }
 
+/// How many overlays this process made and did not let go of: they come out of the 128 of all programs together.
+pub fn overlays_held() -> i32 {
+    HELD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static HELD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
 /// `VROverlayFlags` used here (bit masks).
 pub mod overlay_flag {
     pub const NO_DASHBOARD_TAB: i32 = 1 << 3;
@@ -1164,6 +1171,7 @@ impl Overlay<'_> {
         let (mut main, mut thumb) = (0, 0);
         // SAFETY: entry 67 is CreateDashboardOverlay.
         overlay_result(unsafe { entry::<F>(self.table, 67)(key.as_ptr(), name.as_ptr(), &mut main, &mut thumb) })?;
+        HELD.fetch_add(2, std::sync::atomic::Ordering::Relaxed);
         Ok((main, thumb))
     }
 
@@ -1183,6 +1191,7 @@ impl Overlay<'_> {
         let mut handle = 0;
         // SAFETY: entry 1 is CreateOverlay.
         overlay_result(unsafe { entry::<F>(self.table, 1)(key.as_ptr(), name.as_ptr(), &mut handle) })?;
+        HELD.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(handle)
     }
 
@@ -1190,6 +1199,9 @@ impl Overlay<'_> {
         type F = unsafe extern "system" fn(u64) -> i32;
         // SAFETY: entry 3 is DestroyOverlay.
         let done = overlay_result(unsafe { entry::<F>(self.table, 3)(handle) });
+        if done.is_ok() {
+            HELD.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
         seen::gone(handle);
         done
     }

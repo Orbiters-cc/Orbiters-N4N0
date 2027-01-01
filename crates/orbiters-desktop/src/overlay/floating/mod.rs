@@ -125,6 +125,13 @@ pub(super) fn turning() -> u64 {
     SINCE.get_or_init(Instant::now).elapsed().as_millis() as u64 / 83
 }
 
+/// SteamVR did not make one of these overlays. (Full, it is no fault: other programs hold most of its room.)
+fn refused(e: &anyhow::Error) {
+    if !super::slots::is_full(e) {
+        log_warn!("{e}", e = e);
+    }
+}
+
 /// The band's id for the card of the picture `offer` ([`crate::controller::explorer::Offer::id`], a hash: cut under the kinds' bits).
 fn capture_band_id(offer: u64) -> u64 {
     (offer & (CAPTURE_BIT - 1)) | CAPTURE_BIT
@@ -246,15 +253,15 @@ impl Floating {
         Ok(Self {
             key: key.to_string(),
             watch: Watch::new(overlay, key, watch::Button::Menu)?,
-            screen_button: screen::OFFERED.then(|| Watch::new(overlay, key, watch::Button::Screen).map_err(|e| log_warn!("{e}", e = e)).ok()).flatten(),
+            screen_button: screen::OFFERED.then(|| Watch::new(overlay, key, watch::Button::Screen).map_err(|e| refused(&e)).ok()).flatten(),
             screen: None,
             screen_leaving: screen::leaving::Leaving::new(key),
             screen_triggers: Block::default(),
             screen_grips: Block::default(),
-            strip: strip::Strip::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
+            strip: strip::Strip::new(overlay, key).map_err(|e| refused(&e)).ok(),
             folding: strip::Folding::default(),
-            prompt: prompt::Prompt::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
-            stop: stop::Stop::new(overlay, key).map_err(|e| log_warn!("{e}", e = e)).ok(),
+            prompt: prompt::Prompt::new(overlay, key).map_err(|e| refused(&e)).ok(),
+            stop: stop::Stop::new(overlay, key).map_err(|e| refused(&e)).ok(),
             stopped: None,
             rec_beat: None,
             rest_said: None,
@@ -906,7 +913,7 @@ impl Floating {
                 Some(s) => s.close(),
                 None => match screen::Screen::open(cx.overlay, &self.key, &cx.snap.settings.floating.screen) {
                     Ok(s) => self.screen = Some(s),
-                    Err(e) => log_warn!("{e}", e = e),
+                    Err(e) => refused(&e),
                 },
             }
         }

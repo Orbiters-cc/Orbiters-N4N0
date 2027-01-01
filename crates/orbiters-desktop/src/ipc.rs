@@ -1338,7 +1338,11 @@ fn leave_when(told: Instant, within: impl Fn() -> Duration + Send + 'static, sav
 impl Client {
     /// Connects, says hello, and waits for the first snapshot (so the first frame has real data).
     pub fn connect(endpoint: &Endpoint, role: Role) -> anyhow::Result<Arc<Self>> {
+        // (read by the service of a window that it does not hear)
+        use orbiters_core::start_trace::outside::link;
+        link("asks for its link"); // i18n: not shown (the log)
         let stream = TcpStream::connect(("127.0.0.1", endpoint.port))?;
+        link("is at the service's door"); // i18n: not shown (the log)
         stream.set_nodelay(true)?;
         let mut reader = BufReader::new(stream.try_clone()?);
         let mut writer = stream;

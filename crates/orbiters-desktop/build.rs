@@ -19,6 +19,8 @@ const MAIN_STACK: u32 = 8 << 20;
 const DELAY_LOADED: &[&str] = &[
     "uiautomationcore.dll", "mfplat.dll", "mfreadwrite.dll", "opengl32.dll", "d3d11.dll", "setupapi.dll", "pdh.dll",
     "mmdevapi.dll", "propsys.dll", "crypt32.dll", "avrt.dll", "powrprof.dll", "secur32.dll", "winmm.dll",
+    // (these four a start does call: here so that they are Windows' own, ../windows_libraries.rs)
+    "dxgi.dll", "dwmapi.dll", "uxtheme.dll", "version.dll",
 ];
 
 /// Windows' newer heap (Windows 10 2004 and later; an earlier one ignores this and keeps the older). Every process of the app, the graphics

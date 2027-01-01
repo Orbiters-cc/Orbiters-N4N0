@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
 use windows::Win32::Graphics::Gdi::ScreenToClient;
-use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetWindowLongPtrW, LoadCursorW,
     RegisterClassW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HTCLIENT,
@@ -96,7 +96,7 @@ type DCompositionCreateDeviceFn = unsafe extern "system" fn(*mut c_void, *const 
 fn dcomp_create_device_fn() -> Option<DCompositionCreateDeviceFn> {
     static FN: OnceLock<Option<DCompositionCreateDeviceFn>> = OnceLock::new();
     *FN.get_or_init(|| unsafe {
-        let module: HMODULE = LoadLibraryW(w!("dcomp.dll")).ok()?;
+        let module: HMODULE = LoadLibraryExW(w!("dcomp.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
         let proc = GetProcAddress(module, PCSTR(c"DCompositionCreateDevice".as_ptr().cast()))?;
         Some(std::mem::transmute::<_, DCompositionCreateDeviceFn>(proc))
     })

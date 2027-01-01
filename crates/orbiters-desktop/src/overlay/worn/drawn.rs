@@ -188,7 +188,9 @@ impl Drawn {
             let _on_time = OnTime::new();
             if let Err(e) = run(s, &to) {
                 to.told.locked().lost = card_s_fault(&e);
-                log_warn!("the avatar in the headset: {e}", e = e);
+                if !crate::overlay::slots::is_full(&e) {
+                    log_warn!("the avatar in the headset: {e}", e = e);
+                }
             }
             let mut told = to.told.locked();
             (told.stands, told.mirror) = (false, false);

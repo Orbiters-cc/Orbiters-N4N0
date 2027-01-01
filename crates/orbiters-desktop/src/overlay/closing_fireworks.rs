@@ -98,7 +98,9 @@ impl Fireworks {
         let to = shared.clone();
         let thread = std::thread::Builder::new().name("new-year-fireworks".into()).spawn(move || {
             if let Err(e) = run(s, &to) {
-                log_warn!("fireworks in the headset: {e}", e = format!("{e:#}"));
+                if !super::slots::is_full(&e) {
+                    log_warn!("fireworks in the headset: {e:#}", e = e);
+                }
             }
             let mut told = to.told.locked();
             (told.ready, told.over) = (false, u32::MAX);

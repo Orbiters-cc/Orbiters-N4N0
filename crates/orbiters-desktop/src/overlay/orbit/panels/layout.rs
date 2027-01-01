@@ -502,7 +502,6 @@ pub enum Look {
     /// Previous instances' head: Connect VRChat, when only the person's own account can invite them.
     ConnectVrchat,
     /// Over one place's captures: their name, how many, and the way back to every picture.
-    SetHead,
     /// What plays: the ring's cell or the wing's foot.
     Playing,
     /// A control of what plays.
@@ -1637,14 +1636,14 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 out.push(Item { action: Action::PictureStep(true), rect: r(958.0, step_y, 52.0, 52.0), look: Look::Step(true) });
             }
             if turning {
-                // Not made yet: nothing to turn, nor to give, and the one button is at the end of the row.
-                let made = facts.recent.get(n).is_some_and(|r| r.kind == RecentKind::Capture);
-                let rect = if made { SEE_IN_APP } else { SEE_IN_APP.translate(vec2(SHARE_OPENED.right() - SEE_IN_APP.right(), 0.0)) };
-                out.push(Item { action: Action::SeeInApp, rect, look: Look::SeeInApp });
-                if made {
-                    out.push(Item { action: Action::ShareOpened, rect: SHARE_OPENED, look: Look::ShareOpened });
+                out.push(Item { action: Action::SeeInApp, rect: SEE_IN_APP, look: Look::SeeInApp });
+                // Not made yet, it goes to friends once it is (batch 1332), and there is nothing to turn.
+                out.push(Item { action: Action::ShareOpened, rect: SHARE_OPENED, look: Look::ShareOpened });
+                if facts.recent.get(n).is_some_and(|r| r.kind == RecentKind::Capture) {
                     out.push(Item { action: Action::FullView, rect: full_button(TURNING), look: Look::FullView });
                 }
+            } else if facts.recent.get(n).is_some_and(|r| can_share(r.kind)) {
+                out.push(Item { action: Action::ShareOpened, rect: SHARE_PHOTO, look: Look::ShareOpened });
             }
             out
         }
@@ -1654,17 +1653,11 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             let width = (1024.0 - x0 * 2.0 - gap * 2.0 - FILTER_ROOM) / 3.0;
             let mut out = Vec::new();
             // Under the buttons, and so under them for the pointer too.
-            let (rects, _) = gallery_rects(facts);
-            for (i, rect) in rects.iter().enumerate() {
-                let rect = rect.translate(vec2(x0, GALLERY_TOP - facts.gallery_scroll));
-                if rect.bottom() > GALLERY_TOP && rect.top() < 576.0 {
-                    out.push(Item { action: Action::Capture(i), rect, look: Look::Capture(i) });
-                }
-            }
-            // The 3D picture under the laser: its own buttons, over its tile, before the person moves on (batch 1201 B). Only those
+            out.extend(tiles_on_page(facts).map(|(i, rect)| Item { action: Action::Capture(i), rect, look: Look::Capture(i) }));
+            // The picture pointed at: its own buttons, over its tile, before the person moves on (batch 1201 B). Only those
             // whole in view, under the toolbar. Suppressed while picking a picture to send from Social.
             if !facts.social_picking {
-                if let Some((n, rect)) = facts.gallery_pointed.and_then(|n| rects.get(n).map(|r| (n, r.translate(vec2(x0, GALLERY_TOP - facts.gallery_scroll))))) {
+                if let Some((n, rect)) = facts.gallery_pointed.and_then(|n| tiles_on_page(facts).find(|t| t.0 == n)) {
                     let acts = tile_acts(facts, n);
                     for (act, at) in acts.iter().zip(tile_act_rects(rect, acts.len())) {
                         if at.top() >= GALLERY_TOP && at.bottom() <= 576.0 {
@@ -1677,12 +1670,6 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 return out;
             }
             // Without the kit, not two buttons that refuse (all four round 10 judges): one line saying where to add it, and a button there.
-            // One place's captures, opened from their tile: their name and how many over them, and the way back to all of them (round 12's judges found only the band said it).
-            if let Some(name) = &facts.gallery_set {
-                let _ = name;
-                out.push(Item { action: Action::Idle, rect: r(x0, y0, 1024.0 - x0 * 2.0, h), look: Look::SetHead });
-                return out;
-            }
             // A recording starts beside VRChat's camera alone (Enzo, F15): here it says so, and while one runs it is its Stop.
             let record = if stop_shown(facts) { stop_action(facts) } else { Action::Idle };
             if facts.no_camera() {

@@ -277,7 +277,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
             let says = match act {
                 TileAct::Around => tr("Shows it around you, as if you stood there."),
                 TileAct::Small => tr("Shows it small before you: grip it to take it, its hand's stick zooms."),
-                TileAct::Share => tr("Choose friends who see this 3D picture."),
+                TileAct::Share => share_why(facts, n),
                 TileAct::Hide => tr("The 3D picture showing goes."),
                 TileAct::Make(make) => return Some((format!("{} · {}", tr(share_sheet::make_words(make)), title), tr(share_sheet::make_why(make)).into())),
             };
@@ -415,7 +415,7 @@ pub fn caption(action: Action, facts: &Facts) -> Option<(String, String)> {
         }
         Action::QuitAll => (tr("Quit everything").into(), corner_tile_line(action, facts).unwrap_or_default()),
         Action::SeeInApp => (tr("Open in Orbiters").into(), tr("Opens it in Orbiters' own 3D viewer, on your computer.").into()),
-        Action::ShareOpened => (tr("Share").into(), tr("Choose friends who see this 3D picture.").into()),
+        Action::ShareOpened => (tr("Share").into(), facts.opened.map_or("", |n| share_why(facts, n)).into()),
         Action::FullView => (if facts.view_full { tr("Back to its frame") } else { tr("Full screen") }.into(), tr("The 3D view fills the whole sheet, or comes back to its frame.").into()),
         Action::Back => (tr("Back").into(), tr("To the last screen.").into()),
         Action::MicFor(_) => (tr("Your microphones").into(), tr("What the one you press is for.").into()),

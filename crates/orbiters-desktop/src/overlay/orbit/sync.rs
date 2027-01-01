@@ -197,7 +197,7 @@ impl Panels {
         let mut recents_came = false;
         if in_gallery {
             let pick_rule = (self.facts.sheet == Some(Sheet::Pictures) && self.social_picking).then(|| self.social_pick_rule(snap));
-            let gallery_navigation_changed = self.recents.arranged.as_ref().is_some_and(|(filter, _, _, set, picking)| *filter != self.facts.gallery_filter || set != &self.recents.set || *picking != pick_rule);
+            let gallery_navigation_changed = self.recents.arranged.as_ref().is_some_and(|(filter, _, _, picking)| *filter != self.facts.gallery_filter || *picking != pick_rule);
             // A picture or video saved: the folders are looked at again and the list read again, once their changes have gone quiet (batch 1213).
             let videos = orbiters_video::can_play().then_some(snap.settings.video.dir.as_path());
             if self.recents.lister.is_none() {
@@ -225,12 +225,6 @@ impl Panels {
             let listed = self.recents.follow((library, crate::worlds::picture_revision()), &snap.settings.sessions_dir, &snap.settings.picture_folders, videos);
             if listed {
                 wake(|| format!("gallery list read again: {} items (library {library}, picture revision {})", self.recents.loaded.len(), crate::worlds::picture_revision())); // i18n: not shown (a test's note of what woke the panels)
-            }
-            // An open set's heading follows its place's name, when the list read again has another for it.
-            if listed && self.facts.gallery_set.is_some() {
-                if let Some(named) = self.recents.set.as_deref().map(shown_title) {
-                    self.facts.gallery_set = Some(named);
-                }
             }
             let arranged = self.recents.arrange(self.facts.gallery_filter, snap.settings.photos_layout, pick_rule);
             if arranged {
@@ -775,7 +769,6 @@ impl Panels {
                 EMPTY.get_or_init(|| std::sync::Arc::new(Vec::new())).clone()
             },
             recent_pictures: Vec::new(),
-            gallery_set: self.facts.gallery_set.clone(),
             view_said: self.facts.view_said.clone(),
             view_small: self.facts.view_small,
             sheet_hole: self.facts.sheet_hole,

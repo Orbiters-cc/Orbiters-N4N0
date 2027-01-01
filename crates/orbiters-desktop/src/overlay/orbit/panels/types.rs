@@ -32,7 +32,7 @@ pub enum TileAct {
     Around,
     /// It shows small before the person.
     Small,
-    /// Share to …: N4N0's History on the sheet, its friends to choose.
+    /// Share to …: its friends to choose, on the sheet. On every picture that can be shared (batch 1332).
     Share,
     /// It goes (only on the one showing).
     Hide,
@@ -648,35 +648,23 @@ impl Gallery {
         NONE.get_or_init(Gallery::default).clone()
     }
 
-    /// Every tile one size, three a row, in the gallery and in a set opened from it alike: one shape for photo and capture (round 13's judges: rows of four photos beside
-    /// rows of three captures), and no row stretched to fill (round 14's judges: a set's last tile came out wider). A tall picture is cropped rather than a sliver.
+    /// Every tile one size, three a row: one shape for photo and capture (round 13's judges: rows of four photos beside rows of three captures), and no row
+    /// stretched to fill. A tall picture is cropped rather than a sliver.
     /// The layout chosen in the app does not change it: with one shape, its layouts would all come to this.
     pub fn new(items: Vec<Recent>, layout: orbiters_core::settings::GalleryLayout) -> Self {
-        Self::shaped(items, layout, false)
-    }
-
-    /// `few`: a set opened from the gallery. Four or fewer lie two a row, as large as the sheet holds them: three a row left half of it empty (round 15's judges).
-    pub fn shaped(items: Vec<Recent>, layout: orbiters_core::settings::GalleryLayout, few: bool) -> Self {
         let _ = layout;
         if items.is_empty() {
             return Self::default();
         }
         // A little room under the toolbar: the first row read as cut under it.
         const UNDER_THE_TOOLBAR: f32 = 10.0;
-        let columns = if few && items.len() <= 4 { 2 } else { GALLERY_COLUMNS };
-        let mut wide = (1024.0 - 48.0 - GALLERY_GAP * (columns - 1) as f32) / columns as f32;
-        let rows = items.len().div_ceil(columns);
-        if columns == 2 {
-            // Every row in view at once.
-            let room = 576.0 - GALLERY_TOP - UNDER_THE_TOOLBAR - 8.0 - GALLERY_GAP * (rows - 1) as f32;
-            wide = wide.min(room / rows as f32 * 16.0 / 9.0);
-        }
+        let wide = (1024.0 - 48.0 - GALLERY_GAP * (GALLERY_COLUMNS - 1) as f32) / GALLERY_COLUMNS as f32;
+        let rows = items.len().div_ceil(GALLERY_COLUMNS);
         let high = wide * 9.0 / 16.0;
-        let left = (1024.0 - 48.0 - (wide * columns as f32 + GALLERY_GAP * (columns - 1) as f32)) / 2.0;
         let rects: Vec<Rect> = (0..items.len())
             .map(|i| {
-                let (row, column) = (i / columns, i % columns);
-                Rect::from_min_size(pos2(left + column as f32 * (wide + GALLERY_GAP), UNDER_THE_TOOLBAR + row as f32 * (high + GALLERY_GAP)), vec2(wide, high))
+                let (row, column) = (i / GALLERY_COLUMNS, i % GALLERY_COLUMNS);
+                Rect::from_min_size(pos2(column as f32 * (wide + GALLERY_GAP), UNDER_THE_TOOLBAR + row as f32 * (high + GALLERY_GAP)), vec2(wide, high))
             })
             .collect();
         let height = UNDER_THE_TOOLBAR + rows as f32 * (high + GALLERY_GAP) - GALLERY_GAP;
@@ -715,8 +703,6 @@ pub struct Recent {
     /// Its width over its height, 0 when not known.
     pub aspect: f32,
     pub kind: RecentKind,
-    /// How many captures of one place this tile stands for: more than one opens to them.
-    pub count: usize,
 }
 
 impl Recent {
@@ -869,8 +855,6 @@ pub struct Facts {
     pub bloomed: Option<Zone>,
     /// The newest captures, at most six.
     pub recent: Gallery,
-    /// The set of one place's captures open in the gallery, by its name.
-    pub gallery_set: Option<String>,
     /// What the gallery shows; whether it is still being read; the picture shown large, and its picture; each tile on the page's words (its number, its state, how far made) and picture.
     pub gallery_filter: GalleryFilter,
     pub gallery_reading: bool,
@@ -973,7 +957,7 @@ pub struct Facts {
     pub view_showing: bool,
     /// The 3D picture of this computer the 3D view shows or opens (its session folder): its tile shows it is the one (batch 1201 B).
     pub view_dir: Option<PathBuf>,
-    /// The gallery's tile a laser is on, in a headset: its 3D picture's buttons show on it ([`tile_acts`]).
+    /// The gallery's tile pointed at: its buttons show on it ([`tile_acts`]).
     pub gallery_pointed: Option<usize>,
     /// Which instance was last asked for and how that is going, on the button pressed. Which result's link was just copied.
     pub invite_chip: Option<(String, InviteChip)>,

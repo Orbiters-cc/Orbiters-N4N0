@@ -1472,6 +1472,8 @@ pub struct Menu {
     /// Share to … asked from elsewhere for the capture of this folder (batch 1201 B, [`Menu::share_folder`]), and when: its
     /// friends open as soon as History lists it, for [`SHARE_WAIT`] at most, and only while History is still the page.
     share_waiting: Option<(String, Instant)>,
+    /// What Share to … was asked for in the gallery ([`Menu::share_item`]), until the host says where its share stands.
+    apart: Option<CaptureRow>,
     /// World feedback as the host knows it, the world shown (an index of its subjects), the page of Comments shown (from
     /// 0), and the label waiting for its justification on the keyboard.
     pub feedback: FeedbackView,
@@ -2983,9 +2985,14 @@ impl Menu {
         &history[start..(start + CAPTURES_PER_PAGE).min(history.len())]
     }
 
+    /// The capture named `key`, or what the gallery asked to share.
+    fn capture(&self, key: &str) -> Option<&CaptureRow> {
+        self.captures.find(key).or_else(|| self.apart.as_ref().filter(|p| p.key == key))
+    }
+
     /// The capture Share to … or the explicit warning is for.
     pub fn shared_capture(&self) -> Option<&CaptureRow> {
-        self.sharing.as_deref().and_then(|key| self.captures.find(key))
+        self.sharing.as_deref().and_then(|key| self.capture(key))
     }
 
     /// The friends Share to … lists: those whose name [`Menu::find`] finds however the name is written (full-width,
@@ -3058,7 +3065,7 @@ impl Menu {
         }
         if let Some((key, was)) = self.asked.clone() {
             use crate::captures::Sharing;
-            match self.captures.find(&key).map(|c| c.sharing.clone()) {
+            match self.capture(&key).map(|c| c.sharing.clone()) {
                 // The host has not taken it yet.
                 Some(now) if now == was => {}
                 Some(Sharing::Explicit) => {
@@ -3078,6 +3085,11 @@ impl Menu {
                 Some(Sharing::Failed { message }) => {
                     self.asked = None;
                     self.notice = Some(latin(|| tr!("Not shared: {message}", message = message)));
+                }
+                // In no list, it has no row on the page to say it.
+                Some(Sharing::Done { people, .. }) if self.captures.apart.as_ref().is_some_and(|p| p.key == key) => {
+                    self.asked = None;
+                    self.notice = Some(latin(|| tr_n("Shared with {count} friend", "Shared with {count} friends", people as u64)));
                 }
                 Some(_) | None => {
                     self.asked = None;
@@ -3102,6 +3114,24 @@ impl Menu {
         }
         self.share_waiting = Some((folder.to_string(), Instant::now()));
         effects.extend(self.share_waiting_now());
+        effects
+    }
+
+    /// Share to … for a picture of the overlay's gallery, a photo or a capture however old: its friends at once, whether History lists it or not
+    /// (it lists no photo, and the newest captures alone). Nothing is shared before the person chooses friends and presses Share.
+    #[must_use = "a host runs what the menu asks"]
+    pub fn share_item(&mut self, item: CaptureRow) -> Vec<Effect> {
+        let mut effects = self.press(Target::History);
+        if self.page != Page::History {
+            return effects;
+        }
+        self.share_waiting = None;
+        let key = item.key.clone();
+        self.apart = Some(item);
+        if self.capture(&key).is_some_and(CaptureRow::busy) {
+            self.notice = Some(mark("Sharing…").into());
+        }
+        effects.extend(self.share_to(key));
         effects
     }
 
@@ -3145,7 +3175,7 @@ impl Menu {
 
     /// Share publicly: at once, or after the warning for a capture flagged explicit.
     fn share_public(&mut self, key: String) -> Vec<Effect> {
-        let Some(capture) = self.captures.find(&key) else { return Vec::new() };
+        let Some(capture) = self.capture(&key) else { return Vec::new() };
         if !capture.shareable() {
             return Vec::new();
         }
@@ -3163,12 +3193,12 @@ impl Menu {
 
     /// Where capture `key`'s shares stand now.
     fn sharing_of(&self, key: &str) -> crate::captures::Sharing {
-        self.captures.find(key).map(|c| c.sharing.clone()).unwrap_or_default()
+        self.capture(key).map(|c| c.sharing.clone()).unwrap_or_default()
     }
 
     /// Share to …: the friends to choose for capture `key`, read again when they are not.
     fn share_to(&mut self, key: String) -> Vec<Effect> {
-        if !self.captures.find(&key).is_some_and(CaptureRow::shareable) {
+        if !self.capture(&key).is_some_and(CaptureRow::shareable) {
             return Vec::new();
         }
         self.sharing = Some(key);
@@ -4311,6 +4341,35 @@ mod tests {
         assert!(menu.shown.is_none());
     }
 
+    /// Batch 1332: Share to … for a photo of the overlay's gallery: its friends at once, though no list has it; sent, the page says how it goes,
+    /// then how it went; pressed again while it goes, it is not sent twice.
+    #[test]
+    fn a_photo_goes_to_friends_and_the_page_says_how_it_went() {
+        use crate::captures::{CaptureRow, CapturesView, Friend, Friends, Sharing};
+        orbiters_i18n::in_language(orbiters_i18n::Language::En, || {
+            let photo = CaptureRow { key: "C:/Pictures/a.png".into(), world: "World".into(), ..Default::default() };
+            let told = |sharing: Sharing| CapturesView { listed: true, apart: Some(CaptureRow { sharing, ..photo.clone() }), ..Default::default() };
+            let mut menu = Menu { pages: Pages::Share, ..Default::default() };
+            menu.open();
+            let effects = menu.share_item(photo.clone());
+            assert!(effects.contains(&Effect::Friends(true)), "{effects:?}");
+            assert_eq!((menu.page, menu.sharing.as_deref(), menu.share_from), (Page::ShareTo, Some("C:/Pictures/a.png"), Page::History));
+            menu.set_friends(Friends::Ready { friends: vec![Friend { id: "usr_a".into(), name: "Ann".into() }] });
+            let _ = menu.press(Target::Friend(0));
+            let sent = menu.press(Target::SendShare);
+            assert!(sent.iter().any(|e| matches!(e, Effect::ShareCapture(a) if a.key == photo.key && !a.public && a.recipients.len() == 1)), "{sent:?}");
+            // The host has not taken it yet: still on its way.
+            let _ = menu.set_captures(CapturesView { listed: true, ..Default::default() });
+            assert_eq!(menu.notice.as_deref(), Some("Sharing with 1 friend…"));
+            let _ = menu.set_captures(told(Sharing::Busy { public: false, people: 1 }));
+            let again = menu.share_item(photo.clone());
+            assert_eq!(menu.page, Page::History, "on its way: no friends to choose");
+            assert!(again.iter().all(|e| !matches!(e, Effect::Friends(_))) && menu.notice.is_some());
+            let _ = menu.set_captures(told(Sharing::Done { public: false, people: 1 }));
+            assert_eq!(menu.notice.as_deref(), Some("Shared with 1 friend"));
+        });
+    }
+
     /// Batch 1201 B: Share to … asked from a 3D picture's tile or a small view's pane, by its folder: History opens and asks
     /// for the list; once the host lists that capture (its key written with either slash), its friends open, nothing sent;
     /// another capture's list, one still being saved, or the person gone elsewhere first, opens nothing.
@@ -4408,7 +4467,7 @@ mod tests {
         history.extend((0..7).map(|i| row(&format!("C:/s/{i}"), "World")));
         assert_eq!(menu.press(Target::History), [Effect::Captures]);
         assert_eq!(text(&menu, Content::HistoryTitle), "Listing…");
-        let listed = CapturesView { latest: Some(latest.clone()), history: history.clone(), listed: true, note: String::new() };
+        let listed = CapturesView { latest: Some(latest.clone()), history: history.clone(), listed: true, ..Default::default() };
         let keys = |rows: &[CaptureRow]| rows.iter().map(CaptureRow::picture_key).collect::<Vec<_>>();
         assert_eq!(menu.set_captures(listed.clone()), [Effect::Thumbnails(keys(&history[..5]))]);
         assert_eq!((text(&menu, Content::HistoryTitle), text(&menu, Content::PageLabel)), ("8 captures".into(), "1/2".into()));

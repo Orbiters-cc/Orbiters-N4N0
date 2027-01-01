@@ -23,11 +23,6 @@ use orbiters_ui::{icons, widgets};
 #[allow(unused_imports)]
 use std::path::PathBuf;
 
-/// How many a tile or a set stands for, in their own word: ordinary photos are not captures (round 14's judges).
-pub(super) fn how_many(kind: RecentKind, count: usize) -> String {
-    if kind == RecentKind::Picture { tr!("{count} photos", count = count) } else { tr!("{count} captures", count = count) }
-}
-
 /// A capture in the gallery, as the app's own Photos & captures has its tiles: the picture alone, rounded, a dark foot with its name and what it is on it.
 pub(super) fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hovered: bool, pressed: bool) {
     let clip = p.with_clip_rect(Rect::from_min_max(pos2(0.0, GALLERY_TOP), pos2(1024.0, 576.0)));
@@ -52,8 +47,9 @@ pub(super) fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hov
             widgets::icon(&clip, rect.center() - vec2(0.0, 14.0), glyph, 36.0, look::muted());
         }
     }
-    // Its buttons over it while a laser is on it (batch 1201 B): the picture dimmed behind them so that they read (its words over it stay bright), its badge under them.
-    let acting = facts.gallery_pointed == Some(n) && !tile_acts(facts, n).is_empty();
+    // Its buttons over it while it is pointed at (batch 1201 B): the picture dimmed behind them so that they read (its words over it stay bright), its badge under them.
+    // Share alone stands in the corner beside its badge, the picture as it is.
+    let acting = facts.gallery_pointed == Some(n) && tile_acts(facts, n).len() > 1;
     if acting {
         orbiters_ui::paint::fill_convex(&clip, &points, |_| theme::alpha(theme::ink_950(), 0.42));
     }
@@ -69,33 +65,18 @@ pub(super) fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hov
     paint_fit(&clip, pos2(rect.left() + 14.0, rect.bottom() - 37.0), Align2::LEFT_CENTER, &recent.title, font, room, look::label());
     let font = look::font(15.0, weight::MEDIUM);
     paint_fit(&clip, pos2(rect.left() + 14.0, rect.bottom() - 15.0), Align2::LEFT_CENTER, state, font, room, theme::fg_2());
-    // A tile that stands for several captures of one place says how many, on its right: they open to all of them.
-    if recent.count > 1 {
-        let font = look::font(15.0, weight::BOLD);
-        let words = how_many(recent.kind, recent.count);
-        let galley = cached_galley(&clip, &words, &font, Color32::WHITE);
-        let wide = galley.size().x;
-        let pill = Rect::from_min_size(pos2(rect.right() - 10.0 - wide - 40.0, rect.top() + 10.0), vec2(wide + 40.0, 32.0));
-        clip.tile_filled(pill, look::radius(16.0), theme::alpha(theme::ink_900(), 0.94));
-        widgets::icon(&clip, pill.min + vec2(19.0, 16.0), icons::STACK, 17.0, Color32::WHITE);
-        let pos = Align2::LEFT_CENTER.anchor_size(pill.min + vec2(32.0, 16.0), galley.size()).min;
-        clip.galley(pos, galley, Color32::WHITE);
-    }
     let showing = tile_showing(facts, n);
     // On Only 3D a 3D mark on every tile says nothing (round 11's judges): it shows where kinds mix.
     if facts.gallery_filter != GalleryFilter::Captures && !acting {
     // In one gallery with VRChat's pictures, every tile says what it is in the same place (round 8's judges: only some had a badge, so the rest had to be guessed).
-    let (glyph, word, tint) = match recent.kind {
-        RecentKind::Capture => (icons::CUBE, "3D", look::accent()),
-        // A recording with no 3D made of it yet is no photo: its own word (round 10's live gallery called it Photo).
-        RecentKind::NoView => (icons::FILM_STRIP, tr_ctx("a kind of picture", "Recording"), theme::fg_2()),
-        RecentKind::Picture => (icons::IMAGE, tr_ctx("a kind of picture", "Photo"), theme::fg_2()),
-        RecentKind::Video => (icons::PLAY, tr_ctx("a kind of picture", "Video"), theme::fg_2()),
+    let (glyph, tint) = match recent.kind {
+        RecentKind::Capture => (icons::CUBE, look::accent()),
+        RecentKind::NoView => (icons::FILM_STRIP, theme::fg_2()),
+        RecentKind::Picture => (icons::IMAGE, theme::fg_2()),
+        RecentKind::Video => (icons::PLAY, theme::fg_2()),
     };
-    let font = look::font(16.0, weight::BOLD);
-    let galley = cached_galley(&clip, word, &font, Color32::WHITE);
-    let wide = galley.size().x;
-    let badge = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(wide + 48.0, 32.0));
+    let galley = cached_galley(&clip, kind_word(recent.kind), &badge_font(), Color32::WHITE);
+    let badge = Rect::from_min_size(rect.min + vec2(BADGE_IN, BADGE_IN), vec2(galley.size().x + BADGE_MORE, 32.0));
     clip.tile_filled(badge, look::radius(16.0), theme::alpha(theme::ink_900(), 0.94));
     widgets::icon(&clip, badge.min + vec2(21.0, 16.0), glyph, 19.0, tint);
     let pos = Align2::LEFT_CENTER.anchor_size(badge.min + vec2(36.0, 16.0), galley.size()).min;
@@ -125,14 +106,38 @@ pub(super) fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hov
     }
 }
 
+/// A tile's badge: how far in its corner it lies, what it takes besides its word, and that word.
+pub(super) const BADGE_IN: f32 = 10.0;
+pub(super) const BADGE_MORE: f32 = 48.0;
+
+pub(super) fn badge_font() -> FontId {
+    look::font(16.0, weight::BOLD)
+}
+
+pub(super) fn kind_word(kind: RecentKind) -> &'static str {
+    match kind {
+        RecentKind::Capture => "3D",
+        // A recording with no 3D made of it yet is no photo: its own word (round 10's live gallery called it Photo).
+        RecentKind::NoView => tr_ctx("a kind of picture", "Recording"),
+        RecentKind::Picture => tr_ctx("a kind of picture", "Photo"),
+        RecentKind::Video => tr_ctx("a kind of picture", "Video"),
+    }
+}
+
+/// The gallery's tiles on the page, each with its place there: found by where they lie, so that a gallery of any length costs the same.
+pub(super) fn tiles_on_page(facts: &Facts) -> impl Iterator<Item = (usize, Rect)> + '_ {
+    let (rects, _) = gallery_rects(facts);
+    let shift = vec2(24.0, GALLERY_TOP - facts.gallery_scroll);
+    let first = rects.partition_point(|r| r.bottom() <= facts.gallery_scroll);
+    rects.iter().enumerate().skip(first).map(move |(n, r)| (n, r.translate(shift))).take_while(|(_, r)| r.top() < 576.0)
+}
+
 /// The gallery's tile at `p` on the Pictures sheet's page (under its toolbar), as the items place them.
 pub fn gallery_tile_at(facts: &Facts, p: Pos2) -> Option<usize> {
     if p.y < GALLERY_TOP {
         return None;
     }
-    let (rects, _) = gallery_rects(facts);
-    let shift = vec2(24.0, GALLERY_TOP - facts.gallery_scroll);
-    rects.iter().position(|r| r.translate(shift).contains(p))
+    tiles_on_page(facts).find(|(_, r)| r.contains(p)).map(|(n, _)| n)
 }
 
 /// Whether the 3D view shows (or opens) the 3D picture of tile `n` (batch 1201 B): its tile is lit as the one.
@@ -146,30 +151,47 @@ pub(super) fn same_dir(a: &std::path::Path, b: &std::path::Path) -> bool {
     written(a) == written(b)
 }
 
-/// The buttons on tile `n` while a laser is on it: a 3D picture's, in a headset only (on a screen it turns on the sheet); Hide only on the
-/// one showing. On a recording with no 3D yet, what makes it (batch 1235). None on one of VRChat's pictures, or on a tile standing for several
-/// captures (it opens to them).
+/// Whether a picture can go to friends: a photo or a capture; one with no 3D yet goes once that is made. Orbiters takes no video.
+pub(in crate::overlay::orbit) fn can_share(kind: RecentKind) -> bool {
+    kind != RecentKind::Video
+}
+
+/// What Share on tile `n` does.
+pub(super) fn share_why(facts: &Facts, n: usize) -> &'static str {
+    match facts.recent.get(n).map(|r| r.kind) {
+        Some(RecentKind::Picture) => tr("Choose friends who see this picture."),
+        Some(RecentKind::NoView) => tr("Choose friends who see it. It goes to them once its 3D is made."),
+        _ => tr("Choose friends who see this 3D picture."),
+    }
+}
+
+/// The buttons on tile `n` while it is pointed at: Share on all that can be shared, in a headset and on a screen (owner, batch 1332). In a headset also how a
+/// 3D picture shows (on a screen it turns on the sheet), Hide only on the one showing; on a recording with no 3D yet, what makes it (batch 1235).
 pub fn tile_acts(facts: &Facts, n: usize) -> Vec<TileAct> {
     let Some(recent) = facts.recent.get(n) else { return Vec::new() };
-    if !facts.desktop && recent.kind == RecentKind::NoView && recent.count <= 1 {
-        // Another of the person's computers first, where one can (batch 1236).
-        let away = facts.make_away.as_ref().map(|(key, _)| TileAct::Make(Make::Away(*key)));
-        let mut acts: Vec<_> = away.into_iter().chain([TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr)]).collect();
+    let mut acts = match recent.kind {
+        RecentKind::Capture if !facts.desktop => vec![TileAct::Around, TileAct::Small],
+        RecentKind::NoView if !facts.desktop => {
+            // Another of the person's computers first, where one can (batch 1236).
+            let away = facts.make_away.as_ref().map(|(key, _)| TileAct::Make(Make::Away(*key)));
+            away.into_iter().chain([TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr)]).collect()
+        }
+        _ => Vec::new(),
+    };
+    if can_share(recent.kind) {
+        acts.push(TileAct::Share);
+    }
+    if !facts.desktop && recent.kind == RecentKind::NoView {
         acts.extend(making(facts, n).map(|_| TileAct::Make(Make::Stop)));
-        return acts;
     }
-    if facts.desktop || recent.kind != RecentKind::Capture || recent.count > 1 {
-        return Vec::new();
-    }
-    let mut acts = vec![TileAct::Around, TileAct::Small, TileAct::Share];
-    if tile_showing(facts, n) {
+    if !facts.desktop && tile_showing(facts, n) {
         acts.push(TileAct::Hide);
     }
     acts
 }
 
 /// Where a tile's buttons lie over it (`rect`, its place on the page): two a row over its picture, above its words, each a laser's size;
-/// on a tile too low for two rows, one row of round buttons whose names the caption gives.
+/// on a tile too low for them, one row of round buttons whose names the caption gives. One alone lies in the right corner, beside the tile's badge.
 pub fn tile_act_rects(rect: Rect, count: usize) -> Vec<Rect> {
     const PAD: f32 = 12.0;
     const GAP: f32 = 8.0;
@@ -179,6 +201,9 @@ pub fn tile_act_rects(rect: Rect, count: usize) -> Vec<Rect> {
     let rows = count.div_ceil(2);
     if rect.height() - WORDS - PAD >= rows as f32 * HIGH + (rows.saturating_sub(1)) as f32 * GAP {
         let wide = (rect.width() - PAD * 2.0 - GAP) / 2.0;
+        if count == 1 {
+            return vec![Rect::from_min_size(pos2(rect.right() - PAD - wide, rect.top() + PAD), vec2(wide, HIGH))];
+        }
         return (0..count)
             .map(|i| {
                 let (row, column) = (i / 2, i % 2);
@@ -209,7 +234,7 @@ pub(super) fn tile_act_words(act: TileAct, facts: &Facts) -> std::borrow::Cow<'s
     words.into()
 }
 
-/// A 3D picture's button over its tile: a dark pill on the picture, its icon and words; the way it shows now lit in the accent; the
+/// A tile's button over it: a dark pill on the picture, its icon and words; the way it shows now lit in the accent; the
 /// pointed one lighter; Hide in its own quiet colour. Round, with its icon alone, where the tile is low.
 pub(super) fn draw_tile_act(p: &Painter, rect: Rect, n: usize, act: TileAct, facts: &Facts, hovered: bool, pressed: bool) {
     let clip = p.with_clip_rect(Rect::from_min_max(pos2(0.0, GALLERY_TOP), pos2(1024.0, 576.0)));
@@ -286,9 +311,11 @@ pub(super) fn draw_big_picture(p: &Painter, rect: Rect, n: usize, facts: &Facts)
     let state = facts.recent_words.iter().find(|w| w.0 == n).map_or(recent.state.as_str(), |w| w.1.as_str());
     let words = format!("{}, {}", recent.title, state);
     let font = look::font(16.0, weight::SEMIBOLD);
-    let galley = fit_galley(p, &words, &font, 760.0, look::label());
+    // In the middle of the page's foot, clear of Share at its right.
+    let room = (SHARE_PHOTO.left() - 16.0 - 512.0) * 2.0 - 28.0;
+    let galley = fit_galley(p, &words, &font, room, look::label());
     let wide = galley.size().x + 28.0;
-    let pill = Rect::from_center_size(pos2(rect.center().x, rect.bottom() - 30.0), vec2(wide, 34.0));
+    let pill = Rect::from_center_size(pos2(rect.center().x, rect.top() + SHARE_PHOTO.center().y), vec2(wide, 34.0));
     p.tile_filled(pill, look::radius(17.0), theme::alpha(theme::ink_900(), 0.82));
     let pos = Align2::CENTER_CENTER.anchor_size(pill.center(), galley.size()).min;
     p.galley(pos, galley, look::label());
@@ -398,6 +425,8 @@ pub(super) const STAGE: Color32 = Color32::from_rgb(22, 26, 31);
 /// Its two next steps, at the right of its words: to Orbiters' own viewer, and to friends (the one that stands out: it is seen in 3D already).
 pub(super) const SEE_IN_APP: Rect = Rect { min: pos2(568.0, 488.0), max: pos2(804.0, 544.0) };
 pub(super) const SHARE_OPENED: Rect = Rect { min: pos2(816.0, 488.0), max: pos2(1000.0, 544.0) };
+/// Share over a photo open whole on the page, in its corner.
+pub(super) const SHARE_PHOTO: Rect = Rect { min: pos2(816.0, 508.0), max: pos2(1000.0, 560.0) };
 
 /// A band along each edge of `rect`, from `ink` at the edge to nothing `depth` in.
 pub(super) fn fade_edges(p: &Painter, rect: Rect, depth: f32, ink: Color32) {

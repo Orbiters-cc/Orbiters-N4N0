@@ -383,19 +383,6 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             }
         }
         Look::Picture(mode) => picture_button(p, zone, shape, rect, mode, facts, hovered, pressed),
-        Look::SetHead => {
-            let name = facts.gallery_set.as_deref().unwrap_or_default();
-            let count = facts.recent.len();
-            // What it is and how many: the way back is the sheet's own Back, one place (round 13's judges counted three).
-            widgets::icon(p, pos2(rect.left() + 16.0, rect.center().y), icons::STACK, 18.0, look::muted());
-            let font = look::font(19.0, weight::BOLD);
-            let shown = fit(p, name, &font, rect.width() * 0.7);
-            let wide = p.layout_no_wrap(shown.clone(), font.clone(), look::label()).size().x;
-            p.text(pos2(rect.left() + 36.0, rect.center().y), Align2::LEFT_CENTER, shown, font, Color32::WHITE);
-            let small = look::font(15.0, weight::MEDIUM);
-            let kind = facts.recent.first().map_or(RecentKind::Capture, |r| r.kind);
-            p.text(pos2(rect.left() + 48.0 + wide, rect.center().y), Align2::LEFT_CENTER, how_many(kind, count), small, look::muted());
-        }
         Look::ConnectVrchat => {
             let fill = if pressed { theme::mix(look::accent(), Color32::BLACK, 0.25) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.15) } else { look::accent() };
             p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);

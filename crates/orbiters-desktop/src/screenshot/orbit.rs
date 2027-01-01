@@ -1402,7 +1402,7 @@ pub(super) fn qm_scene(name: &str, out: &Path, client: Vec2, facts: &Facts, hove
 }
 
 /// [`qm_scene`], the sheet's item `pointed` under the pointer (batch 1213).
-fn qm_scene_pointed(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: Option<usize>, sheet: Option<panels::Sheet>, pointed: Option<usize>) -> anyhow::Result<()> {
+pub(super) fn qm_scene_pointed(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: Option<usize>, sheet: Option<panels::Sheet>, pointed: Option<usize>) -> anyhow::Result<()> {
     let (w, h) = (client.x as u32, client.y as u32);
     let mut ground = Canvas::new(w, h);
     stand_in_menu(Around::QuickMenu, client, &mut ground);
@@ -2277,7 +2277,7 @@ fn round_18_over_the_game(out: &Path, idle: &Facts) -> anyhow::Result<()> {
         let title = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // "Palm Bay - Night 2026-10-21 15-48-59": its name, without when.
         let name = title.rsplitn(3, ' ').nth(2).unwrap_or(&title).to_string();
-        let capture = Recent { dir: dir.clone(), title: name, state: "Wed 15:48 \u{b7} 3D picture".into(), kind: RecentKind::Capture, count: 1, ..Default::default() };
+        let capture = Recent { dir: dir.clone(), title: name, state: "Wed 15:48 \u{b7} 3D picture".into(), kind: RecentKind::Capture, ..Default::default() };
         let others = [("Sky Dream", "Sun 08:21 \u{b7} 3D picture"), ("After The Rain", "Fri 23:03 \u{b7} 3D picture")];
         let recent: panels::Gallery = std::iter::once(capture).chain(others.iter().map(|(title, state)| Recent { dir: PathBuf::from(title), title: title.to_string(), state: state.to_string(), ..Default::default() })).collect();
         for (shot, frame, full) in [("orbit-r18-capture-3d", &frames[0], false), ("orbit-r18-capture-3d-dragged", &frames[1], false), ("orbit-r18-capture-3d-full", &frames[1], true)] {
@@ -2320,7 +2320,7 @@ fn sheet_picture_pointed(sheet: panels::Sheet, facts: &Facts, px: [u32; 2], poin
     let textures: Vec<_> = (0..4).map(|i| canvas.ctx().load_texture("recent", stand_in(i), TextureOptions::LINEAR)).collect();
     let mut facts = facts.clone();
     let _faces = social_pictures(canvas.ctx(), &mut facts);
-    facts.recent_pictures = textures.iter().enumerate().map(|(n, texture)| (n, texture.id())).collect();
+    facts.recent_pictures = (0..facts.recent.len().max(textures.len())).map(|n| (n, textures[n % textures.len()].id())).collect();
     if facts.social.attached.is_some() && facts.social.attached_picture.is_none() {
         facts.social.attached_picture = Some((textures[2].id(), textures[2].size()));
     }
@@ -5105,7 +5105,6 @@ pub(super) fn b1210_window_review_shots(out: &Path) -> anyhow::Result<()> {
                 picture: None,
                 aspect: 16.0 / 9.0,
                 kind: RecentKind::Picture,
-                count: 1,
             })
             .collect();
         let picking = Facts {
@@ -5113,7 +5112,7 @@ pub(super) fn b1210_window_review_shots(out: &Path) -> anyhow::Result<()> {
             sheet: Some(Sheet::Pictures),
             sheet_title: "Choose a picture to send".into(),
             social_picking: true,
-            recent: Gallery::shaped(flat_photos, orbiters_core::settings::GalleryLayout::default(), false),
+            recent: Gallery::new(flat_photos, orbiters_core::settings::GalleryLayout::default()),
             ..Default::default()
         };
         qm_scene("06-social-picker-filtered", out, hd, &picking, None, Some(Sheet::Pictures))?;
@@ -6354,7 +6353,7 @@ fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Resul
     use panels::{Action, CameraNow, OpenedView, RecentKind, ShareView, Sheet};
     let ground = image::open(crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop/panel-bright-station.jpg"))?.to_rgba8();
     let client = vec2(1440.0, 900.0);
-    let tile = |title: &str, kind: RecentKind| Recent { dir: PathBuf::from(title), title: title.into(), state: orbiters_i18n::tr!("{when} · 3D picture", when = "Wed 15:48"), kind, count: 1, ..Default::default() };
+    let tile = |title: &str, kind: RecentKind| Recent { dir: PathBuf::from(title), title: title.into(), state: orbiters_i18n::tr!("{when} · 3D picture", when = "Wed 15:48"), kind, ..Default::default() };
     let straight = || Some(OpenedView { picture: None, plate: Vec::new(), failed: None, sharpening: false, straight: true });
     let page = |kind: RecentKind| Facts {
         sheet: Some(Sheet::Pictures),
@@ -6465,7 +6464,7 @@ pub(super) fn first_picture_sheet(out: &Path, name: &str, dir: &Path, title: &st
     let client = vec2(1920.0, 1080.0);
     let place = zones::place(Zone::Takeover, client).context("the sheet fits")?;
     let px = [place.rect.width() as u32, place.rect.height() as u32];
-    let recent: panels::Gallery = std::iter::once(Recent { dir: dir.to_path_buf(), title: title.into(), state: state.into(), kind: RecentKind::Capture, count: 1, ..Default::default() }).collect();
+    let recent: panels::Gallery = std::iter::once(Recent { dir: dir.to_path_buf(), title: title.into(), state: state.into(), kind: RecentKind::Capture, ..Default::default() }).collect();
     for (suffix, full) in [("", false), ("-full", true)] {
         let facts = Facts { sheet: Some(Sheet::Pictures), sheet_title: orbiters_i18n::tr("Pictures").into(), beside_wing: true, recent: recent.clone(), opened: Some(0), view_full: full, n4n0: true, desktop: true, ..Default::default() };
         let mut canvas = Canvas::zoomed(px[0], px[1], px[0] as f32 / 1024.0).in_orbit_look();

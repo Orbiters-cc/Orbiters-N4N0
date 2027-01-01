@@ -141,6 +141,7 @@ pub(crate) mod b1329_common;
 mod b1299_morph;
 mod b1310_popup;
 mod b1314_home;
+mod b1332_gallery;
 mod b1308_launching;
 mod b1233_rows;
 mod b1234_rows;
@@ -644,6 +645,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("b1233-fpv-camera") {
         return orbit::b1233_fpv_camera_shots(&out);
+    }
+    if only.as_deref() == Some("b1332-gallery") {
+        return b1332_gallery::shots(&out);
     }
     if only.as_deref() == Some("b1214-fpv-overlay") {
         return orbit::b1214_fpv_overlay_shots(&out);

@@ -1055,41 +1055,47 @@ fn two_of(world: &str) -> Vec<super::LoadedRecent> {
         .collect()
 }
 
-/// A set of one world's pictures open on the sheet, and the list read again with another name for that world (the visit history learns a name when the person joins; VRChat
-/// renames worlds): the set is still open with both its pictures, under the new name. It showed empty until Back and opening it again (the second review of `window-quick`, F2).
+/// Batch 1332 (owner: "in the overlay gallery, don't group pictures that were taken on the same world and make sure they have the share buttons"): two pictures of one
+/// world are two tiles; pointed at, each has Share, in a headset and on a screen; a press opens its friends, for that picture; and the picture opened has it too.
 #[test]
-fn a_set_open_in_the_gallery_stays_when_its_world_is_renamed() {
-    fn before(_: &std::path::Path, _: &[std::path::PathBuf]) -> Vec<super::LoadedRecent> {
+fn every_picture_of_a_world_is_its_own_tile_and_goes_to_friends() {
+    fn two(_: &std::path::Path, _: &[std::path::PathBuf]) -> Vec<super::LoadedRecent> {
         two_of("Sky Dream")
     }
-    fn after(_: &std::path::Path, _: &[std::path::PathBuf]) -> Vec<super::LoadedRecent> {
-        two_of("Sky Dream (Night)")
+    for desktop in [false, true] {
+        let mut person = Person::new();
+        let mut snap = (*person.snap).clone();
+        snap.steamvr.running = !desktop;
+        snap.n4n0.desktop_mode = desktop;
+        person.snap = Arc::new(snap);
+        person.panels.recents.lister = Some(two);
+        person.around = Some(Around::QuickMenu);
+        person.turns(3);
+        person.press(Action::Pictures);
+        person.turns_until("the gallery's list", |p| p.panels.facts.recent.iter().count() == 2);
+        person.turns(2);
+        let keys: Vec<String> = person.panels.recents.loaded.iter().map(|r| r.key.to_string_lossy().into_owned()).collect();
+        for n in 0..2 {
+            // The pointer comes on the tile: its button is there.
+            let (at, tile) = person.panels.all().enumerate().find_map(|(i, p)| p.items.iter().find(|it| it.action == Action::Capture(n)).map(|it| (i, it.rect))).expect("its tile");
+            person.panels.hover(Some((at, tile.center())));
+            person.turns(2);
+            person.press(Action::Tile(n, super::panels::TileAct::Share));
+            person.turns(2);
+            let menu = &person.panels.stage.host.menu;
+            assert_eq!((menu.page, menu.sharing.as_deref()), (orbiters_n4n0_core::menu::Page::ShareTo, Some(keys[n].as_str())), "desktop={desktop}: tile {n}'s own friends");
+            person.press(Action::Pictures);
+            person.turns_until("the gallery again", |p| p.panels.facts.recent.iter().count() == 2);
+            person.turns(2);
+        }
+        // Opened large: the same.
+        person.press(Action::Capture(1));
+        person.turns_until("the picture, opened", |p| p.panels.facts.opened == Some(1));
+        person.turns(2);
+        person.press(Action::ShareOpened);
+        person.turns(2);
+        assert_eq!(person.panels.stage.host.menu.sharing.as_deref(), Some(keys[1].as_str()), "desktop={desktop}: the picture opened");
     }
-    let mut person = Person::new();
-    person.panels.recents.lister = Some(before);
-    person.around = Some(Around::QuickMenu);
-    person.turns(3);
-    person.press(Action::Pictures);
-    person.turns_until("the gallery's list", |p| p.panels.facts.recent.iter().count() == 1);
-    assert_eq!(person.panels.facts.recent.get(0).map(|tile| tile.count), Some(2), "one tile for the two");
-    person.press(Action::Capture(0));
-    person.turns_until("the set, opened", |p| p.panels.facts.gallery_set.is_some());
-    person.turns(2);
-    assert_eq!(person.panels.facts.gallery_set.as_deref(), Some("Sky Dream"));
-    assert_eq!(person.panels.facts.recent.iter().count(), 2, "its two pictures");
-    // The library changed, and the world has another name in the list read for it.
-    person.panels.recents.lister = Some(after);
-    person.library = 1;
-    person.turns_until("the list read again", |p| p.panels.recents.loaded.iter().all(|r| r.title == "Sky Dream (Night)") && p.panels.recents.rx.is_none());
-    person.turns(2);
-    assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures));
-    assert_eq!(person.panels.facts.recent.iter().count(), 2, "both are still in the set");
-    assert_eq!(person.panels.facts.gallery_set.as_deref(), Some("Sky Dream (Night)"), "and its heading says the new name");
-    // Back shows the whole gallery again, as it did.
-    person.press(Action::Back);
-    person.turns(2);
-    assert_eq!(person.panels.facts.gallery_set, None);
-    assert_eq!(person.panels.facts.recent.iter().count(), 1);
 }
 
 /// A panel on a sheet in VR is a headset's: a press on a capture goes to the 3D view, with Around me and Small here, and is never a flat picture on the page.

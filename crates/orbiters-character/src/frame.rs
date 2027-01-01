@@ -180,6 +180,13 @@ impl Default for Camera {
         Self { target: Vec3::new(0.0, 0.93, 0.0), yaw: 0.0, pitch: 4.0, roll: 0.0, height: 2.3, fov: 22.0, shake: 0.0 }
     }
 }
+impl Camera {
+    /// Where it looks from when nothing shakes it, hip heights.
+    pub fn eye(&self) -> Vec3 {
+        let far = self.height.max(0.05) * 0.5 / (self.fov.clamp(4.0, 100.0).to_radians() * 0.5).tan();
+        self.target + Quat::from_rotation_y(self.yaw.to_radians()) * Quat::from_rotation_x(-self.pitch.to_radians()) * Vec3::Z * far
+    }
+}
 
 linear! {
     /// Light an animation brings along, on top of what falls on the character from the page around it.
@@ -324,6 +331,8 @@ pub struct Frame {
     pub touched: crate::touch::Touched,
     /// What holds the body at this moment: a touch keeps to that.
     pub held: Upheld,
+    /// What its tail lies on, beside the ground: a seat, a cloud.
+    pub tail_meets: Option<crate::tail::Block>,
     /// Goals that come after those, each from where the one before it left the hand: a touch's ([`crate::touch`]).
     pub over: Vec<Over>,
     pub camera: Camera,
@@ -359,6 +368,7 @@ impl Frame {
             hand_space: [Space::Hips; 2],
             touched: crate::touch::Touched::PLAIN,
             held: Upheld::Feet,
+            tail_meets: None,
             over: vec![],
             camera: Camera::default(),
             light: OwnLight::default(),
@@ -437,6 +447,7 @@ impl Frame {
             hand_space: if t < 0.5 { self.hand_space } else { o.hand_space },
             touched: if t < 0.5 { self.touched } else { o.touched },
             held: if t < 0.5 { self.held } else { o.held },
+            tail_meets: if t < 0.5 { self.tail_meets } else { o.tail_meets },
             over: if t < 0.5 { self.over } else { o.over },
             camera: self.camera.mix(o.camera, t),
             light: self.light.mix(o.light, t),

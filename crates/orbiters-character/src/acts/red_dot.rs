@@ -75,7 +75,8 @@ fn stalks(ctx: &Ctx, s: f32) -> Pose {
     p.head = j(-45.0, 0.0, 0.0);
     p.arm_l = Arm { shrug: 14.0, fwd: 70.0, elbow: 30.0, fingers: PAW, ..Arm::default() };
     p.arm_r = p.arm_l;
-    p.tail = Tail { lift: 44.0, side: 12.0 * s, sway: 40.0 * s, curl: 22.0, ..Tail::default() };
+    // Low and long behind it, as a cat's; only the tip gives it away.
+    p.tail = Tail { side: 24.0 * s, lift: 8.0, ..Tail::trails(0.0) }.tip(0.0, 34.0 * s);
     p
 }
 const PAW: Fingers = Fingers { thumb: 0.15, index: 0.18, middle: 0.18, ring: 0.18, little: 0.2, spread: 0.25 };
@@ -88,7 +89,7 @@ fn holds(ctx: &Ctx) -> Pose {
     p.head = j(-41.0, 0.0, 0.0);
     p.arm_l = Arm { shrug: 12.0, fwd: 62.0, elbow: 26.0, fingers: PAW, ..Arm::default() };
     p.arm_r = p.arm_l;
-    p.tail = Tail { lift: 26.0, side: 14.0, sway: 34.0, curl: 30.0, ..Tail::default() };
+    p.tail = Tail { lift: -8.0, ..Tail::low_s(0.9) };
     p
 }
 /// A paw flat on its own nose; at 0 a little before it.
@@ -143,13 +144,13 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         sees = sees.torso(j(8.0, 0.0, 0.0)).gaze(j(13.0, 0.0, -7.0));
         sees.arm_l = Arm { shrug: 8.0, fwd: 12.0, side: 16.0, elbow: 34.0, fingers: Fingers::OPEN, ..Arm::default() };
         sees.arm_r = sees.arm_l;
-        sees.tail = Tail { lift: 30.0, curl: 40.0, ..Tail::default() };
+        sees.tail = Tail::hangs(0.3).tip(40.0, 0.0);
         let mut load = stalks(ctx, 0.0);
         load.hips += vec3(0.0, -0.035, -0.045);
         let mut fly = stalks(ctx, 0.0);
         fly.hips = vec3(0.0, 0.52 * deep(ctx), 0.07);
         fly = fly.torso(j(-14.0, 0.0, 0.0)).gaze(j(9.0, 0.0, 0.0));
-        fly.tail = Tail { lift: 58.0, curl: 24.0, ..Tail::default() };
+        fly.tail = Tail::trails(0.0);
         let mut thud = holds(ctx);
         thud.hips.y -= 0.02;
         thud = thud.torso(j(7.0, 0.0, 0.0));
@@ -321,7 +322,7 @@ fn ready(ctx: &Ctx, to: Vec3, high: f32) -> Pose {
     p = p.torso(j(7.0 + 11.0 * bow - 11.0 * high, 17.0 * side, 4.0 * side)).gaze(j(4.0 * bow - 5.0 * high, 9.0 * side, 6.0 * side));
     p.arm_l = Arm { shrug: 9.0, fwd: 30.0, side: 14.0, twist: -22.0, elbow: 108.0, forearm: -20.0, wrist: 30.0, fingers: fingers(0.35), ..Arm::default() };
     p.arm_r = p.arm_l;
-    p.tail = Tail { lift: 26.0, side: 8.0, sway: 14.0, curl: 30.0, ..Tail::default() };
+    p.tail = Tail::hangs(0.6).tip(18.0, 0.0);
     p
 }
 fn chases(ctx: &Ctx) -> Frame {
@@ -358,14 +359,14 @@ fn game(ctx: &Ctx, game: Game, t: f32) -> Frame {
     p = p.mix(q, low);
     p.hips.x += 0.028 * w;
     p.pelvis.lean -= 6.0 * w;
-    p.tail.sway += 40.0 * w + 13.0 * (now * 2.1).sin();
+    p.tail += Tail::lash(now * 12.0 / std::f32::consts::TAU, 40.0 * wind).tip(0.0, 18.0 * (now * 2.1).sin());
     if leaps {
         // Down a little; long in the air; and flat on it.
         let load = window(t, LEAP[0] - 0.26, LEAP[0] + 0.02, 0.14);
         let thud = hit(t, LEAP[1] - 0.03, 0.07, 0.35);
         p.hips.y += -0.045 * load + 0.40 * -deep(ctx) * low * air - 0.03 * thud;
         p = p.torso(j(-12.0 * air * low + 7.0 * load + 5.0 * thud, 0.0, 0.0));
-        p.tail.lift += 26.0 * air;
+        p.tail = p.tail.mix(Tail::trails(0.0), air);
     }
     if is(Game::Returns) {
         p.hips.y += 0.25 * -deep(ctx) * low * air - 0.03 * window(t, BACK[0] - 0.2, BACK[0], 0.1);
@@ -533,10 +534,11 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         p.hips.x += 0.10 * to.x;
         p = p.torso(j(0.0, 26.0 * to.x, 0.0)).gaze(j(0.0, 34.0 * to.x, 20.0 * to.x));
         p = p.torso(j(5.0, 0.0, 0.0) * (pat(t, PATS[0].1) + pat(t, PATS[1].1) + pat(t, BOTH)));
-        p.tail.sway += 17.0 * wave(t, IDLE, 6, 0.0);
+        // The tip never leaves off; missed, and missed: it is not pleased.
+        p.tail = p.tail.tip(0.0, 26.0 * wave(t, IDLE, 9, 0.0)) + Tail::flick(t - PATS[0].1 - 0.25, 44.0) + Tail::flick(t - PATS[1].1 - 0.25, -44.0);
         p
     });
-    f.pose.tail.sway += 22.0 * wind;
+    f.pose.tail += Tail::lash(t * 1.6, 40.0 * window(t, 11.2, BOTH - 0.3, 0.3)) + Tail::whip(t - BOTH, 34.0);
     f.pose.hips.x += 0.018 * wind;
     drift(&mut f.pose, t, IDLE, 161, 0.5);
     f.hand_space = [Space::Stage; 2];

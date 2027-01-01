@@ -784,7 +784,7 @@ impl Buddy {
             Doing::Sit { .. } => moves::sitting(ctx, t, self.room(), self.quiet()),
             Doing::Sleep { .. } => moves::asleep(ctx, t, self.room()),
             Doing::GetUp => moves::gets_up(ctx, t, self.room()),
-            Doing::Lean { left, .. } => moves::leaning(ctx, t, left),
+            Doing::Lean { left, .. } => moves::leaning(ctx, t, left, self.quiet()),
             Doing::Push { dir, off, .. } => moves::pushing(ctx, (t - PUSH_IN).max(0.0), dir, (-off * dir / h).clamp(0.5, 1.0)),
             Doing::Pull { dir, off, .. } => tricks::pulling(ctx, (t - PUSH_IN).max(0.0), dir, (off * dir / h).clamp(0.1, 1.0)),
             Doing::Takes { icon, dir, rise, .. } => {
@@ -2211,6 +2211,145 @@ mod tests {
                 assert!(at.x > -200.0 && at.x < 1800.0 && at.y < 1200.0, "{seed} at {k}: {at:?} {:?}", t.b.doing);
             }
             assert!((3..14).contains(&pranks), "{pranks} in twenty minutes");
+        }
+    }
+
+    /// Made-up, with a tail, standing where it may sit down.
+    fn with_a_tail(b: Build) -> Try {
+        let mut t = Try::at(400.0, 0.0);
+        t.p = player(b);
+        t.b.resize(Size::new(80.0, t.p.rig.body.top));
+        t.go(3.0);
+        t
+    }
+    /// Pictures it asks for in a minute of this with nobody near, asked as the overlay asks.
+    fn drawn(b: Build, plan: Plan) -> f32 {
+        let mut t = with_a_tail(b);
+        t.b.pointer = None;
+        t.b.at_once(plan);
+        t.go(30.0);
+        assert!(t.b.quiet() == 1.0 && t.b.rate().is_some(), "{:?}", t.b.doing);
+        let (mut seen, mut drawn, mut gone, long) = (crate::draw::Seen::default(), 0, 0.0, 128.0);
+        while gone < long {
+            let dt = (1.0 / t.b.rate().unwrap_or(60.0)).max(seen.wait(t.b.quiet()));
+            t.b.pointer(None, dt);
+            t.b.tick(&mut t.p, dt);
+            gone += dt;
+            drawn += u32::from(seen.differs(&t.p, t.b.drawn(), t.b.base(), t.b.grounded(), t.b.quiet(), dt));
+        }
+        drawn as f32 * 60.0 / long
+    }
+    /// Nobody near, it is drawn seldom: a tail that swings by itself would have it drawn again and again. (Before a tail did, one with
+    /// a tail and ears asked for 278, 314 and 122; one without for 221, 241 and 68.)
+    #[test]
+    fn a_quiet_tail_asks_for_no_pictures() {
+        for (plan, most) in [(Plan::Stand { hobby: None, secs: 900.0 }, 248.0), (Plan::Sit { secs: 900.0 }, 292.0), (Plan::Sleep { secs: 900.0 }, 105.0)] {
+            let n = drawn(Build::DIGITIGRADE, plan.clone());
+            assert!(n < most, "{plan:?}: {n:.0} pictures a minute");
+        }
+    }
+    /// Frames in which a tail may pass behind the legs of a body that turns round, and hip heights its tip may go in one: more is a jump.
+    const PASSES: usize = 8;
+    const JUMPS: f32 = 0.19;
+    /// The end of what is seen of its tail, from where it begins.
+    fn tip(p: &Player) -> Vec3 {
+        let t = &p.rig.tails[0];
+        (p.skel.world_pos(t[p.ctx.tail().unwrap().shown().min(t.len() - 1)]) - p.skel.world_pos(t[0])) / p.rig.unit
+    }
+    /// Some of its tail is seen in the gap between its legs.
+    fn between(p: &Player) -> bool {
+        use orbiters_character::rig::Part;
+        let u = p.rig.unit;
+        let part = |q| p.rig.part(&p.skel, q).0 / u;
+        let legs = [[Part::ThighL, Part::ShinL, Part::FootL], [Part::ThighR, Part::ShinR, Part::FootR]].map(|l| l.map(part));
+        let shown = (p.ctx.tail().unwrap().shown() + 1).min(p.rig.tails[0].len());
+        // (Through the lens it is drawn with: what is behind the hips is nearer to the middle.)
+        let (eye, hips) = (p.frame.camera.eye(), part(Part::Hips).z);
+        let across = |q: Vec3| eye.x + (q.x - eye.x) * (eye.z - hips) / (eye.z - q.z);
+        let x = |l: &[Vec3; 3], y: f32| {
+            let (a, b) = if y > l[1].y { (l[0], l[1]) } else { (l[1], l[2]) };
+            across(a + (b - a) * ((a.y - y) / (a.y - b.y).max(1e-3)).clamp(0.0, 1.0))
+        };
+        let crotch = legs[0][0].y.min(legs[1][0].y) - 0.12;
+        p.rig.tails[0][1..shown].iter().map(|b| p.skel.world_pos(*b) / u).any(|t| {
+            let (l, r) = (x(&legs[0], t.y), x(&legs[1], t.y));
+            t.y < crotch && across(t) > l.min(r) + 0.03 && across(t) < l.max(r) - 0.03
+        })
+    }
+    #[test]
+    fn its_tail_is_beside_its_legs_and_on_its_seat() {
+        // (Where the whole body turns or leaps up at once it may pass behind them, an eighth of a second: quicker than that it would jump.)
+        let passes = |name: &str| if ["gets up", "leaps left"].contains(&name) { PASSES } else { 0 };
+        type Move = Box<dyn Fn(&Ctx, f32) -> Frame>;
+        let there = Vec3::new(-0.5, 1.5, 0.4);
+        // (On an edge the ground is what it sits on.)
+        let all: Vec<(&str, f32, Move)> = vec![
+            ("stands", 52.0, Box::new(|c, t| moves::standing(c, None, t, 0.0))),
+            ("stands quiet", 52.0, Box::new(|c, t| moves::standing(c, None, t, 1.0))),
+            ("leans left", 12.0, Box::new(|c, t| moves::leaning(c, t, true, 0.0))),
+            ("leans right", 12.0, Box::new(|c, t| moves::leaning(c, t, false, 0.0))),
+            ("sits down", 1.2, Box::new(|c, t| moves::sits_down(c, t, 1.0))),
+            ("sits", 64.0, Box::new(|c, t| moves::sitting(c, t, 1.0, 0.0))),
+            ("sits quiet", 64.0, Box::new(|c, t| moves::sitting(c, t, 1.0, 1.0))),
+            ("sits low", 32.0, Box::new(|c, t| moves::sitting(c, t, 0.3, 0.0))),
+            ("sleeps", 20.0, Box::new(|c, t| moves::asleep(c, t, 1.0))),
+            ("gets up", 1.0, Box::new(|c, t| moves::gets_up(c, t, 1.0))),
+            ("eager", 4.0, Box::new(|c, t| moves::eager(c, t))),
+            ("at home", 10.0, Box::new(|c, t| moves::at_home(c, t))),
+            ("leaps", 2.0, Box::new(|c, t| moves::far_leap(0.8, 1.0).at(c, t))),
+            ("leaps left", 2.0, Box::new(|c, t| moves::far_leap(0.8, -1.0).at(c, t))),
+            ("falls", 2.0, Box::new(|c, t| moves::falling(c, t, (0.0, 6.0), 0.0))),
+            ("lands", 2.5, Box::new(|c, t| moves::landed(c, t, 1.0))),
+            ("pushes", 4.0, Box::new(|c, t| moves::pushing(c, t, 1.0, 0.8))),
+            ("pulls", 4.0, Box::new(|c, t| tricks::pulling(c, t, 1.0, 0.8))),
+            ("carried", 6.0, Box::new(|c, t| moves::carried(c, t, Held::Scruff, 0.0, 0.0))),
+            ("hangs", 6.0, Box::new(|c, t| moves::hangs(c, t, Held::Both, 0.0, 0.0, 0.0, 0.05))),
+            ("eyes it", 2.5, Box::new(move |c, t| moves::eyes_it(c, t, there))),
+            ("pounces", 1.2, Box::new(move |c, t| moves::pounces(c, t, 0.6, 1.0, there))),
+            ("proud", 3.0, Box::new(|c, t| moves::takes_it(c, t, Mood::Proud))),
+            ("caught", 3.0, Box::new(|c, t| moves::takes_it(c, t, Mood::Caught))),
+            ("takes", 1.5, Box::new(|c, t| tricks::takes(c, t, 1.0, Vec3::new(-0.6, 0.5, 0.3), 0.3, smooth(t / 0.8)))),
+        ];
+        let mut found = vec![];
+        for b in [Build::DIGITIGRADE, Build { tail_bones: 12, tail_long: 1.5, ..Build::DIGITIGRADE }] {
+            for (name, long, at) in &all {
+                let mut p = player(b);
+                (0..60).for_each(|_| p.advance_with(DT, |c| at(c, 0.0)));
+                let (mut gap, mut low, mut step, mut last) = (vec![], f32::MAX, 0f32, None);
+                for t in (0..(long / DT) as usize).map(|i| i as f32 * DT) {
+                    p.advance_with(DT, |c| at(c, t));
+                    step = step.max(last.replace(tip(&p)).map_or(0.0, |l: Vec3| l.distance(tip(&p))));
+                    if between(&p) {
+                        gap.push(t);
+                    }
+                    low = p.rig.tails[0].iter().map(|b| p.skel.world_pos(*b).y / p.rig.unit).fold(low, f32::min);
+                }
+                if gap.len() > passes(name) || low < 0.0 || step > JUMPS {
+                    found.push(format!("{name}, {} bones: between its legs at {gap:.2?}, lowest {low:.2}, {step:.2} in a frame", b.tail_bones));
+                }
+            }
+        }
+        assert!(found.is_empty(), "{}", found.join("\n"));
+    }
+    /// On its way it passes behind them only while it turns round, and goes over without a jump.
+    #[test]
+    fn its_tail_goes_round_with_it() {
+        let mut t = with_a_tail(Build::DIGITIGRADE);
+        for x in [300.0, 520.0, 420.0, 600.0, 250.0] {
+            t.b.at_once(Plan::Walk { x });
+            let (mut passes, mut last) = (0, tip(&t.p));
+            for i in 0..420 {
+                t.step();
+                let (now, yaw) = (tip(&t.p), t.p.frame.root.yaw);
+                let at = format!("to {x}, after {:.2} s, turned {yaw:.0}", i as f32 * DT);
+                assert!(now.distance(last) < JUMPS, "{at}: {:.2} in a frame", now.distance(last));
+                last = now;
+                if between(&t.p) {
+                    assert!((28.0..80.0).contains(&yaw.abs()), "{at}");
+                    passes += 1;
+                }
+            }
+            assert!(passes <= PASSES, "to {x}: {passes} frames");
         }
     }
 }

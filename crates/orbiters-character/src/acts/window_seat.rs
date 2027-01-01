@@ -42,6 +42,10 @@ struct Card {
 fn low(ctx: &Ctx) -> f32 {
     0.585 + ctx.shin_longer()
 }
+/// What the tail lies on.
+fn seat(ctx: &Ctx, c: Card) -> crate::tail::Block {
+    crate::tail::Block { mid: c.at - Vec3::Y * 0.018, half: vec3(0.28 * ctx.girth(), 0.018, 0.14), yaw: TURN, round: 0.010 }
+}
 fn card_props(ctx: &Ctx, c: Card, light: f32) -> Vec<Prop> {
     let (w, d, h) = (0.56 * ctx.girth(), 0.28, 0.036);
     let body = vec3(0.020, 0.024, 0.027);
@@ -93,7 +97,7 @@ fn sitting(ctx: &Ctx) -> Pose {
     p = p.arms(a);
     p.leg_l = Leg { fwd: 82.0, side: -1.0, out: 0.0, knee: 78.0, foot: -14.0 };
     p.leg_r = Leg { fwd: 80.0, side: -1.0, out: 0.0, knee: 82.0, foot: -14.0 };
-    p.tail = Tail { lift: 6.0, side: -4.0, sway: -36.0, curl: 6.0, ..Tail::default() };
+    p.tail = Tail::over_edge(-1.0);
     p
 }
 /// Hands on the card's edge beside the hips.
@@ -138,7 +142,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
     let body = |t: f32| {
         let c = card(ctx, t);
         let mut easy = stand::relaxed();
-        easy.tail = Tail { lift: 10.0, side: 14.0, sway: 40.0, curl: 26.0, ..Tail::default() };
+        easy.tail = Tail::hangs(0.7);
         easy = easy.gaze(j(-3.0, 0.0, 3.0));
         // The nudge: hips go with it, the head stays behind, arms come up a little.
         let mut hit = easy;
@@ -146,6 +150,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         hit = hit.torso(j(-7.0, 0.0, -11.0)).gaze(j(0.0, 0.0, 9.0));
         hit.arm_l = Arm { shrug: 12.0, fwd: 24.0, side: 34.0, elbow: 58.0, fingers: Fingers::OPEN, ..Arm::default() };
         hit.arm_r = Arm { shrug: 12.0, fwd: 12.0, side: 40.0, elbow: 48.0, fingers: Fingers::OPEN, ..Arm::default() };
+        hit.tail = Tail::counter(1.0);
         // What have we here? Turned over the left shoulder to look down at it.
         let mut look = easy + stand::shift(0.7);
         look.hips.z += 0.03;
@@ -162,6 +167,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         fly = fly.torso(j(6.0, 0.0, 0.0));
         fly.arm_l = Arm { shrug: 10.0, fwd: 40.0, side: 44.0, elbow: 30.0, fingers: Fingers::OPEN, ..Arm::default() };
         fly.arm_r = fly.arm_l;
+        fly.tail = Tail::trails(0.0);
         fly.leg_l.fwd = 58.0;
         fly.leg_r.fwd = 50.0;
         // The seat gives way.
@@ -169,6 +175,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         whoa = whoa.torso(j(-9.0, 0.0, 0.0)).gaze(j(5.0, 0.0, 0.0));
         whoa.arm_l = Arm { shrug: 16.0, fwd: 46.0, side: 70.0, elbow: 34.0, wrist: -18.0, fingers: Fingers::OPEN, ..Arm::default() };
         whoa.arm_r = Arm { shrug: 16.0, fwd: 14.0, side: 84.0, elbow: 40.0, wrist: -18.0, fingers: Fingers::OPEN, ..Arm::default() };
+        whoa.tail = Tail::counter(-1.0);
         whoa.leg_l.knee = 34.0;
         whoa.leg_r.knee = 46.0;
         let mut p = track(
@@ -281,7 +288,10 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         p.leg_r.knee += (26.0 - p.leg_r.knee) * k;
         p.leg_l.foot += (16.0 + 15.0 * toes) * k;
         p.leg_r.foot += (16.0 - 15.0 * toes) * k;
-        p.tail += Tail { sway: 18.0 * wave(t, IDLE, 5, 0.1), curl: 12.0 * wave(t, IDLE, 3, 0.3), ..Tail::default() };
+        // It swings with the legs, behind them, over the edge; up against the trunk that bends down; and is glad with the toes.
+        let x = t * SWINGS / IDLE;
+        let at = |x: f32| (x * std::f32::consts::TAU).sin();
+        p.tail += Tail { side: -6.0 * at(x), lift: 14.0 * under(t), ..Tail::default() }.tip(0.0, -22.0 * at(x - 0.2)) + Tail::lash(t * 1.6, 34.0 * window(t, 11.0, 12.7, 0.3));
         p
     });
     drift(&mut f.pose, t, IDLE, 71, 0.9);
@@ -295,6 +305,7 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
     f.look.head = 0.6 - 0.3 * under(t);
     toward_pointer(ctx, &mut f, at, 0.3);
     f.props = card_props(ctx, c, 0.5);
+    f.tail_meets = Some(seat(ctx, c));
     f
 }
 
@@ -329,7 +340,7 @@ fn holds_on(m: &Moment) -> Does {
         l.knee -= 24.0 * k;
         l.foot += 10.0 * k;
     }
-    d.tail(Tail { lift: 10.0 * k, curl: 14.0 * k, ..Tail::default() })
+    d.tail(Tail::puffed() * (0.6 * k))
 }
 fn swings(m: &Moment) -> Does {
     let t = m.t;

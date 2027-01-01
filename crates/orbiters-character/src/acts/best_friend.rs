@@ -214,7 +214,7 @@ fn loves() -> Pose {
     p.neck += j(8.0, 3.0, 2.0);
     p.head += j(1.0, 2.0, 9.0);
     p = p.arms(Arm { reach: 13.0, shrug: 9.0, fingers: SOFT, ..Arm::default() });
-    p.tail = Tail { lift: 6.0, side: 6.0, sway: 20.0, curl: 30.0, ..Tail::default() };
+    p.tail = Tail::hangs(1.0);
     p
 }
 
@@ -256,16 +256,19 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         seek.arm_l =
             Arm { shrug: 4.0, fwd: 10.0, side: 20.0, elbow: 42.0, forearm: -10.0, fingers: Fingers { spread: 0.4, ..fingers(0.15) }, ..Arm::default() };
         seek.arm_r = seek.arm_l;
-        seek.tail = Tail { lift: 4.0, side: 10.0, sway: 26.0, curl: 20.0, ..Tail::default() };
+        seek.tail = Tail::low_s(0.6);
         // There? Bent over to that side. And there?
         let mut left = seek + stand::shift(0.6);
         left = left.torso(j(10.0, -22.0, -9.0));
         left.neck = j(6.0, -18.0, 0.0);
         left.head = j(8.0, -18.0, -6.0);
+        // (Against the trunk that bends over.)
+        left.tail = Tail::counter(1.0);
         let mut right = seek + stand::shift(-0.6);
         right = right.torso(j(8.0, 22.0, 9.0));
         right.neck = j(6.0, 18.0, 0.0);
         right.head = j(8.0, 18.0, 6.0);
+        right.tail = Tail::counter(-1.0);
         // You have not seen it?
         let mut asks = seek;
         asks = asks.torso(j(-6.0, 0.0, 0.0)).gaze(j(4.0, 0.0, -12.0));
@@ -284,6 +287,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         bop.hips.y -= 0.045;
         bop.neck = j(16.0, 0.0, 0.0);
         bop.head = j(12.0, 0.0, 0.0);
+        bop.tail = Tail::puffed() * 0.8;
         let catch = Arm {
             shrug: 14.0,
             fwd: 44.0,
@@ -437,7 +441,8 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         p = squeeze(p, hug(t), wave(t, IDLE, 9, 0.0));
         let k = wave_on(t);
         p = p.gaze(j(4.0, 0.0, -13.0) * k);
-        p.tail += Tail { sway: 14.0 * wave(t, IDLE, 6, 0.1), curl: 8.0 * wave(t, IDLE, 3, 0.3), ..Tail::default() };
+        // It waves along with the fin, and holds its friend too.
+        p.tail = p.tail.mix(Tail::wraps(1.0), hug(t)) + Tail { side: -7.0 * r, ..Tail::default() } + Tail::lash((t - 3.2) * 1.5, 40.0 * k);
         p
     });
     drift(&mut f.pose, t, IDLE, 83, 0.8);

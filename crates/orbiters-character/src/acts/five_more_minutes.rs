@@ -51,7 +51,7 @@ fn slouch() -> Pose {
         ..Arm::default()
     };
     p.arm_l = Arm { fwd: 15.0, side: 11.0, elbow: 24.0, ..p.arm_r };
-    p.tail = Tail { lift: -6.0, side: 34.0, sway: 32.0, curl: -4.0, ..Tail::default() };
+    p.tail = Tail::tucked(-0.9).brisk(-0.7);
     p
 }
 fn on_neck(ctx: &Ctx, hold: f32, rub: f32) -> Hand {
@@ -72,7 +72,8 @@ fn ball() -> Pose {
     };
     let a = Arm { reach: 16.0, fwd: 50.0, side: 14.0, elbow: 50.0, fingers: fingers(0.35), ..Arm::default() };
     p = p.arms(a);
-    p.tail = Tail { lift: -8.0, side: -60.0, sway: -170.0, ..Tail::default() };
+    // Round itself on the ground, like a blanket.
+    p.tail = Tail { lift: 14.0, side: -60.0, sway: -170.0, brisk: -0.7, ..Tail::default() };
     p
 }
 fn hips(ctx: &Ctx, t: f32) -> Vec3 {
@@ -107,7 +108,7 @@ fn body(ctx: &Ctx, t: f32) -> Pose {
     push = push.torso(j(6.0, 0.0, 4.0));
     push.neck = j(4.0, 0.0, 0.0);
     push.head = j(-22.0, 0.0, 0.0);
-    push.tail = Tail { lift: 14.0, side: 24.0, sway: 26.0, ..Tail::default() };
+    push.tail = Tail::counter(-0.7);
     let hang = Arm { shrug: -8.0, reach: 14.0, fwd: 6.0, side: 6.0, elbow: 12.0, twist: 14.0, wrist: 8.0, fingers: Fingers::RELAXED, ..Arm::default() };
     push = push.arms(Arm { fwd: 34.0, side: 16.0, elbow: 22.0, ..hang });
     // Up, but the trunk still hangs from the hips.
@@ -127,7 +128,8 @@ fn body(ctx: &Ctx, t: f32) -> Pose {
     long.head = j(-14.0, 0.0, 6.0);
     long.arm_l = Arm { shrug: 14.0, fwd: 142.0, side: 34.0, elbow: 78.0, twist: 42.0, forearm: 10.0, wrist: -18.0, fingers: Fingers::OPEN, ..Arm::default() };
     long.arm_r = Arm { shrug: 14.0, fwd: 150.0, side: 24.0, elbow: 40.0, twist: 50.0, forearm: 10.0, wrist: -26.0, fingers: Fingers::OPEN, ..Arm::default() };
-    long.tail = Tail { lift: 34.0, curl: 40.0, side: 14.0, sway: 26.0, ..Tail::default() };
+    // The stretch goes out at its tip.
+    long.tail = Tail { still: 0.5, ..Tail::trails(-0.5).tip(56.0, 0.0) };
     // Arms fold on their way up.
     let mut fold = hung.mix(long, 0.35);
     let bent = Arm { shrug: 6.0, fwd: 52.0, side: 46.0, elbow: 118.0, twist: 0.0, wrist: 14.0, fingers: fingers(0.7), ..Arm::default() };
@@ -154,7 +156,7 @@ fn body(ctx: &Ctx, t: f32) -> Pose {
     // It sits down hard: the spine gives, the head after it.
     let thud = wobble(t - LAND, 2.2, 0.16);
     p = p.torso(j(9.0, 0.0, 0.0) * thud).gaze(j(8.0, 0.0, 0.0) * wobble(t - LAND - 0.05, 2.2, 0.16));
-    p.tail.lift += 40.0 * window(t, POP, LAND + 0.1, 0.1);
+    p.tail += Tail::puffed() * (0.9 * window(t, POP, LAND + 0.1, 0.1));
     // On its toes at the top of the stretch, and down it comes.
     let tall = Ease::InOut.over(t, 4.2, 4.65) * (1.0 - Ease::In.over(t, 5.12, 5.32));
     p.hips.y += 0.085 * tall;
@@ -324,7 +326,8 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         p.arm_r.fwd += 8.0 * g - 6.0 * u;
         p.arm_r.side += 16.0 * u;
         p.arm_r.fingers = p.arm_r.fingers.mix(Fingers::OPEN, u);
-        p.tail += Tail { sway: 16.0 * wave(t, IDLE, 3, 0.1), curl: 30.0 * u, lift: 14.0 * u, ..Tail::default() };
+        // Limp, and limper as it goes under; wide awake for a moment; and it yawns as well, tip last.
+        p.tail = p.tail.mix(Tail::trails(-0.5).tip(44.0, 0.0), 0.75 * y) + Tail { lift: -5.0 * g, ..Tail::default() }.tip(-18.0 * g, 0.0) + Tail::puffed() * (0.75 * u);
         p
     });
     drift(&mut f.pose, t, IDLE, 21, 0.8);
@@ -426,7 +429,7 @@ fn wakes(m: &Moment) -> Does {
     for a in [&mut d.add.arm_l, &mut d.add.arm_r] {
         (a.side, a.elbow) = (17.0 * jolt, 20.0 * jolt);
     }
-    d.tail(Tail { lift: 24.0 * jolt, curl: 24.0 * jolt, ..Tail::default() })
+    d.tail(Tail::puffed() * (0.8 * jolt))
 }
 fn nods_off(m: &Moment) -> Does {
     let t = m.t;

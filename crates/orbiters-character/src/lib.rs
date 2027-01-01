@@ -49,7 +49,7 @@ pub mod skeleton;
 pub mod speech;
 pub mod stage;
 mod starts_off;
-mod tail;
+pub mod tail;
 pub mod thing;
 mod thing_stage;
 pub mod touch;

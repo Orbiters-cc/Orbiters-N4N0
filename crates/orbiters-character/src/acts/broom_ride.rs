@@ -191,7 +191,7 @@ fn sits(ctx: &Ctx, r: Rider) -> Pose {
     let arm = Arm { shrug: -2.0 + 7.0 * r.low, reach: 8.0, fwd: 30.0, side: 14.0, elbow: 30.0, fingers: GRIP, ..Arm::default() };
     (p.arm_l, p.arm_r) = (arm, Arm { reach: 0.0, fwd: 6.0, side: 20.0, ..arm });
     // The tail is a rudder, on the wind behind it.
-    p.tail = Tail { lift: 4.0 - 6.0 * r.low, side: 26.0, curl: 10.0, sway: 12.0, ..Tail::default() };
+    p.tail = Tail { lift: 20.0 - 6.0 * r.low, side: 24.0, ..Tail::trails(0.7) }.ess(-8.0, 34.0);
     p
 }
 
@@ -279,7 +279,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         // Its weight goes into the turn before the broom does, and comes out of it after.
         let into = arrives(ctx, (u + 0.10).max(0.0)).bank;
         p = p.torso(j(0.0, 0.0, 0.16 * into)).gaze(j(0.0, 0.0, -0.30 * into));
-        p.tail.lift += 16.0 * back(u);
+        p.tail.lift += 9.0 * back(u);
         p.tail.side -= 0.35 * into;
         p
     });
@@ -389,7 +389,7 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         p = p.torso(j(6.0, 4.0, 4.0) * window(u, 4.82, 5.40, 0.24) + j(4.0, 4.0, 4.0) * window(u, 6.0, 6.75, 0.28) + j(-3.0, 4.0, 3.0) * waves(u) + j(-5.0 + 2.5 * (u * 21.0).sin(), 3.0, 2.0) * window(u, 11.0, 12.9, 0.4));
         // Head on one side at what it has in its hand.
         p = p.gaze(j(4.0, 5.0, 9.0) * window(u, 6.7, 8.1, 0.4) + j(0.0, 0.0, -7.0) * window(u, 2.4, 3.3, 0.3) + j(-2.0, 0.0, 6.0) * waves(u));
-        p.tail.lift += 14.0 * up(u) + 8.0 * window(u, 2.1, 3.4, 0.4);
+        p.tail += Tail { lift: 9.0 * up(u), ..Tail::default() }.tip(24.0 * window(u, 2.1, 3.4, 0.4), 0.0) + Tail::whip(u - CATCH, 40.0);
         p.tail.side -= 0.30 * into;
         p
     });

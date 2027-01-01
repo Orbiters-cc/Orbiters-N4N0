@@ -100,7 +100,7 @@ fn carries() -> Pose {
     let mut p = stand::relaxed() + stand::shift(-0.4);
     p = p.torso(j(-2.0, 0.0, 2.0)).gaze(j(1.0, 0.0, 0.0));
     p.arm_l = Arm { shrug: 5.0, reach: 5.0, fingers: Fingers { spread: 0.10, ..fingers(0.30) }, ..Arm::default() };
-    p.tail = Tail { lift: 12.0, side: 26.0, sway: 30.0, curl: 24.0, ..Tail::default() };
+    p.tail = Tail::low_s(0.9);
     p
 }
 /// Chewing: the jaw's round, 0 to 1.
@@ -121,7 +121,7 @@ fn pardon(p: Pose, k: f32) -> Pose {
     let mut p = p.torso(j(3.0, 0.0, 0.0) * k).gaze(j(5.0, 6.0, 7.0) * k);
     p.arm_l.shrug += 6.0 * k;
     p.arm_r.shrug += 9.0 * k;
-    p.tail.lift -= 10.0 * k;
+    p.tail = p.tail.mix(Tail::tucked(0.9), 0.85 * k);
     p
 }
 fn pardon_face(k: f32) -> Face {
@@ -320,7 +320,8 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         p = p.torso(j(5.0, 0.0, 0.0) * croc(t)).gaze(j(5.0, 0.0, 6.0) * croc(t) + j(-9.0, 7.0, 5.0) * tears(t)).torso(j(-4.0, 3.0, 0.0) * tears(t));
         p = p.gaze(j(-4.0, 0.0, 6.0) * window(t, CROC + 0.9, CROC + 3.0, 0.4));
         p = p.torso(j(3.0, -5.0, 0.0) * yours(t)).gaze(j(-4.0, 3.0, 8.0) * yours(t));
-        p.tail.sway += 12.0 * wave(t, IDLE, 4, 0.0);
+        // The tip has a nose too; against the tug at the crust; and glad of the bite.
+        p.tail = p.tail.mix(Tail::counter(1.0), tears(t)) + Tail::default().tip(24.0 * nose(t) + 24.0 * yours(t), 0.0) + Tail::lash(t * 1.7, 44.0 * window(t, CROC + 0.55, CROC + 3.2, 0.5));
         p = hic(p, t, HICS[0], 1.15);
         hic(p, t, HICS[1], 0.55)
     });

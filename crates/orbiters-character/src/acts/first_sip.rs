@@ -76,7 +76,8 @@ fn asleep() -> Pose {
     p.head += j(-6.0, 0.0, 5.0);
     let a = Arm { shrug: 11.0, reach: 9.0, fingers: ROUND, ..Arm::default() };
     p = p.arms(a);
-    p.tail = Tail { lift: -8.0, side: 8.0, sway: 22.0, curl: 8.0, ..Tail::default() };
+    // It is not awake yet either.
+    p.tail = Tail::tucked(0.8).brisk(-0.6);
     p
 }
 fn content() -> Pose {
@@ -84,7 +85,7 @@ fn content() -> Pose {
     p = p.torso(j(-5.0, 0.0, 0.0));
     p.neck += j(-4.0, 0.0, -1.0);
     p.head += j(1.0, 0.0, -9.0);
-    p.tail = Tail { lift: 4.0, side: 3.0, sway: 20.0, curl: 20.0, ..Tail::default() };
+    p.tail = Tail { side: 14.0, ..Tail::hangs(1.0) }.brisk(-0.3);
     p
 }
 /// Head over to the mug and back with it.
@@ -153,7 +154,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         hot = hot.torso(j(-19.0, 0.0, 0.0)).gaze(j(-5.0, 0.0, 0.0));
         hot.arm_l.shrug = 18.0;
         hot.arm_r.shrug = 18.0;
-        hot.tail = Tail { lift: 26.0, side: 8.0, sway: 10.0, curl: 40.0, ..Tail::default() };
+        hot.tail = Tail::puffed();
         let mut p = track(
             t,
             &[
@@ -264,7 +265,8 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
         p.arm_r.shrug += 7.0 * inn - 3.0 * s;
         p = p.gaze(j(-6.0 * inn + 2.0 * s, 0.0, 14.0 * s));
         p += stand::shift(0.5 * s);
-        p.tail += Tail { sway: 14.0 * wave(t, IDLE, 4, 0.1), curl: 10.0 * wave(t, IDLE, 3, 0.4), ..Tail::default() };
+        // The tip taps while it has to wait, comes up with the sip, and all of it goes over to the other side with the sigh.
+        p.tail = p.tail.mix(Tail::low_s(-0.9), s) + Tail::default().tip(24.0 * window(t, 5.1, 7.6, 0.6), 13.0 * (t * 1.9 * std::f32::consts::TAU).sin() * blow(t));
         p
     });
     drift(&mut f.pose, t, IDLE, 31, 0.9);

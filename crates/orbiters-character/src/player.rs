@@ -14,7 +14,7 @@ use crate::physbone::PhysBoneChain;
 use crate::physdata::{ColliderSettings, PhysBoneSettings};
 use crate::rig::{PARTS, Part, Rig, Shaped};
 use crate::skeleton::Skeleton;
-use crate::tail::Living;
+use crate::tail::{Gap, Living};
 use crate::touch::{self, Hit, Touch};
 use glam::{Mat4, Quat, Vec3};
 use std::collections::VecDeque;
@@ -216,6 +216,9 @@ impl Player {
         self.ctx.burst = None;
         self.cloth = None;
         self.tail.forget();
+        if !self.tails.is_empty() {
+            self.tail.stays(&act.frame_at(&self.ctx, 0.0), &act.frame_at(&self.ctx, act.intro_len + act.crossfade));
+        }
         self.history.clear();
     }
 
@@ -373,6 +376,7 @@ impl Player {
     pub fn advance_with(&mut self, dt: f32, make: impl FnOnce(&Ctx) -> Frame) {
         let frame = make(&self.ctx);
         if !self.started {
+            self.tail.free();
             self.pose(frame.clone(), 1.0, 0.0);
             self.settle();
         }
@@ -428,10 +432,28 @@ impl Player {
         // (Under the stage's ground while it is let down there itself.)
         let ground = self.frame.root.pos.y.min(0.0) * rig.unit;
         for (i, _) in &self.tails {
-            self.chains[*i].meet(rig.unit, ground, body, |b| rig.thick_at(rest, b).unwrap_or(0.02));
+            self.chains[*i].meet(rig.unit, ground, self.frame.tail_meets, body, |b| rig.thick_at(rest, b).unwrap_or(0.02));
         }
         for c in &mut self.chains {
             c.step(&mut self.skel, dt);
+        }
+        // (Several tails swing beside each other: the first one says how far.)
+        if let (Some(tail), Some(shape)) = (rig.tails.first(), rig.tail_shapes.first()) {
+            let held = self.tails.iter().any(|(i, _)| self.chains[*i].is_held());
+            let legs = [[Part::ThighL, Part::ShinL, Part::FootL], [Part::ThighR, Part::ShinR, Part::FootR]].map(|l| l.map(|p| rig.part(&self.skel, p).0));
+            let (at, hips) = rig.part(&self.skel, Part::Hips);
+            let eye = if self.tail.is_free() { at + Vec3::Z * 6.0 * rig.unit } else { self.frame.camera.eye() * rig.unit };
+            let gap = Gap { legs, hips, unit: rig.unit, eye };
+            let shown = (shape.shown() + 1).min(tail.len());
+            let at: Vec<Vec3> = tail[..shown].iter().map(|b| self.skel.world_pos(*b)).collect();
+            let thick: Vec<f32> = shape.thick.iter().map(|t| t * rig.unit).collect();
+            let turn = self.tail.clears(&gap, &at, &thick, held, dt);
+            if turn != Quat::IDENTITY {
+                for t in &rig.tails {
+                    let q = turn * self.skel.world_rot[t[0]];
+                    self.skel.set_world_rot(t[0], q);
+                }
+            }
         }
     }
 

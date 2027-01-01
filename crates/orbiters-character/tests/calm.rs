@@ -232,16 +232,21 @@ fn a_wild_tail_is_calm_in_every_animation() {
     c.skeleton = Skeleton::new(names, parents, pos, rot, scale);
     let tail = c.phys_bones.iter_mut().find(|p| p.object == "Tail").unwrap();
     *tail = PhysBoneSettings { object: "Tail".into(), root: tail.root, spring: 1.0, pull: 0.05, ..settings() };
+    // The same one with settings as most have them: how much the animations move it.
+    let mut tame = c.clone();
+    let tail = tame.phys_bones.iter_mut().find(|p| p.object == "Tail").unwrap();
+    (tail.spring, tail.pull) = (0.2, 0.2);
     let (rig, skel) = Rig::new(&c).unwrap();
     let binds = Model::new(&c, &skel, &rig.faces, rig.floor).unwrap().binds;
     let rig = Arc::new(rig);
     let bad: Vec<String> = std::thread::scope(|s| {
         let all: Vec<_> = ACTS.iter().map(|act| {
             let mut p = Player::new(&c, rig.clone(), skel.clone(), binds.clone(), act);
+            let mut tame = Player::new(&tame, rig.clone(), skel.clone(), binds.clone(), act);
             s.spawn(move || {
                 let bones = p.rig.tails[0].clone();
                 // Degrees its tip turns in a twentieth of a second, on the whole, from second `after` to `to`.
-                let mut turns = |act: &'static Act, after: usize, to: usize| {
+                let turns = |p: &mut Player, act: &'static Act, after: usize, to: usize| {
                     p.play(act);
                     let (mut was, mut sum, mut seen) = (None, 0.0, 0.0);
                     for i in 0..to * 60 {
@@ -257,9 +262,11 @@ fn a_wild_tail_is_calm_in_every_animation() {
                     }
                     (sum / seen, p.chains().iter().map(|c| c.calmed()).max().unwrap_or(0))
                 };
-                let (tip, times) = turns(act, 5, 20);
-                let (next, _) = turns(&ACTS[0], 0, 5);
-                (tip > 10.0 || next > 10.0 || times == 0).then(|| format!("{}: {tip:.1} degrees, calmed {times}, in the next one {next:.1}", act.id))
+                let (tip, times) = turns(&mut p, act, 5, 20);
+                let (next, _) = turns(&mut p, &ACTS[0], 0, 5);
+                let [own, own_next] = [turns(&mut tame, act, 5, 20).0, turns(&mut tame, &ACTS[0], 0, 5).0];
+                println!("{}: {tip:.1} degrees where the animation has {own:.1}, next {next:.1} where it has {own_next:.1}", act.id);
+                (tip > own + 8.0 || next > own_next + 8.0 || times == 0).then(|| format!("{}: {tip:.1} degrees, calmed {times}, in the next one {next:.1}", act.id))
             })
         }).collect();
         all.into_iter().filter_map(|h| h.join().unwrap()).collect()

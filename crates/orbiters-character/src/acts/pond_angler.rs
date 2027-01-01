@@ -67,7 +67,7 @@ fn rest_pose(_ctx: &Ctx) -> Pose {
     p.head += j(-3.5, 5.0, -1.5);
     p.arm_r = Arm { shrug: -1.0, reach: 10.0, fwd: 44.0, side: 8.0, twist: 10.0, elbow: 76.0, forearm: 0.0, wrist: 0.0, wrist_side: 0.0, fingers: GRIP_R };
     p.arm_l = Arm { shrug: 0.0, reach: 14.0, fwd: 54.0, side: 6.0, twist: 20.0, elbow: 72.0, forearm: 0.0, wrist: 0.0, wrist_side: 0.0, fingers: GRIP_L };
-    p.tail = Tail { lift: 14.0, side: 32.0, curl: 22.0, sway: 20.0, ..Tail::default() };
+    p.tail = Tail::hangs(1.0);
     p
 }
 
@@ -260,7 +260,7 @@ fn intro(t: f32, ctx: &Ctx) -> Frame {
         p.hips += vec3(0.02, -0.025, -0.03) * w + vec3(-0.02, -0.055, 0.04) * fl;
         p = p.torso(j(-16.0 * w + 14.0 * fl, 14.0 * w - 12.0 * fl, 4.0 * w));
         p = p.gaze(j(-7.0 * w + 5.0 * fl, -8.0 * w + 5.0 * fl, 0.0));
-        p.tail.lift += 10.0 * fl;
+        p.tail = p.tail.mix(Tail::counter(-0.8), w) + Tail::whip(u - 2.15, 34.0);
         p
     };
 
@@ -450,8 +450,10 @@ fn idle(t: f32, ctx: &Ctx) -> Frame {
             };
             p.arm_l = p.arm_l.mix(casual_l, sh);
         }
-        p.tail += Tail::wave(4.5, 10.0, u / CAST * 2.0, 0.8);
-        p.tail.lift += 14.0 * tp;
+        // Patient, but for the tip; dead still when something nibbles; out against the pull; small when it was nothing; at ease again.
+        let bites = window(u, 2.10, 2.80, 0.12);
+        p.tail = p.tail.mix(Tail::counter(-1.0), tp).mix(Tail::tucked(0.7), 0.85 * window(u, 3.80, 5.15, 0.35)).mix(Tail::low_s(-1.0), sh);
+        p.tail += Tail { still: 0.8 * bites, ..Tail::default() }.tip(24.0 * bites, 0.0) + Tail::flick(u - 1.1, 30.0) + Tail::flick(u - 6.2, -28.0);
         p
     };
 

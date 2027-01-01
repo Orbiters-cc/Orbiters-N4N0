@@ -34,11 +34,17 @@ pub fn standing(ctx: &Ctx, hobby: Option<&str>, t: f32, quiet: f32) -> Frame {
             f.pose = f.pose + (still - f.pose) * (0.7 * quiet);
         }
     }
+    rests(&mut f, quiet);
     f
 }
+/// What its tail does by itself it leaves, too: each swing of that would be another picture.
+fn rests(f: &mut Frame, quiet: f32) {
+    let t = &mut f.pose.tail;
+    t.still = t.still.max(quiet);
+}
 /// Shoulder against a window's side: the app's "too-cool", whose page begins where the window does. That one stands left of it.
-pub fn leaning(ctx: &Ctx, t: f32, left: bool) -> Frame {
-    let f = standing(ctx, Some("too-cool"), t, 0.0);
+pub fn leaning(ctx: &Ctx, t: f32, left: bool, quiet: f32) -> Frame {
+    let f = standing(ctx, Some("too-cool"), t, quiet);
     if left { f } else { mirror(f) }
 }
 /// The same the other way round, for a frame with nothing but a body in it.
@@ -411,6 +417,7 @@ pub fn sitting(ctx: &Ctx, t: f32, room: f32, quiet: f32) -> Frame {
         p
     });
     drift(&mut f.pose, t, ROUND, 71, 0.6 - 0.4 * quiet);
+    rests(&mut f, quiet);
     f.hands = propped(ctx, 1.0);
     for (k, h) in f.hands.iter_mut().enumerate() {
         h.pos += vec3(if k == 0 { -0.05 } else { 0.05 }, 0.0, -0.17) * back(t);
@@ -454,6 +461,7 @@ pub fn asleep(ctx: &Ctx, t: f32, room: f32) -> Frame {
     f.face.ear_back_r += 0.4 * window(dream, 9.5, 9.75, 0.1) * deep;
     breathe(&mut f.pose, &mut f.face, air, 1.0 + 0.9 * deep);
     f.look = Look { at: vec3(-0.2, 0.0, 1.6), eyes: 1.0 - deep, head: 0.3 * (1.0 - deep), ..Look::default() };
+    rests(&mut f, deep);
     f
 }
 

@@ -13,13 +13,23 @@ pub struct Work {
     pages: u32,
     /// The bytes it read and wrote.
     bytes: u64,
+    /// Its threads, and how many of them are held from outside.
+    threads: (u32, u32),
 }
 
 /// A process that only waits still turns now and then: this much processor time is nothing (20 ms, in 100 ns), and as many bytes.
 const NOTHING: u64 = 200_000;
 const NO_BYTES: u64 = 64 << 10;
+/// A thread's state: it waits; and why, when somebody holds it (`KTHREAD_STATE`, `KWAIT_REASON`: Suspended and WrSuspended).
+const WAITING: u32 = 5;
+const SUSPENDED: [u32; 2] = [5, 12];
 
 impl Work {
+    /// How many threads it has, and how many of them are suspended: by a debugger, or a program that stops others.
+    pub fn threads(&self) -> (u32, u32) {
+        self.threads
+    }
+
     /// What the process `pid` did so far, `except` one of its threads (the one that asks); none once it is gone.
     pub fn of(pid: u32, except: Option<u32>) -> Option<Self> {
         use windows::Wdk::System::SystemInformation::{NtQuerySystemInformation, SystemProcessInformation};
@@ -42,8 +52,9 @@ impl Work {
         loop {
             if word(at + 80) as u32 == pid && pid != 0 {
                 let threads = (0..half(at + 4) as usize).map(|i| at + PROCESS + i * THREAD);
+                let held = threads.clone().filter(|t| half(t + 68) == WAITING && SUSPENDED.contains(&half(t + 72))).count() as u32;
                 let cpu = threads.filter(|t| Some(word(t + 48) as u32) != except).map(|t| word(t) + word(t + 8)).sum();
-                return Some(Self { cpu, pages: half(at + 16), bytes: word(at + 232).wrapping_add(word(at + 240)) });
+                return Some(Self { cpu, pages: half(at + 16), bytes: word(at + 232).wrapping_add(word(at + 240)), threads: (half(at + 4), held) });
             }
             match half(at) as usize {
                 0 => return None,
@@ -104,7 +115,7 @@ mod tests {
     fn nothing_is_counted_from_the_last_work_seen() {
         let begun = Instant::now();
         let at = |s| begun + Duration::from_secs(s);
-        let done = |cpu, pages, bytes| Some(Work { cpu, pages, bytes });
+        let done = |cpu, pages, bytes| Some(Work { cpu, pages, bytes, ..Work::default() });
         let mut idle = Idle::default();
         assert_eq!(idle.seen(done(5_000_000, 9, 1 << 20), at(0)), Duration::ZERO);
         // The little a waiting process turns is no work, however often it is looked at.

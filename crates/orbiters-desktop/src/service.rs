@@ -302,6 +302,7 @@ impl Service {
 
     /// The window to the front on `page` (started when it is closed): the overlay's Open in app, the assistant's pages.
     pub fn show_page(&self, page: String) {
+        self.forget_ended_windows();
         let linked = self.links.locked().iter().find(|l| l.role == Role::Window).map(|l| (l.pid, l.mailbox.clone()));
         match linked {
             Some((pid, mailbox)) => {
@@ -369,6 +370,7 @@ impl Service {
         if self.quitting.load(Ordering::Relaxed) {
             return;
         }
+        self.forget_ended_windows();
         let link = self.links.locked().iter().find(|l| l.role == Role::Window).map(|l| (l.pid, l.mailbox.clone()));
         if let Some((pid, mailbox)) = link {
             allow_foreground(pid);

@@ -113,6 +113,9 @@ pub enum Says {
     Landed,
     /// It is home: this one is no more to be seen.
     Home,
+    /// Nothing is left to do: its window is hidden, and what it moved is back as far as that could be. What it has on the graphics card it has
+    /// still: a process of its own ends here, and waits for no driver.
+    Over,
     /// It makes way ([`Ask::Rest`]) and was seen until now: its feet were there.
     Rests { at: [i32; 2] },
     /// A right click on it, there. `waits`: this is no moment to put anything elsewhere ([`alone`]).
@@ -1061,6 +1064,10 @@ pub fn run(how: How, asked: Asked, watch: Option<Box<dyn Watch>>) -> anyhow::Res
             app.asked(a);
             news = true;
         }
+        // (Home, or told to leave: nothing is read, made or looked at any more.)
+        if app.quit {
+            break;
+        }
         let wait = |a: &App| if rehearses { Some(a.wait().unwrap_or(0.05).min(0.05)) } else { a.wait() };
         let due = wait(&app).is_some_and(|s| last.is_none_or(|l| l.elapsed().as_secs_f32() >= s - 0.0005));
         let unseen = !app.shown || app.reading.is_some();
@@ -1082,17 +1089,52 @@ pub fn run(how: How, asked: Asked, watch: Option<Box<dyn Watch>>) -> anyhow::Res
             MsgWaitForMultipleObjectsEx(n, &timer, INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
     }
-    // What it put elsewhere goes back, whatever ends it.
+    // What it put elsewhere goes back, whatever ends it; nobody has to see it meanwhile.
+    unsafe { ShowWindow(app.w, SW_HIDE) };
+    app.touch = None;
     app.moves.ends();
     app.wakes.store(0, Ordering::Release);
+    (app.says)(Says::Over);
     app.let_go();
-    app.touch = None;
     unsafe { DestroyWindow(app.w) };
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    /// 60606: called home while it rests it is there at once, and then it ends: it reads no avatar, and says that it is over before it waits
+    /// for a graphics driver. (Its window is never shown.)
+    #[test]
+    fn home_it_ends_and_does_nothing_more() {
+        use super::*;
+        let (asker, asked) = asker();
+        let (tell, told) = channel();
+        let read = Arc::new(AtomicBool::new(false));
+        let reads = read.clone();
+        let how = How {
+            load: Arc::new(move |_| {
+                reads.store(true, Ordering::Release);
+                anyhow::bail!("nobody is to be read")
+            }),
+            set: Set::default(),
+            rests: true,
+            game: false,
+            ahead: false,
+            means: Means::default(),
+            there: false,
+            door: Box::new(|| None),
+            says: Box::new(move |s| tell.send(format!("{s:?}")).unwrap()),
+        };
+        // (Both before it looks: wanted again, and called home.)
+        asker.ask(Ask::Rest(false));
+        asker.ask(Ask::Home);
+        let begun = Instant::now();
+        run(how, asked, None).unwrap();
+        assert!(begun.elapsed() < Duration::from_secs(5));
+        assert_eq!(told.iter().collect::<Vec<_>>(), ["Home", "Over"]);
+        assert!(!read.load(Ordering::Acquire));
+    }
+
     /// Called home, it does not wait for a way nobody sees; and nothing else ends it.
     #[test]
     fn called_home_it_is_there_when_nobody_sees_it_go() {

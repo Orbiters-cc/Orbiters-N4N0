@@ -2,7 +2,7 @@
 //! h-view read it): one eye's picture of the scene application, read back to the CPU. For N4N0's phone camera: a picture
 //! of the world as its owner sees it, without VRChat's camera.
 
-use crate::compositor::{Compositor, Eye, MirrorSource};
+use crate::compositor::{Compositor, Eye, MirrorSource, REFUSED};
 use std::ffi::c_void;
 use std::cell::RefCell;
 use windows::core::Interface;
@@ -295,7 +295,7 @@ impl EyeReader {
     // Keep each stream alive; releasing it after every read repeatedly tears down
     // acquisition. This reader must be dropped before its source Client dies.
     fn mirror(&self,source:MirrorSource,eye:Eye) -> Result<*mut c_void,String> {
-        self.mirrors.borrow_mut().get(source,eye,||unsafe {source.mirror_d3d11(eye,self.device.as_raw())}.map_err(|e|format!("GetMirrorTextureD3D11: compositor error {e}"))) // i18n: not shown (graphics API diagnostics)
+        self.mirrors.borrow_mut().get(source,eye,||unsafe {source.mirror_d3d11(eye,self.device.as_raw())}.map_err(|e|format!("{REFUSED}{e}")))
     }
 
     fn finish(&self,queued:QueuedEye) -> Result<EyePicture,String> {

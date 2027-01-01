@@ -73,11 +73,13 @@ pub enum Turn {
 pub struct System {
     pub os: String,
     pub platform: String,
+    /// The headset and the controllers of the run of SteamVR, in the service's own reports ([`super::vr_models`]).
+    pub vr: Option<super::vr_models::Session>,
 }
 
 impl System {
     pub fn here() -> Self {
-        Self { os: os_description(), platform: std::env::consts::OS.to_string() }
+        Self { os: os_description(), platform: std::env::consts::OS.to_string(), vr: None }
     }
 }
 
@@ -332,7 +334,7 @@ pub fn channel(version: &str) -> &'static str {
 
 /// The body of `POST /bugs` for `report` (the contract's field names).
 pub fn payload(report: &Waiting, system: &System) -> serde_json::Value {
-    json!({
+    let mut body = json!({
         // The random queue id survives a lost acknowledgement, anonymous fallback and restarts.
         "deliveryId": report.id,
         "message": report.message,
@@ -350,7 +352,11 @@ pub fn payload(report: &Waiting, system: &System) -> serde_json::Value {
             "kind": match report.kind { Kind::Log => "log", Kind::Event => "event" },
             "trail": report.trail,
         },
-    })
+    });
+    if let Some(vr) = system.vr.as_ref().and_then(|vr| vr.field(&report.at)) {
+        body["browserInfo"]["vr"] = vr;
+    }
+    body
 }
 
 /// The sender's thread, in the service.
@@ -360,11 +366,12 @@ pub fn run(dir: PathBuf) {
         super::QUIET.with(|q| q.set(true));
         // The start of a run is busy enough; a report is no hurry.
         std::thread::sleep(Duration::from_secs(10));
-        let system = System::here();
+        let mut system = System::here();
         let mut sender = Sender::new(dir, mode);
         loop {
             let turn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let now = time::OffsetDateTime::now_utc().unix_timestamp();
+                system.vr = super::vr_models::current();
                 sender.turn(now, Instant::now(), &system, &mut Http)
             }));
             std::thread::sleep(if matches!(turn, Ok(Turn::Sent(Outcome::Taken | Outcome::Refused | Outcome::Failed))) {
@@ -477,7 +484,7 @@ pub(super) fn send_problem(env: &str, account: Option<&str>, body: &[u8]) -> Pro
 #[test]
 fn a_problems_picture_goes_with_it_and_is_said_kept_only_when_it_was() {
     let report = super::made(&super::Masker::new(&Default::default()), super::raw(super::Severity::Warn, Kind::Log, super::PROBLEM.into(), "x".into(), String::new()), "s", &[]);
-    let system = System { os: "test".into(), platform: "test".into() };
+    let system = System { os: "test".into(), platform: "test".into(), vr: None };
     let body = problem_body(&report, &system, Some(b"png"));
     assert_eq!(body["picture"], "cG5n");
     assert_eq!((body["errorType"].as_str(), body["severity"].as_str()), (Some("ProblemReport"), Some("WARN")));

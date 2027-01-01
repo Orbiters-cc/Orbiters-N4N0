@@ -1924,6 +1924,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     walk.set_driver(Box::new(walk::SmoothLink::default()));
     walk.set_frame(steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0).map(|hz| Duration::from_secs_f32(1.0 / hz)));
     let mut devices = crate::tracking::DeviceKindsWatch::default();
+    // The devices whose models were read for the error reports: read again only when one came or went.
+    let mut models_of = Vec::new();
     // Which required part could not be made is said in `vr-test.log`'s "overlay ended with an error" (OVERLAY-17).
     let worlds = worlds::Worlds::new(KEY);
     let coverage = coverage::CoverageOverlayPanel::new(&overlay).context("the coverage panel's overlay")?; // i18n: not shown (a log's line)
@@ -2055,6 +2057,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // Which device is which, for tracking smoothing's strengths: the service asks SteamVR nothing itself while this
         // overlay runs (its connections, every few seconds, disturbed this one's input and play space).
         if let Some(kinds) = devices.due(Instant::now(), |i| steamvr.device_class(i)) {
+            if steamvr_itself && models_of != kinds {
+                if let Some(models) = crate::vr_start::models(&steamvr) {
+                    backend.vr_models(models);
+                }
+                models_of.clone_from(&kinds);
+            }
             backend.steamvr_devices(kinds);
         }
         let dashboard = overlay.is_dashboard_visible();

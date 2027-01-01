@@ -8,11 +8,13 @@
 //! - **Before VRChat is asked** (batch 1262), what is known already is gathered: from the person's other computers
 //!   (`orbiters_records::friends`) and from VRCX, VRCX-0 and VRCNext here (`friend_graph::theirs`). VRChat is asked for the rest, after
 //!   [`GATHER`] at most. The others are asked again while it is open, so that two of them do not read the same friends.
+//! - **A person's profile** ([`Request::InCommon`]) shows the same of that person: what is known at once, and a request only for what is
+//!   not ([`Reader::in_common`]), by the same reader at the same pace, once the profile's own requests are over and while it is open.
 //! - Only the person's own computers get it, for the same VRChat account, while "Use my devices together" is on and VRChat is shared with
 //!   that computer. What one gave goes with it ([`Controller::friends_given_by`]). The log has how many, never who.
 use super::*;
 use orbiters_core::friend_graph::theirs::Places;
-use orbiters_core::friend_graph::{Access, Answer, Input, Kept, Reader, Record, Turn, BUDGET};
+use orbiters_core::friend_graph::{Access, Answer, InCommon, Input, Kept, Known, Reader, Record, Turn, BUDGET};
 use orbiters_core::group_explore::{self as gx, Doing, Pause};
 use orbiters_core::vrchat_store::{kind, Change, ONLY};
 
@@ -28,6 +30,11 @@ const GATHER: Duration = Duration::from_secs(8);
 const THEIRS_AGAIN: Duration = Duration::from_secs(300);
 /// Another computer that asks waits this long for them.
 const THEIRS_FOR: Duration = Duration::from_secs(4);
+/// A profile counts as open this long after the window last asked for who is in common.
+const PROFILE_OPEN_FOR: Duration = Duration::from_secs(4);
+/// It waits for its turn this long at most (seconds), and is tried this often while N4N0's own connection is busy.
+const PROFILE_WAITS: i64 = 30;
+const PROFILE_TRIES: u32 = 3;
 /// Used through another device, what is read is written this often.
 const WRITE_EVERY: Duration = Duration::from_secs(60);
 /// The read's name in the log.
@@ -53,6 +60,18 @@ pub(super) struct Watch {
     shares: Option<Instant>,
     /// Seconds with each friend, from this computer's history.
     together: Option<HashMap<String, i64>>,
+    /// Whose profile is open and not read yet.
+    profile: Option<OfProfile>,
+}
+
+struct OfProfile {
+    person: String,
+    since: Instant,
+    /// When the window last asked.
+    asked: Instant,
+    tries: u32,
+    /// A refusal, or nobody at all: kept as theirs only once it is known that it is not the account itself that takes no part.
+    doubt: Option<Answer>,
 }
 
 /// How the programs' files were, and how many friends there were.
@@ -302,6 +321,149 @@ impl Controller {
         Ok(input)
     }
 
+    /// Who `person`, whose profile is open, has in common with the account: what is known now. VRChat is asked behind, when it is to be.
+    pub(super) fn friends_in_common(&self, scope: &Scope, person: &str) -> Result<InCommon, Failure> {
+        let (user, whose) = (scope_user(scope)?, self.friends_loaded(scope).ok_or(Failure::SignedOut)?);
+        if person == user || !orbiters_core::vrchat_accounts::is_user_id(person) {
+            return Err(Failure::Api(GroupFailure::NotFound));
+        }
+        let view = self.view();
+        let profile = view.launcher.profile.as_ref().filter(|p| p.friend.id == person);
+        let (loading, count) = profile.map_or((true, None), |p| (p.loading, p.mutual_friends));
+        let now = now();
+        let out = {
+            let mut rt = self.groups.locked();
+            let watch = &mut rt.friends;
+            if !watch.reader.is_of(&whose) {
+                return Err(Failure::AccountChanged);
+            }
+            if watch.reader.shut() && !watch.is_open() && watch.shares.is_none_or(|at| at.elapsed() >= SHARES_AGAIN) {
+                watch.shares = None;
+                watch.reader.access(Access::Open);
+            }
+            let (mut out, ask) = watch.reader.in_common(person, count, now);
+            if !ask {
+                watch.profile = None;
+                return Ok(out);
+            }
+            let same = watch.profile.take().filter(|p| p.person == person);
+            let over = watch.reader.wait(now) > PROFILE_WAITS || same.as_ref().is_some_and(|p| p.tries >= PROFILE_TRIES);
+            if over {
+                // (An old record is better than none.)
+                out.known = if !watch.reader.knows(person) { Known::NotNow } else if watch.reader.refuses(person) { Known::NotShared } else { Known::All };
+            }
+            // (After what the profile itself asks for, one after the other. One given up stays so while its window asks.)
+            if !loading || same.is_some() {
+                let mut of = same.unwrap_or_else(|| OfProfile { person: person.into(), since: Instant::now(), asked: Instant::now(), tries: 0, doubt: None });
+                of.asked = Instant::now();
+                watch.profile = Some(of);
+            }
+            out
+        };
+        self.rests.wake("friends-graph");
+        Ok(out)
+    }
+
+    /// The open profile's turn, before the graph's: a request to VRChat at most. Seconds until the next; `None`: nothing to read for one.
+    fn friends_profile_step(self: &super::super::Shared, scope: &Scope, whose: &str, friends: &[String], now: i64) -> Option<i64> {
+        let view = self.view();
+        let count = |person: &str| view.launcher.profile.as_ref().filter(|p| p.friend.id == person).and_then(|p| p.mutual_friends);
+        let (person, since, known) = {
+            let mut rt = self.groups.locked();
+            let watch = &mut rt.friends;
+            watch.profile.take_if(|p| p.asked.elapsed() >= PROFILE_OPEN_FOR);
+            let p = watch.profile.as_ref().filter(|p| p.tries < PROFILE_TRIES)?;
+            (p.person.clone(), p.since, watch.reader.knows(&p.person))
+        };
+        let friend = friends.contains(&person);
+        if friend && !known {
+            // VRCX and the others here may have them.
+            self.friends_import(scope);
+        }
+        let (offset, doubt) = {
+            let mut rt = self.groups.locked();
+            let watch = &mut rt.friends;
+            if friend && !known && watch.importing && since.elapsed() < GATHER {
+                return Some(1);
+            }
+            // (Read by now, or found elsewhere.)
+            if !watch.reader.in_common(&person, count(&person), now).1 {
+                watch.profile = None;
+                return None;
+            }
+            let p = watch.profile.as_mut().filter(|p| p.person == person)?;
+            match watch.reader.turn_of(&person, now) {
+                Turn::Ask { offset, .. } => (offset, p.doubt.take()),
+                Turn::Wait(s) => return (s <= PROFILE_WAITS).then_some(s),
+                Turn::Done => return None,
+            }
+        };
+        let (answer, read) = match doubt {
+            Some(answer) => match self.friends_shares(scope, whose, now) {
+                Some(true) => (answer, false),
+                Some(false) => return Some(BUDGET.every),
+                None => {
+                    self.groups.locked().friends.profile.iter_mut().filter(|p| p.person == person).for_each(|p| (p.tries, p.doubt) = (p.tries + 1, Some(answer.clone())));
+                    return Some(BUDGET.every);
+                }
+            },
+            None => (answer_of(self.groups_read_until(scope, Instant::now() + WAIT, WHAT, |c| c.mutual_friends(&person, offset))), true),
+        };
+        let turn = self.kept_turn();
+        if !self.groups_live(scope) {
+            return Some(1);
+        }
+        let (kept, until) = {
+            let mut rt = self.groups.locked();
+            let watch = &mut rt.friends;
+            if !watch.reader.is_of(whose) {
+                return Some(1);
+            }
+            let nobody = offset == 0 && matches!(&answer, Answer::Refused) || matches!(&answer, Answer::Page(ids, _) if offset == 0 && ids.is_empty());
+            if read && nobody && watch.shares.is_none() {
+                watch.reader.asked(now);
+                watch.profile.iter_mut().filter(|p| p.person == person).for_each(|p| p.doubt = Some(answer.clone()));
+                return Some(BUDGET.every);
+            }
+            match &answer {
+                // (Somebody's are shown: the account takes part. And an older N4N0 is not asked at every look.)
+                Answer::Page(..) | Answer::OlderThere => drop(watch.shares.get_or_insert_with(Instant::now)),
+                Answer::Busy => watch.profile.iter_mut().filter(|p| p.person == person).for_each(|p| p.tries += 1),
+                _ => {}
+            }
+            let before = watch.reader.until();
+            let kept = watch.reader.took(&person, answer, now);
+            if !friend {
+                watch.reader.met(&person);
+            }
+            (kept.filter(|_| friend), Some(watch.reader.until()).filter(|u| *u != before))
+        };
+        self.friends_keep(scope, turn, &kept.map(|k| (person, now, k)).into_iter().collect::<Vec<_>>(), until, false);
+        Some(BUDGET.every)
+    }
+
+    /// Asks whether the account itself shares its friends in common; none: no answer.
+    fn friends_shares(&self, scope: &Scope, whose: &str, now: i64) -> Option<bool> {
+        let shares = self.groups_read_until(scope, Instant::now() + WAIT, WHAT, |c| c.shares_connections());
+        let mut rt = self.groups.locked();
+        let watch = &mut rt.friends;
+        if !watch.reader.is_of(whose) {
+            return None;
+        }
+        match shares {
+            Ok(on) => {
+                watch.shares = Some(Instant::now());
+                watch.reader.asked(now);
+                watch.reader.access(if on { Access::Open } else { Access::OwnOff });
+                Some(on)
+            }
+            Err(f) => {
+                watch.reader.took("", if f == Failure::TimedOut { Answer::Busy } else { answer_of(Err(f)) }, now);
+                None
+            }
+        }
+    }
+
     /// One look of the reader: a request to VRChat at most. Seconds until the next; `None`: asleep until the graph opens.
     pub(super) fn friends_graph_step(self: &super::super::Shared, now: i64) -> Option<i64> {
         let view = self.view();
@@ -325,6 +487,9 @@ impl Controller {
             }
             (!closed).then_some((watch.shares.is_none(), watch.together.is_none()))
         };
+        if let Some(wait) = self.friends_profile_step(&scope, &whose, &friends, now) {
+            return Some(wait);
+        }
         let Some((first, together)) = open else {
             self.friends_keep(&scope, self.kept_turn(), &[], None, true);
             return None;
@@ -347,26 +512,13 @@ impl Controller {
             Turn::Wait(s) => return Some(s.min(orbiters_records::friends::EVERY.as_secs() as i64)),
             Turn::Done => return Some(orbiters_records::friends::EVERY.as_secs() as i64),
         };
-        let deadline = Instant::now() + WAIT;
         if first {
             // Whoever does not take part in it is shown nobody's: one request says so, not a refusal a friend.
-            let shares = self.groups_read_until(&scope, deadline, WHAT, |c| c.shares_connections());
-            let mut rt = self.groups.locked();
-            let watch = &mut rt.friends;
-            if watch.reader.is_of(&whose) {
-                match shares {
-                    Ok(on) => {
-                        watch.shares = Some(Instant::now());
-                        watch.reader.asked(now);
-                        watch.reader.access(if on { Access::Open } else { Access::OwnOff });
-                    }
-                    Err(f) => drop(watch.reader.took("", if f == Failure::TimedOut { Answer::Busy } else { answer_of(Err(f)) }, now)),
-                }
-            }
+            self.friends_shares(&scope, &whose, now);
             return Some(BUDGET.every);
         }
         let turn = self.kept_turn();
-        let answer = answer_of(self.groups_read_until(&scope, deadline, WHAT, |c| c.mutual_friends(&friend, offset)));
+        let answer = answer_of(self.groups_read_until(&scope, Instant::now() + WAIT, WHAT, |c| c.mutual_friends(&friend, offset)));
         // Answered for someone who is not signed in any more: it is dropped.
         if !self.groups_live(&scope) {
             return Some(1);
@@ -532,6 +684,46 @@ mod tests {
             assert!(c.friends_graph_step(now + at).is_some());
             assert_eq!(count(), 3, "up to a quarter of an hour after a 429: nothing");
         }
+    }
+
+    /// A profile opened: nothing is asked while its own requests run, then one request and never again; a refusal counts as theirs only once the
+    /// account itself is known to take part; nothing for a profile closed meanwhile.
+    #[test]
+    fn a_profile_is_one_request_after_its_own_and_none_once_known() {
+        let (c, count) = with(|_| vec![Scripted::Answer(200, json!([{ "id": V }])), Scripted::Answer(403, json!({})), Scripted::Answer(200, json!({ "id": "usr_me" }))]);
+        let of = |person: &str| match c.groups(LINK, scope(&c), Request::InCommon { person: person.into() }) {
+            Reply::InCommon(said) => said,
+            other => panic!("{other:?}"),
+        };
+        let opens = |person: &str, loading: bool, count: Option<u32>| {
+            let friend = orbiters_core::launcher::Friend { id: person.into(), ..Default::default() };
+            c.update(|s| s.launcher.profile = Some(orbiters_core::launcher::Profile { friend, loading, mutual_friends: count, ..Default::default() }));
+        };
+        let mut at = now();
+        opens(U, true, None);
+        assert_eq!(of(U).known, Known::Coming);
+        assert_eq!((c.friends_graph_step(at), count()), (None, 0), "its own requests first");
+        opens(U, false, Some(1));
+        assert_eq!(of(U).known, Known::Coming);
+        assert!(c.friends_graph_step(at).is_some());
+        assert_eq!((of(U), count()), (InCommon { with: vec![V.into()], known: Known::All, unnamed: 0 }, 1));
+        at += BUDGET.every;
+        assert_eq!((c.friends_graph_step(at), count()), (None, 1), "known: nothing more");
+        // V, of whom U's record knows.
+        c.groups.locked().friends.shares = None;
+        opens(V, false, None);
+        assert_eq!(of(V), InCommon { with: vec![U.into()], known: Known::Coming, unnamed: 0 });
+        c.friends_graph_step(at);
+        assert_eq!((of(V).known, count()), (Known::Coming, 2), "a refusal, whoever's");
+        assert!(c.friends_graph_step(at + 1).is_some_and(|s| s > 0) && count() == 2, "at the graph's pace");
+        c.friends_graph_step(at + BUDGET.every);
+        assert_eq!((of(V), count()), (InCommon { with: vec![U.into()], known: Known::NotShared, unnamed: 0 }, 3));
+        // One who is no friend is asked about all the same, and closed before its turn: nothing.
+        let other = "usr_00000000-0000-4000-8000-0000000000c1";
+        opens(other, false, None);
+        of(other);
+        c.groups.locked().friends.profile.as_mut().unwrap().asked = Instant::now() - PROFILE_OPEN_FOR;
+        assert_eq!((c.friends_graph_step(at + 60), count()), (None, 3));
     }
 
     /// VRCX's graph stands at once, VRChat is asked for the friend it does not have alone, and the old ones only after; a second opening reads

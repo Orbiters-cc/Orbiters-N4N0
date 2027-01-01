@@ -817,6 +817,8 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     let mut groups = false;
     // The friends' graph alone, with this many made-up friends: turned, then still (batch 1260).
     let mut friends = None::<usize>;
+    // The same with one of them pointed at who knows this many: still, then turned with the pointer held on them (batch 1329).
+    let mut known = None::<usize>;
     let mut optimized = false;
     // A person's window with what they wear, at rest and moving ([`person`]).
     let mut person = false;
@@ -847,6 +849,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             "--optimized" => optimized = true,
             "--groups" => groups = true,
             "--friends" => friends = Some(it.next().context("--friends <n>")?.parse()?),
+            "--known" => known = Some(it.next().context("--known <n>")?.parse()?),
             "--person" => person = true,
             "--character" => avatar.file = Some(it.next().context("--character <file|made-up>")?.clone()),
             "--act" => avatar.act = Some(it.next().context("--act <animation>")?.clone()),
@@ -965,6 +968,9 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
 
     let cases = if groups {
         &[("groups-2d-drag", Page::Home, Background::None, false, false), ("groups-3d-turn", Page::Home, Background::None, false, false), ("groups-3d-still", Page::Home, Background::None, false, false), ("groups-3d-pictures-turn", Page::Home, Background::None, false, false), ("groups-3d-pictures-still", Page::Home, Background::None, false, false), ("groups-2d-pictures-drag", Page::Home, Background::None, false, false)]
+    } else if known.is_some() {
+        anyhow::ensure!(friends > known, "--known <n> goes with --friends <more>");
+        &[("known-still", Page::Home, Background::None, false, false), ("known-turn", Page::Home, Background::None, false, false)]
     } else if friends.is_some() {
         &[("friends-list", Page::Home, Background::None, false, false), ("friends-turn", Page::Home, Background::None, false, false), ("friends-still", Page::Home, Background::None, false, false)]
     } else {
@@ -1027,7 +1033,20 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             // (The list's own frames come first; what `friends-list` holds is what the graph adds to.)
             if step == 5 && friends.is_some() && name != "friends-list" {
                 let n = friends.unwrap_or_default();
-                crate::screenshot::b1260_graph::open(&ctx, &mut app, orbiters_core::friend_graph::made_up(n, n, n / 25));
+                let input = known.map_or_else(|| orbiters_core::friend_graph::made_up(n, n, n / 25), |known| crate::screenshot::b1329_common::who_knows(n, known));
+                crate::screenshot::b1260_graph::open(&ctx, &mut app, input);
+            }
+            if known.is_some() && step >= 200 {
+                crate::screenshot::b1329_common::look(&mut app);
+                let at = crate::screenshot::b1329_common::place().unwrap_or_default();
+                // (On them; then round and round, pressed.)
+                let round = t as f32 * 2.0;
+                if step == 200 || (name == "known-turn" && step > 215) {
+                    raw.events.push(Event::PointerMoved(if step <= 215 { at } else { pos2(760.0, 500.0) + vec2(160.0 * round.cos(), 60.0 * (2.0 * round).sin()) }));
+                }
+                if step == 215 && name == "known-turn" {
+                    raw.events.push(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() });
+                }
             }
             if let Some(scene) = near {
                 crate::screenshot::b1260_graph::stage(&ctx, &mut app, scene, &snapshot, step as u32);

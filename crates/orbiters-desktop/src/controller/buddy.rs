@@ -50,6 +50,7 @@ impl super::Controller {
             (b.stage, b.left, b.fell) = (stage, b.left && stage == BuddyStage::Ready, b.fell && home);
             (b.stayed, b.held) = (b.stayed && b.fell, b.held.filter(|_| stage == BuddyStage::Ready));
             (b.waited, b.taken) = (b.waited.filter(|_| b.left), b.taken && stage == BuddyStage::Landed);
+            b.slow &= stage == BuddyStage::Out;
         });
     }
 
@@ -61,6 +62,11 @@ impl super::Controller {
     /// Its process sees what keeps it from coming out, or nothing does.
     pub(crate) fn buddy_held(self: &Shared, by: Option<BuddyHeld>) {
         self.buddy(|b| b.held = by.filter(|_| matches!(b.stage, BuddyStage::In | BuddyStage::Ready)));
+    }
+
+    /// Its pictures come too seldom to look smooth, or often enough again.
+    pub(crate) fn buddy_slow(self: &Shared, on: bool) {
+        self.buddy(|b| b.slow = on && b.stage == BuddyStage::Out);
     }
 
     /// A game runs, or no more.

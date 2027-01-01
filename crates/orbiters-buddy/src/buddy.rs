@@ -402,10 +402,8 @@ impl Buddy {
         let blending = self.was.is_some() || self.feels || self.sway.0.abs() > 0.01 || self.shown < 1.0 || self.pressed.is_some();
         match self.doing {
             _ if blending => None,
-            Doing::Sleep { .. } => Some(12.0),
-            // Nobody near: it breathes and looks about, that is slow.
-            Doing::Sit { .. } if self.alone > 20.0 => Some(20.0),
-            Doing::Stand { .. } | Doing::Sit { .. } | Doing::Lean { .. } => Some(30.0),
+            // (At most: of what moves slowly only as many are drawn as are seen to differ, [`crate::draw::Seen`].)
+            Doing::Stand { .. } | Doing::Sit { .. } | Doing::Lean { .. } | Doing::Sleep { .. } => Some(30.0),
             _ => None,
         }
     }
@@ -1570,7 +1568,9 @@ mod tests {
         let c = character(b);
         let (rig, skel) = Rig::new(&c).unwrap();
         let model = Model::new(&c, &skel, &rig.faces, rig.floor).unwrap();
-        Player::new(&c, Arc::new(rig), skel, model.binds, &orbiters_character::acts::ACTS[0])
+        let mut p = Player::new(&c, Arc::new(rig), skel, model.binds, &orbiters_character::acts::ACTS[0]);
+        p.take_skin(&model.vertices);
+        p
     }
     fn desk() -> World {
         World {
@@ -2223,6 +2223,39 @@ mod tests {
         t.go(3.0);
         t
     }
+    /// Every corner of its skin on the desktop.
+    fn skin(t: &Try, all: &[orbiters_character::mesh::Vertex]) -> Vec<P> {
+        let m: Vec<_> = t.p.palette().collect();
+        let at = |v: &orbiters_character::mesh::Vertex| v.joints.iter().zip(v.weights).map(|(j, w)| m[usize::from(*j)].transform_point3(v.pos.into()) * (f32::from(w) / 65535.0)).sum::<Vec3>();
+        all.iter().map(at).map(|v| t.b.base() - super::p(v.x, v.y) * (t.b.size.hip / t.p.rig.unit)).collect()
+    }
+    /// Nobody near, it is drawn seldom, and nobody is to see that: wherever it stood still for a moment, none of it is elsewhere all at
+    /// once. Its bones had not moved by a pixel where the fur of its tail jumped by six, twice a second (1 January 2027).
+    #[test]
+    fn nothing_of_it_jumps_while_it_is_drawn_seldom() {
+        let c = character(Build::FLUFFY);
+        let (rig, skel) = Rig::new(&c).unwrap();
+        let all = Model::new(&c, &skel, &rig.faces, rig.floor).unwrap().vertices;
+        for plan in [Plan::Stand { hobby: None, secs: 900.0 }, Plan::Sit { secs: 900.0 }, Plan::Sleep { secs: 900.0 }] {
+            let mut t = with_a_tail(Build::FLUFFY);
+            t.b.pointer = None;
+            t.b.at_once(plan.clone());
+            t.go(30.0);
+            let (mut seen, mut gone, mut stood, mut was) = (crate::draw::Seen::default(), 0.0, 0.0, None::<Vec<P>>);
+            while gone < 64.0 {
+                let dt = seen.wait(t.b.rate(), 60.0);
+                t.b.pointer(None, dt);
+                t.b.tick(&mut t.p, dt);
+                (gone, stood) = (gone + dt, stood + dt);
+                if seen.differs(&t.p, t.b.drawn(), t.b.base(), t.b.grounded(), dt) {
+                    let now = skin(&t, &all);
+                    let far = was.iter().flat_map(|w| w.iter().zip(&now)).map(|(a, b)| (*a - *b).long()).fold(0.0, f32::max);
+                    assert!(far < 1.5 || stood < 0.045, "{plan:?} after {gone:.1} s: it stood for {stood:.2} s and then jumps by {far:.1} pixels");
+                    (was, stood) = (Some(now), 0.0);
+                }
+            }
+        }
+    }
     /// Pictures it asks for in a minute of this with nobody near, asked as the overlay asks.
     fn drawn(b: Build, plan: Plan) -> f32 {
         let mut t = with_a_tail(b);
@@ -2232,19 +2265,19 @@ mod tests {
         assert!(t.b.quiet() == 1.0 && t.b.rate().is_some(), "{:?}", t.b.doing);
         let (mut seen, mut drawn, mut gone, long) = (crate::draw::Seen::default(), 0, 0.0, 128.0);
         while gone < long {
-            let dt = (1.0 / t.b.rate().unwrap_or(60.0)).max(seen.wait(t.b.quiet()));
+            let dt = seen.wait(t.b.rate(), 60.0);
             t.b.pointer(None, dt);
             t.b.tick(&mut t.p, dt);
             gone += dt;
-            drawn += u32::from(seen.differs(&t.p, t.b.drawn(), t.b.base(), t.b.grounded(), t.b.quiet(), dt));
+            drawn += u32::from(seen.differs(&t.p, t.b.drawn(), t.b.base(), t.b.grounded(), dt));
         }
         drawn as f32 * 60.0 / long
     }
-    /// Nobody near, it is drawn seldom: a tail that swings by itself would have it drawn again and again. (Before a tail did, one with
-    /// a tail and ears asked for 278, 314 and 122; one without for 221, 241 and 68.)
+    /// Nobody near, it is drawn seldom: a tail that swings by itself would have it drawn again and again. (It is looked at 1800 times a
+    /// minute. The limits were 248, 292 and 105 when it went by its bones: what was saved by that was seen to jump.)
     #[test]
     fn a_quiet_tail_asks_for_no_pictures() {
-        for (plan, most) in [(Plan::Stand { hobby: None, secs: 900.0 }, 248.0), (Plan::Sit { secs: 900.0 }, 292.0), (Plan::Sleep { secs: 900.0 }, 105.0)] {
+        for (plan, most) in [(Plan::Stand { hobby: None, secs: 900.0 }, 950.0), (Plan::Sit { secs: 900.0 }, 850.0), (Plan::Sleep { secs: 900.0 }, 220.0)] {
             let n = drawn(Build::DIGITIGRADE, plan.clone());
             assert!(n < most, "{plan:?}: {n:.0} pictures a minute");
         }

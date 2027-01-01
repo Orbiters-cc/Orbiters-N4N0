@@ -81,7 +81,7 @@ impl Figure {
     }
 }
 
-/// What of a picture somebody would see change: places on the body, pixels, and its face.
+/// What of a picture somebody would see change: the corners of its skin that go farthest, pixels, and its face.
 #[derive(Default)]
 pub struct Seen {
     at: Vec<P>,
@@ -92,17 +92,9 @@ pub struct Seen {
     pub speed: f32,
 }
 /// What nobody sees of a movement this slow and this small, pixels.
-const STEP: f32 = 0.45;
-/// The end of a tail is soft: a step shows less there. (By the places in [`Seen::differs`].)
-fn sharp(place: usize) -> f32 {
-    match place {
-        13 => 0.7,
-        14 => 0.4,
-        _ => 1.0,
-    }
-}
-/// It looks about for itself at least this often, seconds.
-pub const LONGEST: f32 = 0.2;
+const STEP: f32 = 0.5;
+/// Faster than this, pixels a second, a calm one is drawn as often as the display shows it: at thirty a second each step would be seen.
+const QUICK: f32 = 24.0;
 type Shape = ((usize, usize), f32);
 /// The most any shape differs by; one that is not named is at 0.
 fn apart(a: &[Shape], b: &[Shape]) -> f32 {
@@ -110,14 +102,15 @@ fn apart(a: &[Shape], b: &[Shape]) -> f32 {
     a.iter().chain(b).map(|s| (of(a, s.0) - of(b, s.0)).abs()).fold(0.0, f32::max)
 }
 impl Seen {
-    /// Whether the picture has to be drawn: something moved by a quarter of a pixel since the last one that was.
-    pub fn differs(&mut self, p: &Player, z: Size, base: P, grounded: f32, quiet: f32, dt: f32) -> bool {
+    /// Whether the picture has to be drawn: something moved by half a pixel since the last one that was. By its skin, not by its bones:
+    /// the fur of a big tail is so far from them that it jumped by six while they had not moved by one.
+    pub fn differs(&mut self, p: &Player, z: Size, base: P, grounded: f32, dt: f32) -> bool {
         use orbiters_character::rig::Part::*;
         let f = &p.frame;
         let u = p.rig.unit;
-        let mut at: Vec<P> = [Hips, Chest, Head, EarTipL, EarTipR, ForearmL, ForearmR, HandL, HandR, ShinL, ShinR, BallL, BallR, TailMid, TailTip]
-            .iter()
-            .map(|q| p.rig.part(&p.skel, *q).0)
+        let mut at: Vec<P> = p
+            .outline()
+            .into_iter()
             // Eyes and nose, by where they point.
             .chain([(Head, 0.2), (EyeL, 0.06), (EyeR, 0.06)].map(|(q, far)| {
                 let (a, turn) = p.rig.part(&p.skel, q);
@@ -126,26 +119,59 @@ impl Seen {
             .map(|v| base - crate::world::p(v.x, v.y) * (z.hip / u))
             .collect();
         at.push(crate::world::p(z.hip, grounded * 20.0));
-        let far = if self.before.len() == at.len() { at.iter().zip(&self.before).enumerate().map(|(k, (a, b))| (*a - *b).long() * sharp(k)).fold(0.0, f32::max) } else { f32::MAX };
+        let apart_by = |was: &[P]| if was.len() == at.len() { at.iter().zip(was).map(|(a, b)| (*a - *b).long()).fold(0.0, f32::max) } else { f32::MAX };
+        let (far, gone) = (apart_by(&self.before), apart_by(&self.at));
         self.speed = (far / dt.max(1e-3)).min(1e4).max(self.speed * (-dt / 0.1).exp());
         self.before.clone_from(&at);
         let face: Vec<Shape> = p.shaped.iter().map(|s| (s.0, s.1)).chain([((usize::MAX, 0), f.skin.opacity * 20.0)]).collect();
         // A blink, a smile that comes: quick, though no place moves.
         if apart(&face, &self.face_before) > 1.8 * dt.max(1e-3) {
-            self.speed = self.speed.max(STEP * 60.0);
+            self.speed = self.speed.max(QUICK * 1.01);
         }
         self.face_before.clone_from(&face);
+        // (Or nearer to that now than at the next look.)
+        let gone = gone + 0.5 * far.min(gone);
         let still = f.props.is_empty() && f.meshes.is_empty() && f.fx.is_empty() && f.backs.is_empty()
-            && at.len() == self.at.len() && at.iter().zip(&self.at).enumerate().all(|(k, (a, b))| (*a - *b).long() * sharp(k) < STEP * (0.9 + 0.55 * quiet))
-            && apart(&face, &self.face) < 0.07 + 0.11 * quiet;
+            && gone < STEP
+            && apart(&face, &self.face) < 0.1;
         if !still {
             (self.at, self.face) = (at, face);
         }
         !still
     }
-    /// How long until the next look at it, seconds: it goes on by a step nobody sees as one.
-    pub fn wait(&self, quiet: f32) -> f32 {
-        (STEP * (1.0 + 0.6 * quiet) / self.speed.max(1e-3)).min(0.13 + (LONGEST - 0.13) * quiet)
+    /// How long until the next look at it, seconds: `calm` as [`crate::buddy::Buddy::rate`] has it, and `beat` the display's own. It is never
+    /// longer, however little moves: what begins meanwhile, a leg that swings out, would be seen to jump.
+    pub fn wait(&self, calm: Option<f32>, beat: f32) -> f32 {
+        1.0 / calm.filter(|_| self.speed < QUICK).unwrap_or(beat).min(beat)
+    }
+}
+
+/// How many pictures of it there are where it goes about, as many as the display shows: whether they come too seldom to look smooth, which
+/// only a computer with too much to do makes them. For the measurements ([`crate::windows::Says::Slow`]).
+#[derive(Default)]
+pub struct Pace {
+    pictures: u32,
+    secs: f32,
+    slow: bool,
+}
+/// Fewer than this a second do not look smooth; and it is counted over so much of its going about, seconds.
+pub const SMOOTH: f32 = 20.0;
+pub const COUNTED: f32 = 10.0;
+impl Pace {
+    /// A picture came `dt` after the one before, where as many were wanted as the display shows. Whether they are too few, when that is
+    /// otherwise than it was.
+    pub fn went(&mut self, dt: f32) -> Option<bool> {
+        // (The computer slept.)
+        if dt > 2.0 {
+            return None;
+        }
+        (self.pictures, self.secs) = (self.pictures + 1, self.secs + dt);
+        if self.secs < COUNTED {
+            return None;
+        }
+        let slow = (self.pictures as f32) < SMOOTH * self.secs;
+        let was = std::mem::replace(self, Self { slow, ..Self::default() }).slow;
+        Some(slow).filter(|s| *s != was)
     }
 }
 
@@ -245,5 +271,21 @@ impl Blit {
             pass.set_bind_group(0, b, &[]);
             pass.draw(0..3, 0..1);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Too few of its pictures come: that is said once, and once more when enough do.
+    #[test]
+    fn that_its_pictures_come_too_seldom_is_said_once() {
+        let mut p = Pace::default();
+        let mut went = |every: f32, secs: f32| (0..(secs / every) as u32).filter_map(|_| p.went(every)).collect::<Vec<_>>();
+        assert!(went(1.0 / 60.0, 60.0).is_empty(), "as many as are wanted");
+        assert_eq!(went(1.0 / 12.0, 60.0), [true]);
+        assert_eq!(went(1.0 / 30.0, 60.0), [false]);
+        assert!(went(3000.0, 9000.0).is_empty(), "the computer slept");
     }
 }

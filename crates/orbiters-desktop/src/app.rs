@@ -2520,6 +2520,10 @@ impl App {
         if crate::window_up::test_word("turn") {
             crate::children::hang_here();
         }
+        #[cfg(all(windows, debug_assertions))]
+        if let Some(gpu) = self.gpu.as_ref().filter(|_| crate::window_up::test_word("taken")) {
+            crate::gpu::take_away(&gpu.device);
+        }
     }
 
     /// Follows where the window is (`window_place`): what the person leaves is written at most once a second while it moves,

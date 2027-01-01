@@ -8,7 +8,7 @@ use super::stereo::{Cube, Cut, Placement, PlayCamera, V3};
 use orbiters_i18n::tr;
 use eframe::wgpu;
 use orbiters_reconstruct::gpu::{block_on, Gpu};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What shows where no splat covers and the capture has no sky map: its horizon's colour, else this.
 pub(crate) const BACKGROUND: [f32; 3] = [0.02, 0.02, 0.025];
@@ -57,6 +57,32 @@ pub fn device_with(luid: Option<u64>, timed: bool) -> anyhow::Result<(wgpu::Adap
         wgpu::hal::dx12::expose_only_once(move |d| d.luid == luid);
     }
     device_of(&instance, luid, timed)
+}
+
+/// How long a card that was taken away is asked for a new device.
+const COMES_BACK_IN: Duration = Duration::from_secs(30);
+
+/// [`device_with`], where the driver may just have taken the card away. Direct3D has one device for each card in a process: while anything here
+/// still holds the lost one, even only its adapter, no other can be made ("not an adapter"), and a card that is reset is gone for a moment itself. So it is
+/// asked for again until whoever held it has let go. Not for a thread anything waits for.
+pub fn device_again(luid: Option<u64>, timed: bool) -> anyhow::Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+    let began = Instant::now();
+    let mut pause = Duration::from_millis(50);
+    loop {
+        let made = device_with(luid, timed);
+        if made.is_ok() || !after_a_loss() || began.elapsed() > COMES_BACK_IN {
+            return made;
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_secs(1));
+    }
+}
+
+/// A device was taken away lately. The avatars' own, where that rests and nobody has noticed, is let go of.
+fn after_a_loss() -> bool {
+    #[cfg(windows)]
+    crate::overlay::worn::let_go_of_a_lost_card();
+    crate::gpu::one_was_taken_away(COMES_BACK_IN)
 }
 
 /// [`device_with`], of an instance of the caller's: what is drawn straight to a screen needs its surface and its device of one.

@@ -1880,8 +1880,11 @@ impl crate::Queue for Queue {
     }
 
     unsafe fn get_timestamp_period(&self) -> f32 {
-        let frequency = unsafe { self.raw.GetTimestampFrequency() }.expect("GetTimestampFrequency");
-        (1_000_000_000.0 / frequency as f64) as f32
+        // (Orbiters - N4N0: asked as a device is made; of a card lost just then it has no answer, and upstream panics.)
+        match unsafe { self.raw.GetTimestampFrequency() } {
+            Ok(frequency) if frequency > 0 => (1_000_000_000.0 / frequency as f64) as f32,
+            _ => 1.0,
+        }
     }
 
     unsafe fn wait_for_idle(&self) -> Result<(), crate::DeviceError> {

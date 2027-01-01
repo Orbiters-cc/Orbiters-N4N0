@@ -21,6 +21,8 @@ pub(super) const AT_LEAST: Duration = Duration::from_secs(5);
 const LOOKS: Duration = Duration::from_secs(1);
 /// Called home, it is there by then.
 const HOME_BY: Duration = Duration::from_secs(12);
+/// Home, it has put back what it moved and ended by then ([`orbiters_buddy::windows::places::Places::ends`] takes three seconds at most).
+const ENDS_BY: Duration = Duration::from_secs(6);
 /// Windows has written of a process that fell over by then.
 #[cfg(windows)]
 const WRITTEN_BY: Duration = Duration::from_secs(15);
@@ -129,8 +131,8 @@ fn fills_the_screen() -> bool {
 #[derive(Default)]
 pub(super) struct Buddy {
     child: Option<Child>,
-    /// It said that it goes.
-    goes: bool,
+    /// Since when it is home, by its own word.
+    goes: Option<Instant>,
     /// It said that it cannot go on (and why, in the log).
     told: bool,
     /// Since when it is to be home.
@@ -172,14 +174,15 @@ enum Fall {
     Stuck,
 }
 
-/// `ended`: with what the process ended, once it did.
+/// `ended`: with what the process ended, once it did; `goes`: for how long it is home, by its own word.
 /// `due`: for how long it is to get ready with nothing to wait for.
-fn end(ended: Option<Option<i32>>, goes: bool, told: bool, called: Option<Duration>, due: Option<Duration>) -> End {
+fn end(ended: Option<Option<i32>>, goes: Option<Duration>, told: bool, called: Option<Duration>, due: Option<Duration>) -> End {
     match ended {
         Some(_) if told => End::Fell(Fall::Told),
-        Some(_) if goes || called.is_some() => End::Went,
+        Some(_) if goes.is_some() || called.is_some() => End::Went,
         Some(code) => End::Fell(Fall::Ended(code)),
-        None if called.is_some_and(|c| c > HOME_BY) => End::Fell(Fall::Late),
+        // (However long its way was: once it is there it has its time to end.)
+        None if goes.map_or(called.is_some_and(|c| c > HOME_BY), |g| g > ENDS_BY) => End::Fell(Fall::Late),
         None if due.is_some_and(|d| d > OUT_BY) => End::Fell(Fall::Stuck),
         None => End::Runs,
     }
@@ -311,8 +314,9 @@ impl Service {
             log_info!("the avatar has yet to get ready for the desktop"); // i18n: not shown (the log)
         }
         if let Some(child) = b.child.as_mut() {
-            let ended = child.try_wait().ok().flatten().map(|s| s.code());
-            let (goes, told, called, due) = (b.goes, b.told, b.called.map(|c| c.elapsed()), b.due.map(|d| d.elapsed()));
+            // (Not when it is gone: a graphics driver may hold what is left of it for long, 60606.)
+            let ended = crate::children::ended(child);
+            let (goes, told, called, due) = (b.goes.map(|g| g.elapsed()), b.told, b.called.map(|c| c.elapsed()), b.due.map(|d| d.elapsed()));
             match end(ended, goes, told, called, due) {
                 End::Runs => return true,
                 End::Went => {
@@ -324,14 +328,14 @@ impl Service {
                 }
                 End::Fell(fall) => {
                     // (What a report of it has to say: 60468 left open whether it was on its way, or the computer had slept.)
-                    let late = (b.goes, b.called.map_or(0, |c| c.elapsed().as_secs()));
+                    let late = (b.goes.is_some(), b.called.map_or(0, |c| c.elapsed().as_secs()));
                     let pid = b.child.as_ref().map_or(0, Child::id);
-                    if let Some(child) = b.child.as_mut() {
-                        let _ = child.kill();
-                        let _ = child.wait();
-                    }
                     b.over(unasked);
                     drop(b);
+                    // (By the handle kept of it, and not waited for until it is gone.)
+                    if ended.is_none() {
+                        crate::children::end(pid);
+                    }
                     if unasked {
                         log_info!("the avatar could not be made ready for the desktop ahead"); // i18n: not shown (the log)
                         self.ctl.buddy_ahead(false);
@@ -463,7 +467,7 @@ impl Service {
             (Role::Buddy, BuddyWord::Out) => ctl.buddy_stage(BuddyStage::Out),
             (Role::Buddy, BuddyWord::Landed) => ctl.buddy_stage(BuddyStage::Landed),
             (Role::Buddy, BuddyWord::Home) => {
-                self.buddy.locked().goes = true;
+                self.buddy.locked().goes = Some(Instant::now());
                 ctl.buddy_stage(BuddyStage::In);
             }
             (Role::Buddy, BuddyWord::Held { by }) => ctl.buddy_held(by),
@@ -496,16 +500,29 @@ mod tests {
     #[test]
     fn what_became_of_its_process() {
         let secs = |s| Some(Duration::from_secs(s));
-        assert_eq!(end(None, false, false, None, None), End::Runs);
-        assert_eq!(end(None, false, false, secs(3), None), End::Runs);
-        assert_eq!(end(None, false, false, secs(60), None), End::Fell(Fall::Late));
+        assert_eq!(end(None, None, false, None, None), End::Runs);
+        assert_eq!(end(None, None, false, secs(3), None), End::Runs);
+        assert_eq!(end(None, None, false, secs(60), None), End::Fell(Fall::Late));
+        // There after a long way: what it does then has its own time.
+        assert_eq!(end(None, secs(1), false, secs(13), None), End::Runs);
+        assert_eq!(end(None, secs(7), false, secs(13), None), End::Fell(Fall::Late));
         // One that hangs, or never gets there: not for ever.
-        assert_eq!(end(None, false, false, None, secs(30)), End::Runs);
-        assert_eq!(end(None, false, false, None, secs(60)), End::Fell(Fall::Stuck));
-        assert_eq!(end(Some(Some(0)), true, false, None, None), End::Went);
-        assert_eq!(end(Some(Some(1)), false, false, secs(1), None), End::Went);
-        assert_eq!(end(Some(Some(5)), false, false, None, None), End::Fell(Fall::Ended(Some(5))));
-        assert_eq!(end(Some(Some(0)), true, true, None, None), End::Fell(Fall::Told));
+        assert_eq!(end(None, None, false, None, secs(30)), End::Runs);
+        assert_eq!(end(None, None, false, None, secs(60)), End::Fell(Fall::Stuck));
+        assert_eq!(end(Some(Some(0)), secs(0), false, None, None), End::Went);
+        assert_eq!(end(Some(Some(1)), None, false, secs(1), None), End::Went);
+        assert_eq!(end(Some(Some(5)), None, false, None, None), End::Fell(Fall::Ended(Some(5))));
+        assert_eq!(end(Some(Some(0)), secs(0), true, None, None), End::Fell(Fall::Told));
+    }
+
+    /// 60606: home it was, and ended; its graphics driver had yet to let go of it after 12 s, and it was taken for one that did not come.
+    #[cfg(windows)]
+    #[test]
+    fn one_that_ended_has_gone_home_though_windows_still_holds_it() {
+        let secs = |s| Some(Duration::from_secs(s));
+        let mut held = crate::children::tests::HeldAtItsEnd::new(0, |cmd| cmd.spawn().unwrap());
+        assert!(matches!(held.child.try_wait(), Ok(None)), "it is not gone");
+        assert_eq!(end(crate::children::ended(&mut held.child), secs(11), false, secs(13), None), End::Went);
     }
 
     /// A report of one that did not come says how far it was, and what went on.
@@ -560,9 +577,9 @@ mod tests {
     #[test]
     fn what_is_kept_of_one_that_ended() {
         let near = Some(Instant::now());
-        let mut b = Buddy { goes: true, told: true, called: near, user: Some("a".into()), near, ..Buddy::default() };
+        let mut b = Buddy { goes: near, told: true, called: near, user: Some("a".into()), near, ..Buddy::default() };
         b.over(true);
-        assert_eq!((b.goes, b.told, b.called, b.user.as_deref(), b.near, b.vain), (false, false, None, Some("a"), near, true));
+        assert_eq!((b.goes, b.told, b.called, b.user.as_deref(), b.near, b.vain), (None, false, None, Some("a"), near, true));
         b.over(false);
         assert!(!b.vain);
     }

@@ -65,6 +65,17 @@ pub struct MirrorSource {
     table: *const usize,
 }
 
+/// OpenVR's `VRCompositorError_InvalidTexture`.
+const INVALID_TEXTURE: i32 = 102;
+
+/// Whether a read failed (`words`) because SteamVR had no texture to hand out for the eye's mirror then. It comes and goes as SteamVR makes its
+/// pictures anew (60595: a look 57 s before had worked): nothing of ours is wrong, and the next one may have it.
+pub fn has_none_now(words: &str) -> bool {
+    words.strip_prefix(REFUSED).is_some_and(|code| code == INVALID_TEXTURE.to_string())
+}
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const REFUSED: &str = "GetMirrorTextureD3D11: compositor error "; // i18n: not shown (graphics API diagnostics)
+
 // SAFETY: only the table's address, of a process-wide interface; GetMirrorTextureD3D11 is called from other threads by every mirror reader.
 unsafe impl Send for MirrorSource {}
 

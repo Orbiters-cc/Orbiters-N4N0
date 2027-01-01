@@ -90,6 +90,17 @@ impl Quiet {
     }
 }
 
+/// How many threads the process `pid` has, and how many of them somebody holds: one that answers nothing may have been stopped from outside.
+fn threads_of(pid: u32) -> (u32, u32) {
+    #[cfg(windows)]
+    return orbiters_ui::at_work::Work::of(pid, None).map_or((0, 0), |w| w.threads());
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        (0, 0)
+    }
+}
+
 /// What is known of the window asked for.
 #[derive(Default)]
 pub(super) struct Asked {
@@ -199,6 +210,10 @@ impl Service {
             // (looked at before anything of it is ended here)
             let process = matches!(look, Look::Gone | Look::Stuck { .. }).then(|| self.window_process(asked.is_some()));
             let process = process.unwrap_or(Process { linked: false, ours: None });
+            let (threads, held) = match look {
+                Look::Stuck { pid, .. } => threads_of(pid),
+                _ => (0, 0),
+            };
             let (why, pid, drew) = match look {
                 Look::Wait => {
                     sign.follow(begun.elapsed(), || self.is_seen());
@@ -226,9 +241,9 @@ impl Service {
                     let said = self.asked.locked().said.take().filter(|s| Some(s.0) == link).map(|s| s.2);
                     let (place, stage, waits, turns, still, frozen) = stood(said.as_ref());
                     log_warn!(
-                        "the window asked for did not come up: {why}; its own thread is {place}, after {stage} (waits {waits}, turns {turns}, still for {still} ms, not run for {frozen} ms, nothing of its process ran for {idle} ms); its process {process}; it stood at {calls}; it is ended", // i18n: not shown (the log)
+                        "the window asked for did not come up: {why}; its own thread is {place}, after {stage} (waits {waits}, turns {turns}, still for {still} ms, not run for {frozen} ms, nothing of its process ran for {idle} ms, {held} of its {threads} threads held from outside); its process {process}; it stood at {calls}; it is ended", // i18n: not shown (the log)
                         why = Word(why.said()), place = place, stage = stage, waits = waits, turns = turns, still = still, frozen = frozen,
-                        idle = said.as_ref().map_or(idle.last(), |s| s.idle_ms), process = process, calls = said.as_ref().and_then(|s| s.calls.clone()).unwrap_or_default()
+                        idle = said.as_ref().map_or(idle.last(), |s| s.idle_ms), held = held, threads = threads, process = process, calls = said.as_ref().and_then(|s| s.calls.clone()).unwrap_or_default()
                     );
                     let drew = said.as_ref().map_or(link.is_some(), |s| s.drew);
                     if let Some(page) = said.and_then(|s| s.page) {
@@ -328,6 +343,17 @@ impl Service {
     }
 
     fn look_at_the_window(&self, asked: &mut Option<(u64, Instant)>, quiet: &mut Quiet) -> Look {
+        // One that ended closed (or failed) since it was asked for: another one opens at once, and nobody waits for its answer.
+        if let Some(code) = self.forget_ended_windows() {
+            if self.closed_by_the_person(*asked) {
+                return Look::Done;
+            }
+            if code == 0 {
+                let of = asked.map_or(0, |a| a.0);
+                self.asked.locked().said.get_or_insert_with(|| (of, Instant::now(), Stands::default())).2.leaving.get_or_insert(true);
+            }
+            return Look::Gone;
+        }
         let linked = self.links.locked().iter().find(|l| l.role == Role::Window).map(|l| (l.id, l.pid, l.mailbox.clone()));
         let Some((link, pid, mailbox)) = linked else {
             if asked.is_some() {
@@ -359,6 +385,10 @@ impl Service {
         let said = self.asked.locked();
         let said = said.said.as_ref().filter(|s| s.0 == link);
         let heard = said.map_or(at, |s| s.1.max(at)).elapsed();
+        // (It does not answer: what it does is seen from here.)
+        if heard > NOTHING_RAN {
+            quiet.of(pid);
+        }
         match judge(at.elapsed(), heard, said.map(|s| &s.2)) {
             Verdict::Up | Verdict::Closed => Look::Done,
             Verdict::Wait => Look::Wait,
@@ -372,6 +402,20 @@ impl Service {
         said.said.as_ref().is_some_and(|(link, _, s)| Some(*link) == asked.map(|a| a.0) && (s.leaving == Some(false) || s.up))
     }
 
+    /// A window whose process ended is none any more, though its link is there: Windows closes that only once the graphics driver has let go
+    /// of the process (60607: closed and opened again, the app asked it for 20 s, and nobody was there to answer). With what it ended.
+    pub(super) fn forget_ended_windows(&self) -> Option<i32> {
+        let windows: Vec<(u64, u32)> = self.links.locked().iter().filter(|l| l.role == Role::Window).map(|l| (l.id, l.pid)).collect();
+        let mut ended = None;
+        for (link, pid) in windows {
+            if let Some(code) = crate::children::ended_with(pid) {
+                self.forget_window(link);
+                ended = Some(code);
+            }
+        }
+        ended
+    }
+
     /// The window of `link` is no window of the app any more, whatever becomes of its process.
     pub(super) fn forget_window(&self, link: u64) {
         let mut links = self.links.locked();
@@ -383,6 +427,7 @@ impl Service {
     /// A window's process, unless one runs or starts; one that has ended, or was ended, is none, whether Windows let go of it yet or not.
     /// It draws as `draws` says, else in the way that worked lately ([`KEPT`]), else as the settings choose.
     pub(super) fn start_window_if_none(&self, draws: Option<Draws>) {
+        self.forget_ended_windows();
         let mut window = self.window.locked();
         if self.linked(Role::Window) > 0 || window.as_mut().is_some_and(|(child, _)| !crate::children::over(child)) {
             return;
@@ -419,5 +464,45 @@ mod tests {
         assert_eq!(Draws::OtherCard.on(WindowGpu::GraphicsCard), On::Gpu(WindowGpu::IntegratedGpu));
         // One that had worked lately and does not now is not the end of it.
         assert_eq!(Draws::after(&[Draws::Software]), Some(Draws::AsChosen));
+    }
+
+    /// 60607: the window had closed, and its graphics driver had yet to let go of it: its link was there, and it was asked for 20 s whether it
+    /// was up. Opened again, the app has another one at once, and as the settings choose: nothing was wrong with its graphics card.
+    #[cfg(windows)]
+    #[test]
+    fn a_window_that_ended_is_none_though_windows_still_holds_it() {
+        use crate::children::{start, tests::HeldAtItsEnd, Tie};
+        let service = crate::service::tests::service();
+        for (code, closed) in [(0, true), (1, false)] {
+            let mut held = HeldAtItsEnd::new(code, |cmd| start(cmd, "test", Tie::Own).unwrap());
+            assert!(matches!(held.child.try_wait(), Ok(None)), "it is not gone");
+            let list = || service.links.locked().push(Link { id: 900, role: Role::Window, pid: held.child.id(), mailbox: Mailbox::new(true), writes: Default::default() });
+            list();
+            let mut asked = None;
+            assert_eq!(service.look_at_the_window(&mut asked, &mut Quiet::default()), Look::Gone);
+            assert_eq!((service.linked(Role::Window), service.was_closing(None)), (0, closed));
+            // The person opens the app: it is not asked to come to the front.
+            list();
+            assert_eq!((service.forget_ended_windows(), service.linked(Role::Window)), (Some(code as i32), 0));
+        }
+        // One that runs stays.
+        let window = crate::ipc::Client::connect(&service.endpoint, Role::Window).unwrap();
+        assert!(crate::service::tests::until(|| service.linked(Role::Window) == 1));
+        assert_eq!((service.forget_ended_windows(), service.linked(Role::Window)), (None, 1));
+        drop(window);
+    }
+
+    /// A window that answers nothing: whether somebody stopped it is in the log.
+    #[cfg(windows)]
+    #[test]
+    fn a_process_that_was_stopped_from_outside_is_told() {
+        use std::os::windows::process::CommandExt;
+        const SUSPENDED: u32 = 0x4;
+        let mut child = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).creation_flags(0x0800_0000 | SUSPENDED).stdout(std::process::Stdio::null()).spawn().unwrap();
+        assert_eq!(threads_of(child.id()), (1, 1));
+        child.kill().unwrap();
+        let _ = child.wait();
+        let (all, held) = threads_of(std::process::id());
+        assert!(all >= 1 && held == 0);
     }
 }

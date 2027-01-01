@@ -138,14 +138,12 @@ fn launch_and_verify(exe: &Path, within: Duration, is_running: impl Fn() -> bool
     let mut child = {
         use std::os::windows::process::CommandExt;
         // CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB so it outlives N4N0; fallback without breakaway if a job refuses it.
-        command.creation_flags(0x0000_0200 | 0x0100_0000);
-        match command.spawn() {
-            Ok(c) => c,
-            Err(_) => {
-                command.creation_flags(0x0000_0200);
-                command.spawn().map_err(|_| Failure::Start)?
-            }
-        }
+        // (written to the disk a moment ago: an antivirus may have it still)
+        orbiters_update::starts::when_free(orbiters_update::starts::FREE_WITHIN, || !crate::children::quitting(), || {
+            command.creation_flags(0x0000_0200 | 0x0100_0000).spawn().or_else(|_| command.creation_flags(0x0000_0200).spawn())
+        })
+        .0
+        .map_err(|_| Failure::Start)?
     };
     #[cfg(not(windows))]
     let mut child = command.spawn().map_err(|_| Failure::Start)?;

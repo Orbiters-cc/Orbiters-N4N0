@@ -330,6 +330,17 @@ impl StopReason {
         }
     }
 
+    /// The driver took the graphics card away.
+    fn card_reset() -> Self {
+        Self {
+            stage: "gpu",
+            kind: "the graphics card was reset", // i18n: not shown (the log)
+            code: None,
+            user: tr("The 3D view stopped. Show it again.").to_string(),
+            out_of_memory: false,
+        }
+    }
+
     fn from_error(stage: &'static str, err: &anyhow::Error) -> Self {
         use orbiters_core::app_log::Plain as _;
         let shown = format!("{err:#}");
@@ -441,8 +452,17 @@ impl Thread {
     fn run(luid: u64, timed: bool, asks: mpsc::Receiver<Ask>, answers: &mpsc::Sender<Answer>, oom: Arc<AtomicBool>) -> Result<(), StopReason> {
         // Timed whenever the adapter can (the budget reads each batch's GPU time); without timestamps the budget keeps the chosen density.
         let _ = timed;
-        let (_adapter, device, queue) = super::render::device_with(Some(luid), true).map_err(|e| StopReason::from_error("device", &e))?;
+        let (_adapter, device, queue) = super::render::device_again(Some(luid), true).map_err(|e| StopReason::from_error("device", &e))?;
         crate::gpu::report_errors_into("3D worlds", &device, oom.clone()); // i18n: not shown (the log)
+        let ended = Self::draws(&device, queue, asks, answers, oom);
+        if ended.is_err() && crate::gpu::taken_away(&device) {
+            crate::gpu::saw_one_taken_away();
+            return Err(StopReason::card_reset());
+        }
+        ended
+    }
+
+    fn draws(device: &eframe::wgpu::Device, queue: eframe::wgpu::Queue, asks: mpsc::Receiver<Ask>, answers: &mpsc::Sender<Answer>, oom: Arc<AtomicBool>) -> Result<(), StopReason> {
         let mut renderer = FaceRenderer::new(device.clone(), queue.clone());
         let timed = renderer.time_batches();
         if oom.load(Ordering::SeqCst) {
@@ -450,7 +470,14 @@ impl Thread {
         }
         #[cfg(windows)]
         let mut side: Option<(super::interop::RenderSide, u32)> = None;
-        while let Ok(ask) = asks.recv() {
+        loop {
+            let ask = match asks.recv_timeout(Duration::from_secs(1)) {
+                Ok(ask) => ask,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                // (One the driver took while nothing is drawn: kept, no other device of the card could be made, not for the avatar either.)
+                Err(mpsc::RecvTimeoutError::Timeout) if crate::gpu::taken_away(device) => return Err(StopReason::card_reset()),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            };
             if oom.load(Ordering::SeqCst) {
                 return Err(StopReason::out_of_memory("gpu"));
             }
@@ -472,7 +499,7 @@ impl Thread {
                 Ask::Width(width) => {
                     #[cfg(windows)]
                     {
-                        let made = super::interop::RenderSide::new(&device).map_err(|e| StopReason::from_error("textures", &e))?;
+                        let made = super::interop::RenderSide::new(device).map_err(|e| StopReason::from_error("textures", &e))?;
                         side = Some((made, width));
                         let _ = answers.send(Answer::Width(width));
                     }
@@ -492,7 +519,7 @@ impl Thread {
                         let (drawn, ms) = super::render::timed(|| -> anyhow::Result<bool> {
                             let mut textures = Vec::new();
                             for &(f, _) in job.work.faces() {
-                                let (texture, face) = side.fresh(&device, *width)?;
+                                let (texture, face) = side.fresh(device, *width)?;
                                 textures.push((f, texture));
                                 faces.push(face);
                             }
@@ -2297,6 +2324,28 @@ mod tests {
         drop(sort);
         assert!(view.sorted().is_none());
         assert!(!view.active() && view.error.is_some() && view.small_coming.is_none());
+    }
+
+    /// The driver takes the card while the thread has nothing to draw: nobody tells it, and while it holds the lost device neither the avatar nor the next
+    /// capture gets another. It looks for itself, and goes.
+    #[cfg(windows)]
+    #[test]
+    fn a_resting_thread_lets_go_of_a_card_the_driver_took() {
+        use crate::gpu::testing;
+        use orbiters_core::locks::Locked as _;
+        let _alone = crate::overlay::floating::screen::stand_in::ONE_TEST.locked();
+        let _gpu = testing::lock();
+        let Some((adapter, device, _queue)) = testing::software() else { return };
+        let luid = super::super::render::adapter_luid(&adapter).unwrap();
+        let thread = Thread::start(luid, false);
+        thread.tx.send(Ask::Width(64)).unwrap();
+        assert!(matches!(thread.rx.recv_timeout(Duration::from_secs(40)), Ok(Answer::Width(64))), "it has its device");
+        // (One card, one device: this one and the thread's.)
+        crate::gpu::take_away(&device);
+        drop((adapter, device, _queue));
+        let Ok(Answer::Failed(why)) = thread.rx.recv_timeout(Duration::from_secs(10)) else { panic!("it goes") };
+        assert_eq!(why.to_string(), "gpu: the graphics card was reset");
+        assert!(super::super::render::device_again(Some(luid), false).is_ok(), "and there is another");
     }
 
     /// Batch 1231: a first picture showing around the person changes to its final one in place: no fade (the phase and brightness stay), no

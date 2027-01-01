@@ -244,7 +244,11 @@ impl Wardrobe {
             let (avatar, load, stop, luid, first, urgent) = {
                 let mut i = self.inner.locked();
                 loop {
-                    let gone = std::mem::take(&mut i.gone);
+                    // (What is on a card the driver took goes before anything is made: there is no other card until then.)
+                    let (lost, stay) = std::mem::take(&mut i.ready).into_iter().partition::<Vec<Dress>, _>(|d| d.card.lost());
+                    i.ready = stay;
+                    let mut gone = std::mem::take(&mut i.gone);
+                    gone.extend(lost);
                     if !gone.is_empty() {
                         drop(i);
                         let card = gone[0].card.clone();
@@ -303,6 +307,8 @@ impl Wardrobe {
                 Ok(None) => {}
                 // (Told to stop it says so as well.)
                 Err(_) if stop.load(Ordering::Relaxed) => {}
+                // (Nothing is wrong with the avatar: asked for next, it is made on the next card.)
+                Err(e) if card_s_fault(&e) => {}
                 // (Its stand-in stays on.)
                 Err(_) if i.blank.as_ref().is_some_and(|b| b.0 == avatar) => {}
                 Err(e) => match other_way {
@@ -395,7 +401,7 @@ fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>, ur
         }
         last = Some(card.queue.submit([commands]));
         true
-    }).map_err(lacks)?;
+    }).map_err(|e| if card.is_gone() { orbiters_core::app_log::fault(card::LOST, None, card::LOST) } else { lacks(e) })?;
     if gone() {
         return Ok(None);
     }
@@ -603,6 +609,44 @@ mod tests {
         ready(&w);
         assert_eq!(*read.locked(), 3);
         w.close();
+    }
+
+    /// The driver takes the card under an avatar that is ready: it is no fault of the avatar's, and is made once more on the next card.
+    #[test]
+    fn one_on_a_card_the_driver_took_is_made_on_the_next() {
+        use crate::gpu::testing;
+        use orbiters_character::made_up::{character, Build};
+        let _alone = crate::overlay::floating::screen::stand_in::ONE_TEST.locked();
+        let _gpu = testing::lock();
+        let Some((adapter, ..)) = testing::software() else { return };
+        let luid = crate::overlay::worlds::render::adapter_luid(&adapter);
+        drop(adapter);
+        let w = Wardrobe::new(luid);
+        let ready = |w: &Arc<Wardrobe>| {
+            let since = Instant::now();
+            loop {
+                // (As the overlay does, now and then.)
+                w.want(&["theirs"], |_, _| Box::new(|_| Ok((Arc::new(character(Build::HUMAN)), vec![]))));
+                let i = w.inner.locked();
+                assert!(i.failed.is_empty(), "{:?}", i.failed);
+                if let Some(d) = i.ready.iter().find(|d| !d.card.lost()) {
+                    return d.card.clone();
+                }
+                drop(i);
+                assert!(since.elapsed() < Duration::from_secs(50), "it is made");
+                w.wait(Duration::from_millis(20));
+            }
+        };
+        let card = ready(&w);
+        crate::gpu::take_away(&card.device);
+        assert!(card.is_gone());
+        drop(card);
+        let next = ready(&w);
+        assert!(!next.is_gone());
+        assert!(w.take("theirs", &next).unwrap().is_ok());
+        w.close();
+        drop(next);
+        card::let_go();
     }
 
     #[test]

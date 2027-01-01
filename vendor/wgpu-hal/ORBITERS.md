@@ -36,6 +36,9 @@ for the window's start (batch 1230) and one for Linux (batch 1237), in `src/dx12
   (`orbiters::refused`), so that the app's log knows it for what it is.
 - `dx12::compiled_anew()` (batch 1305): how many shaders this process compiled that `keep_compiled_shaders` had not kept.
 
+- `src/auxil/dxgi/result.rs` and `src/dx12/mod.rs` (`get_timestamp_period`), marked "Orbiters - N4N0" (batch 1325): `DEVICE_HUNG` and
+  `DRIVER_INTERNAL_ERROR` are a lost device too, and the clock of a card lost while its device is made is no panic.
+
 - `src/vulkan` (Linux on a Raspberry Pi 4): `Workarounds::ONE_COMMAND_BUFFER_PER_SUBMISSION`, set for Broadcom's GPUs alone. Mesa's driver
   (V3DV 24.2.8, seen 2026-12-25) drew before what an earlier command buffer of the same submission had copied was there: triangles
   from old vertices, letters missing, kept on screen by whatever was drawn once. `Queue::submit` gives each command buffer a submission of

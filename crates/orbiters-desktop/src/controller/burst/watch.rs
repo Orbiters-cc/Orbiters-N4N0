@@ -32,7 +32,7 @@ impl Watch {
             use std::os::windows::process::CommandExt;
             command.creation_flags(crate::children::CONSOLE_WORKER);
         }
-        let mut child = crate::children::start(&mut command, "face finder", crate::children::Tie::Job).ok()?; // i18n: not shown (a process's role, in the log)
+        let mut child = crate::children::start_within(&mut command, "face finder", crate::children::Tie::Job, FIRST_FRAME / 4).ok()?; // i18n: not shown (a process's role, in the log)
         let out = child.stdout.take()?;
         let (tell, looks) = channel();
         std::thread::Builder::new()

@@ -1466,8 +1466,9 @@ impl Controller {
                     drop(auth);
                     return;
                 }
-                Err(Error::Unavailable | Error::InvalidResponse | Error::DeadlineExceeded) => {
-                    orbiters_core::log_warn!("VRChat QR sign-in poll: transient error"); // i18n: not shown (the log)
+                Err(e @ (Error::Unavailable | Error::InvalidResponse | Error::DeadlineExceeded)) => {
+                    // (asked again in a moment, until the code runs out: no fault)
+                    orbiters_core::log_info!("VRChat QR sign-in poll: asked again after {class}", class = orbiters_core::app_log::Word(e.class())); // i18n: not shown (the log)
                 }
                 Err(e) => {
                     orbiters_core::log_warn!("VRChat QR sign-in poll failed ({class})", class = orbiters_core::app_log::Word(e.class())); // i18n: not shown (the log)

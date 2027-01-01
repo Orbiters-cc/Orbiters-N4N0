@@ -180,10 +180,7 @@ pub fn run(args: Args, payload: Option<&'static [u8]>, notice: Option<first_wind
         // may install while VRChat plays on the graphics card.
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration {
             wgpu_setup: if software { software_setup() } else { gpu_setup(eframe::wgpu::Backends::from_env()) }.into(),
-            on_stage: Some(Arc::new(|stage| {
-                crate::trace::stage(stage);
-                crate::watch::stage(stage);
-            })),
+            on_stage: Some(Arc::new(reached)),
             ..Default::default()
         },
         centered: true,
@@ -198,6 +195,12 @@ pub fn run(args: Args, payload: Option<&'static [u8]>, notice: Option<first_wind
         Ok(Box::new(setup))
     })).map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(code.load(Ordering::Relaxed))
+}
+
+/// The window's start is at `stage`: for whoever measures it, and for the watcher, which says it of a window that did not come.
+fn reached(stage: &str) {
+    crate::trace::stage(stage);
+    crate::watch::stage(stage);
 }
 
 struct Setup {
@@ -273,16 +276,16 @@ impl Setup {
         crate::speak();
         own_look::take();
         orbiters_ui::install(&cc.egui_ctx);
-        crate::trace::stage("fonts");
+        reached("fonts");
         if let Some(rs) = &cc.wgpu_render_state {
             orbiters_ui::install_wgpu(&rs.device, rs.target_format, 1, &mut rs.renderer.write().callback_resources);
         }
-        crate::trace::stage("pipelines");
+        reached("pipelines");
         round_corners(cc);
         let mut setup = Self::build(args, payload, code);
         setup.duo = crate::logo_wanted();
         setup.logo.open();
-        crate::trace::stage("made");
+        reached("app made"); // i18n: not shown (a stage of the start, for the log)
         setup
     }
 

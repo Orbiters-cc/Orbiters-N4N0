@@ -1879,16 +1879,7 @@ fn start_window(exe: &std::path::Path, endpoint: &Endpoint, settings: &Settings,
         let stopped = if crate::window_up::test_word("stopped") { 0x4 } else { 0 };
         cmd.creation_flags(0x0800_0000 | stopped); // CREATE_NO_WINDOW: no console for debug builds
     }
-    // (an antivirus that looks at the program may have its file for itself for seconds: three windows in a row were refused within one, and the
-    // person was told to update a graphics driver, batch 1323)
-    let begun = Instant::now();
-    let started = loop {
-        match crate::children::start(&mut cmd, "window", crate::children::Tie::Job) {
-            Err(e) if crate::children::in_use(&e) && begun.elapsed() < FREE_WITHIN && !crate::children::quitting() => std::thread::sleep(Duration::from_millis(250)),
-            started => break started,
-        }
-    };
-    match started {
+    match crate::children::start(&mut cmd, "window", crate::children::Tie::Job) {
         Ok(child) => {
             allow_foreground(child.id());
             crate::perf::keeper().locked().role(child.id(), "window");
@@ -1901,8 +1892,6 @@ fn start_window(exe: &std::path::Path, endpoint: &Endpoint, settings: &Settings,
     }
 }
 
-/// How long the window's program is asked of Windows again while somebody has its file for itself.
-const FREE_WITHIN: Duration = Duration::from_secs(10);
 /// How long the service's start waits for Windows to start the window's program; it goes on meanwhile, and the window comes when it does.
 const WINDOW_STARTS_WITHIN: Duration = Duration::from_millis(700);
 /// How long the window waits for the rest of the service's start before it is linked all the same.

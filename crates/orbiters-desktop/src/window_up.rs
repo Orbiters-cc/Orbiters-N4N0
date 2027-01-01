@@ -607,8 +607,8 @@ fn nudge(seen: &Seen, since: Duration, times: &mut u32) {
 }
 
 /// The steps of a window's start, for the log's own words.
-const STAGES: [&str; 24] = [
-    "main", "prepared", "log", "linked", "viewport", "event loop", "ground", "painter", "instance", "window", "surface made", "adapters", // i18n: not shown (the log)
+const STAGES: [&str; 25] = [
+    "main", "prepared", "log", "linked", "viewport", "event loop", "ground", "painter", "instance", "window", "surface made", "refused", "adapters", // i18n: not shown (the log)
     "device", "renderer", "surface", "app", "fonts", "pipelines", "app made", "page ready", "background later", "frame", "drawn", "presented", // i18n: not shown (the log)
 ];
 
@@ -637,7 +637,7 @@ pub fn may_go_wrong() -> bool {
 /// A development build's window made to go wrong: `ORBITERS_TEST_WINDOW=<file>`, whose word says how, and a number after it how many windows
 /// do, one after the other (one, without). Each takes one, so that the next windows are well: `stopped` (none of it runs), `fail` (it ends), `card` (it ends, unless it
 /// draws without the graphics card), `silent` (it never links), `start` (its start stops), `small` (minimized before its first frame), `turn`
-/// and `leave` (stuck before a frame, and as it closes); `app`: the whole app ends as it starts. A release build never reads it.
+/// and `leave` (stuck before a frame, and as it closes), `taken` (its graphics device is taken away, as by a driver that resets the card); `app`: the whole app ends as it starts. A release build never reads it.
 pub fn test_word(word: &str) -> bool {
     let Some(file) = word_file() else { return false };
     let Ok(said) = std::fs::read_to_string(file) else { return false };

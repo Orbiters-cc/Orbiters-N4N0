@@ -182,6 +182,43 @@ pub fn classify_startup_error(err: &eframe::egui_wgpu::WgpuError) -> StartupFail
     }
 }
 
+/// Whether the driver took `device` away (a reset, its update, a card that is suspended), asked of Direct3D itself: wgpu tells of it only once something
+/// is asked of the device, and one that rests is asked nothing.
+pub fn taken_away(device: &wgpu::Device) -> bool {
+    #[cfg(windows)]
+    // SAFETY: a question to a device that lives for as long as this borrow.
+    return unsafe { device.as_hal::<wgpu::hal::api::Dx12>().is_some_and(|d| d.raw_device().GetDeviceRemovedReason().is_err()) };
+    #[cfg(not(windows))]
+    {
+        let _ = device;
+        false
+    }
+}
+
+/// As when a driver resets a graphics card, or suspends it: from now on every call answers that it is gone, and nobody is told before the next.
+#[cfg(all(windows, any(test, debug_assertions)))]
+pub fn take_away(device: &wgpu::Device) {
+    use windows::core::Interface as _;
+    // SAFETY: Direct3D's own way to try this, of a device that lives meanwhile.
+    unsafe {
+        let d = device.as_hal::<wgpu::hal::api::Dx12>().expect("a Direct3D device");
+        d.raw_device().cast::<windows::Win32::Graphics::Direct3D12::ID3D12Device5>().expect("of Windows 10 1809").RemoveDevice();
+    }
+}
+
+/// When a device of this process was last seen taken away: for so long after it, one that cannot be made is asked for again.
+static TAKEN_AWAY: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// A device of this process was taken away.
+pub fn saw_one_taken_away() {
+    *orbiters_core::locks::Locked::locked(&TAKEN_AWAY) = Some(std::time::Instant::now());
+}
+
+/// One was, no longer ago than `within`.
+pub fn one_was_taken_away(within: std::time::Duration) -> bool {
+    orbiters_core::locks::Locked::locked(&TAKEN_AWAY).is_some_and(|at| at.elapsed() < within)
+}
+
 /// Whether the window's device was lost (batch 1209: DXGI_ERROR_DEVICE_REMOVED under a driver reset, then a panic in
 /// egui-wgpu that closed the window). Told by wgpu's lost-device callback, or by egui-wgpu's renderer finding no staging
 /// buffer (vendor/egui-wgpu/ORBITERS.md), whichever comes first. eframe owns the window's device, surface and renderer
@@ -756,6 +793,17 @@ pub mod testing {
         let adapter = block_on_within(&format!("{what}: the GPU adapter"), SET_UP, instance.request_adapter(&Default::default())).unwrap_or_else(|e| panic!("{e}")).ok()?;
         block_on_within(&format!("{what}: the GPU device"), SET_UP, adapter.request_device(&Default::default())).unwrap_or_else(|e| panic!("{e}")).ok()
     }
+
+    /// A device of Windows' own drawing on the processor, which [`super::take_away`] takes with no graphics card touched. It is the process's only one: hold
+    /// [`lock`]. None where there is none.
+    #[cfg(windows)]
+    pub fn software() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+        use orbiters_reconstruct::gpu::block_on;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor { backends: backends(), ..wgpu::InstanceDescriptor::new_without_display_handle() });
+        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { force_fallback_adapter: true, ..Default::default() })).ok()?;
+        let (device, queue) = block_on(adapter.request_device(&Default::default())).ok()?;
+        Some((adapter, device, queue))
+    }
 }
 
 #[cfg(test)]
@@ -832,6 +880,50 @@ mod tests {
         orbiters_ui::glow::install(&device, wgpu::TextureFormat::Bgra8Unorm, 1, &mut egui_wgpu::CallbackResources::default());
         let late = egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Bgra8Unorm, Default::default());
         assert!(late.staging_failed(), "a renderer made on a lost device says so");
+    }
+
+    /// Production, 2027-01-01: the driver suspended the graphics card, and the next letter's picture ended the window. What is written to a texture or a
+    /// buffer first after the loss is the first that can know of it: wgpu unwrapped it (vendor/wgpu-core/ORBITERS.md). Without that change this panics.
+    #[cfg(windows)]
+    #[test]
+    fn a_card_taken_away_ends_nothing() {
+        let _gpu = super::testing::lock();
+        let size = wgpu::Extent3d { width: 8, height: 8, depth_or_array_layers: 1 };
+        let buffer = |device: &wgpu::Device, mapped| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 256, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::VERTEX, mapped_at_creation: mapped });
+        for first in ["a picture of egui's", "a texture", "a buffer", "a buffer filled before", "a picture sent"] {
+            let Some((_adapter, device, queue)) = super::testing::software() else {
+                eprintln!("no software adapter: skipped");
+                return;
+            };
+            super::report_errors(&device);
+            let loss = super::Loss::watch(&device);
+            let mut renderer = egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Bgra8Unorm, Default::default());
+            let letters = egui::epaint::ImageDelta::full(egui::ColorImage::filled([8, 8], egui::Color32::WHITE), egui::TextureOptions::LINEAR);
+            renderer.update_texture(&device, &queue, egui::TextureId::default(), &letters);
+            let texture = device.create_texture(&wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::COPY_DST, view_formats: &[] });
+            let (plain, filled) = (buffer(&device, false), buffer(&device, true));
+            // (All of it is sent and done, as in a window that rests: the next write begins a list.)
+            queue.submit([]);
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            super::take_away(&device);
+            assert!(super::taken_away(&device) && loss.lost().is_none(), "nobody has asked anything of it yet");
+            match first {
+                "a picture of egui's" => renderer.update_texture(&device, &queue, egui::TextureId::default(), &letters),
+                "a texture" => queue.write_texture(texture.as_image_copy(), &[7; 256], wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(32), rows_per_image: None }, size),
+                "a buffer" => queue.write_buffer(&plain, 0, &[1; 64]),
+                "a buffer filled before" => filled.unmap(),
+                _ => {
+                    queue.submit([device.create_command_encoder(&Default::default()).finish()]);
+                }
+            }
+            // What a frame that is on its way still does.
+            renderer.update_texture(&device, &queue, egui::TextureId::default(), &letters);
+            queue.write_buffer(&plain, 0, &[1; 64]);
+            queue.submit([device.create_command_encoder(&Default::default()).finish()]);
+            let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(std::time::Duration::from_secs(5)) });
+            assert_eq!(loss.lost(), Some("lost by the driver"), "{first}: the window knows, and starts again");
+            drop((renderer, texture, plain, filled));
+        }
     }
 
     /// Batch 1130 O (vendor/egui-wgpu/ORBITERS.md): the window's render state keeps only the adapter it draws on (each

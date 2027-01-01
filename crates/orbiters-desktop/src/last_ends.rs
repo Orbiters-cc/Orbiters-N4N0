@@ -74,6 +74,10 @@ fn gone(pid: u32, ended: Instant, at: Instant) {
 
 /// Said before a window that did not come up is: what the last ends were, so that its trail has them.
 pub fn say_again() {
+    // (elsewhere no end is followed: nothing is known of one)
+    if cfg!(not(windows)) {
+        return;
+    }
     let last: Vec<End> = LAST.locked().iter().copied().collect();
     if last.is_empty() {
         log_info!("before it: no window and no desktop avatar of this run had ended"); // i18n: not shown (the log)

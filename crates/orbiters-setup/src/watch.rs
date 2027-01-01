@@ -77,7 +77,8 @@ pub fn begin(args: &[String]) {
         let started = std::env::current_exe().and_then(|me| {
             let mut cmd = Command::new(me);
             cmd.arg(ARGUMENT).arg(std::process::id().to_string()).args(args);
-            cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).spawn()
+            cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
+            orbiters_update::starts::when_free(orbiters_update::starts::FREE_WITHIN, || true, || cmd.spawn()).0
         });
         let mut to = TO.lock().unwrap_or_else(|p| p.into_inner());
         let To::Waits(said) = std::mem::replace(&mut *to, To::Nobody) else { return };
@@ -122,7 +123,10 @@ fn say(word: &str) {
 
 /// A stage of the window's start (`vendor/egui-wgpu`'s, and this setup's own).
 pub fn stage(stage: &str) {
-    say(stage);
+    // (the graphics cards not used are let go of beside the start: it says nothing of how far that is)
+    if stage != "let go" { // i18n: not shown (a stage of the start, for the log)
+        say(stage);
+    }
 }
 
 /// This process goes on by itself now, or ends: it is watched no more.
@@ -241,12 +245,17 @@ pub fn run(args: &[String]) -> i32 {
             notice = crate::ui::opening_notice();
         }
     };
+    // (its end is why its words ended: what it ended with says by whom, or of what)
+    let code = if how == "ended" { process.code(Duration::from_secs(2)) } else { None }; // i18n: not shown (the log)
     process.end();
     drop(notice);
+    // Windows ends every program as it shuts down: nothing went wrong, and nothing is opened again.
+    if crate::system::windows_ends() {
+        return 0;
+    }
     let way = Way::of(args);
-    keep(wanted.mode, &format!("{how} {} {} {} {}", way.word(), since.elapsed().as_millis(), quiet.as_millis(), heard.stage));
-    // The update is done, and only its window is missing: the app opens.
-    if how == "hung" && heard.worked == Some(true) { // i18n: not shown (the log)
+    keep(wanted.mode, &left(how, way, since.elapsed(), quiet, code, &heard));
+    if only_its_window_is_missing(wanted.mode, &heard) {
         if let Some(dir) = crate::install_dir(&wanted).filter(|_| wanted.relaunch) {
             crate::relaunch(&dir, wanted.hidden);
         }
@@ -261,6 +270,25 @@ pub fn run(args: &[String]) -> i32 {
         return 1;
     }
     0
+}
+
+/// The update is done and only its window is missing, whether that hung or ended: the app opens. Done once more by another window, the update
+/// would close the app that this one may have opened already.
+fn only_its_window_is_missing(mode: Mode, heard: &Heard) -> bool {
+    mode == Mode::Update && heard.worked == Some(true)
+}
+
+/// The line of a window that did not come up: how, drawn by what, how long after it began (after its files were replaced, if they were), how
+/// long it had done nothing, what it ended with, what it had done of its work, and after which step.
+fn left(how: &str, way: Way, age: Duration, quiet: Duration, code: Option<u32>, heard: &Heard) -> String {
+    let code = code.map_or("-".to_string(), |code| format!("{code:#010x}"));
+    let work = match heard.worked {
+        Some(true) => WORKED,
+        Some(false) => FAILED,
+        None => "-",
+    };
+    let stage = if heard.stage.is_empty() { "main" } else { &heard.stage }; // i18n: not shown (the log)
+    format!("{how} {} {} {} {code} {work} {stage}", way.word(), age.as_millis(), quiet.as_millis())
 }
 
 /// One line for the app to say later. Not for an uninstall: it leaves nothing.
@@ -294,6 +322,34 @@ mod tests {
         let parsed = Args::parse(third);
         assert!(parsed.mode == Mode::Update && parsed.relaunch && parsed.dir.is_some());
         assert_eq!(Way::Boxes.next(), Way::Boxes);
+    }
+
+    /// 60640: a window that had ended, and nothing said of what; an update that was done was done again.
+    #[test]
+    fn a_window_that_ended_says_with_what_and_an_update_that_is_done_opens_the_app() {
+        let mut heard = Heard::default();
+        let ms = Duration::from_millis;
+        assert_eq!(left("ended", Way::Card, ms(2084), ms(0), Some(0xC000_0005), &heard), "ended card 2084 0 0xc0000005 - main");
+        assert!(!only_its_window_is_missing(Mode::Update, &heard), "nothing of it is done");
+        for word in [WORKS, WORKED, "surface made"] {
+            assert!(!heard.takes(word));
+        }
+        assert_eq!(left("hung", Way::Software, ms(15000), ms(11000), None, &heard), "hung software 15000 11000 - worked surface made");
+        assert!(only_its_window_is_missing(Mode::Update, &heard) && !only_its_window_is_missing(Mode::Install, &heard), "an install's last page is still to be seen");
+        heard.takes(FAILED);
+        assert!(!only_its_window_is_missing(Mode::Update, &heard));
+    }
+
+    /// The code is the process's own, and one that is there has none.
+    #[test]
+    fn a_watched_process_says_what_it_ended_with() {
+        use std::os::windows::process::CommandExt as _;
+        let mut child = Command::new("cmd.exe").args(["/d", "/q", "/c", "set /p x= & exit 77"]).creation_flags(0x0800_0000).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+        let watched = crate::system::Watched::open(child.id()).unwrap();
+        assert_eq!(watched.code(Duration::ZERO), None, "it waits for its input");
+        drop(child.stdin.take());
+        assert_eq!(watched.code(Duration::from_secs(20)), Some(77));
+        let _ = child.wait();
     }
 
     #[test]

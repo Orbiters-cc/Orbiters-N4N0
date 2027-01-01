@@ -140,7 +140,12 @@ pub enum ListFoot {
     Empty,
     /// Only friends with N4N0 asked for, and none of them has it (batch 1213); or who has it is not known (not signed in to Orbiters with this VRChat account).
     NoneWithN4n0,
+    /// The same where Orbiters takes verified links alone: a friend who linked theirs may have it all the same.
+    NoneVerified,
     N4n0Unknown,
+    /// "Let my VRChat friends find me" is off, or this account's link is not one Orbiters answers for: who has it is not known here.
+    N4n0CodesOff,
+    N4n0Unverified,
 }
 
 /// "Want to play with you" button state for the currently open eligible friend.
@@ -380,11 +385,6 @@ pub fn with_n4n0(snap: &Snapshot) -> std::collections::BTreeSet<String> {
 /// Whether the friends list shows only those with N4N0: as pressed, else as the settings keep it.
 pub fn only_with_n4n0(snap: &Snapshot, state: &SocialState) -> bool {
     state.with_n4n0.unwrap_or(snap.settings.orbit.friends_with_n4n0)
-}
-
-/// Whether Orbiters has said who among the friends has N4N0: signed in to Orbiters with this VRChat account linked.
-fn knows_who_has_n4n0(snap: &Snapshot) -> bool {
-    snap.social.play_intents.open || snap.social.orbiters.open
 }
 
 /// A section's words, as the window's friends column says them.
@@ -927,7 +927,15 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
             ListFoot::Reading
         } else if only && laid.people == 0 && !laid.launcher.friends.is_empty() {
             // Honest about why the list is empty: none has N4N0, or who has it is not known here.
-            if knows_who_has_n4n0(snap) { ListFoot::NoneWithN4n0 } else { ListFoot::N4n0Unknown }
+            use crate::with_n4n0::{Known, Mine};
+            match crate::with_n4n0::of_all(snap) {
+                None if snap.vrchat_link.friends_on_claim => ListFoot::NoneWithN4n0,
+                None => ListFoot::NoneVerified,
+                Some(Known::Mine(Mine::CodesOff)) => ListFoot::N4n0CodesOff,
+                Some(Known::Mine(Mine::Unverified)) => ListFoot::N4n0Unverified,
+                Some(Known::Reading) if snap.vrchat_link.read => ListFoot::Reading,
+                Some(_) => ListFoot::N4n0Unknown,
+            }
         } else if searching && laid.people == 0 {
             ListFoot::Nobody
         } else if laid.launcher.friends.is_empty() && signed_in(snap).is_none() {
@@ -1082,7 +1090,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
                 // An organisation's or a bot's VRChat account (batch 1205): never offered a call.
                 Some(tr!("{name} is a service account: it cannot be called", name = name))
             } else {
-                (f.friend && call_refused(snap, &id, &name)).then(|| tr!("{name} doesn't use Orbiters - N4N0", name = name))
+                (f.friend && call_refused(snap, &id, &name)).then(|| orbiters_i18n::fill(tr(crate::with_n4n0::NO_CALL), &[("name", &name)]))
             };
             f.can_write = f.friend && ((signed && (!state.with_invite || inside)) || (f.orbiters && !state.with_invite));
             f.can_dictate = f.friend && assistant;
@@ -2423,9 +2431,12 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         ListFoot::Nobody => Some((Some(icons::MAGNIFYING_GLASS), tr!("Nobody matches “{text}”", text = f.search.trim()))),
         ListFoot::SignedOut => Some((None, tr("Sign in to VRChat in Orbiters to see your friends here.").to_string())),
         ListFoot::Empty => Some((None, tr("No friends yet").to_string())),
-        ListFoot::NoneWithN4n0 if !f.search.trim().is_empty() => Some((Some(icons::MAGNIFYING_GLASS), tr!("No friend with N4N0 matches “{text}”", text = f.search.trim()))),
+        ListFoot::NoneWithN4n0 | ListFoot::NoneVerified if !f.search.trim().is_empty() => Some((Some(icons::MAGNIFYING_GLASS), tr!("No friend with N4N0 matches “{text}”", text = f.search.trim()))),
         ListFoot::NoneWithN4n0 => Some((None, tr("None of your friends has N4N0 with their VRChat account linked yet.").to_string())),
+        ListFoot::NoneVerified => Some((None, tr(crate::with_n4n0::LIST_NONE_VERIFIED).to_string())),
         ListFoot::N4n0Unknown => Some((None, tr("Sign in to Orbiters with this VRChat account linked to see which friends have N4N0.").to_string())),
+        ListFoot::N4n0CodesOff => Some((None, tr(crate::with_n4n0::LIST_CODES_OFF).to_string())),
+        ListFoot::N4n0Unverified => Some((None, tr(crate::with_n4n0::LIST_UNVERIFIED).to_string())),
     };
     if let Some((icon, words)) = foot {
         let y = PEOPLE_TOP + f.list_end - offset + 12.0;
@@ -2436,7 +2447,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         }
         let mut job = egui::text::LayoutJob::simple(words, look::font(14.5, weight::MEDIUM), look::muted(), LIST_X + LIST_W - 8.0 - x);
         job.halign = egui::Align::LEFT;
-        job.wrap.max_rows = 2;
+        job.wrap.max_rows = 3;
         list.galley(pos2(x, y), p.layout_job(job), look::muted());
     }
     // The head: face, name, where they are.
@@ -3812,10 +3823,10 @@ mod tests {
         // Not on it, or nobody: greyed out, in the same place, and why.
         for names in [&["Pixel Fox"][..], &[]] {
             let f = shown(&with(linked(), true, names));
-            assert_eq!(f.social.call_no.as_deref(), Some("Friend 01 doesn't use Orbiters - N4N0"));
+            assert_eq!(f.social.call_no.as_deref(), Some("Friend 01 can't be called right now. Calls need N4N0 open and a verified VRChat link on both sides."));
             let button = call(&f);
             assert_eq!(button.rect, unknown, "nothing in the head moves");
-            assert_eq!(super::super::caption(button.action, &f), Some(("Call".to_string(), "Friend 01 doesn't use Orbiters - N4N0".to_string())));
+            assert_eq!(super::super::caption(button.action, &f), Some(("Call".to_string(), "Friend 01 can't be called right now. Calls need N4N0 open and a verified VRChat link on both sides.".to_string())));
         }
         // Outside the Social sheet, Call (All tools) says what it always said.
         let elsewhere = Facts { sheet: Some(Sheet::All), ..shown(&with(linked(), true, &[])) };
@@ -4099,6 +4110,8 @@ mod tests {
         let mut social = (*s.social).clone();
         social.play_intents.open = true;
         s.social.set(social.clone());
+        assert_eq!(of(&s, &on).social.foot, ListFoot::NoneVerified, "a friend who linked theirs may have it: only verified links are answered for");
+        s.vrchat_link.friends_on_claim = true;
         assert_eq!(of(&s, &on).social.foot, ListFoot::NoneWithN4n0);
         // One eligible for "Want to play with you", another reached by Orbiters messages: those two, counted alone.
         social.play_intents.eligible.insert(ids[1].clone());

@@ -104,13 +104,13 @@ impl PlayIntent {
 /// "Want to play with you" state for the current VRChat account (`controller::social_messages`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayIntents {
-    /// Signed in to Orbiters with a proven linked VRChat account and the server answered.
+    /// Signed in to Orbiters with a linked VRChat account Orbiters takes for it (proven, or claimed where that is enough), and it answered.
     pub open: bool,
     /// Friends who want to play with you (not dismissed, not expired), newest first.
     pub received: Vec<PlayIntent>,
     /// Friends you clicked "Want to play with you" for (not expired), newest first.
     pub sent: Vec<PlayIntent>,
-    /// Mutual VRChat friends who have Orbiters - N4N0 with an Orbiters account and a proven linked VRChat account.
+    /// Mutual VRChat friends who have Orbiters - N4N0 with an Orbiters account and a linked VRChat account Orbiters takes for it.
     pub eligible: std::collections::BTreeSet<String>,
     /// Friend id currently in flight (set/stop/dismiss), if any.
     pub busy: Option<String>,
@@ -120,7 +120,7 @@ pub struct PlayIntents {
 
 impl PlayIntents {
     /// Whether the "Want to play with you" button should be shown for `vrchat_id`.
-    /// Only true when both accounts have Orbiters - N4N0 with a proven linked VRChat account and the friend is not a service account.
+    /// Only true when Orbiters named them ([`Self::eligible`]) and the friend is not a service account.
     pub fn is_eligible(&self, vrchat_id: &str) -> bool {
         self.open && !orbiters_core::service_accounts::is_service(vrchat_id) && self.eligible.contains(vrchat_id)
     }

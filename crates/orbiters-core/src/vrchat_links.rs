@@ -48,6 +48,9 @@ pub struct Accounts {
     pub accounts: Vec<Linked>,
     #[serde(default)]
     pub max: usize,
+    /// A claimed account is enough on this server for "has N4N0" and "Want to play with you" (batch 1329); else a proven one alone.
+    #[serde(default)]
+    pub friends_on_claim: bool,
 }
 
 impl Accounts {

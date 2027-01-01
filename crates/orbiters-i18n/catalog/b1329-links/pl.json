@@ -1,0 +1,14 @@
+{
+  "You're signed out of Orbiters, so N4N0 can't tell whether {name} has it.": "Nie jesteś w Orbiters na swoim koncie, więc N4N0 nie wie, czy {name} go ma.",
+  "You're not signed in to VRChat in N4N0, so it can't tell whether {name} has N4N0.": "Brak logowania do VRChat w N4N0, więc nie wiadomo, czy {name} ma N4N0.",
+  "“Let my VRChat friends find me” is off in Settings, so N4N0 can't tell whether {name} has it.": "Opcja „Znajomi z VRChat mogą mnie znaleźć” jest wyłączona w ustawieniach, więc N4N0 nie wie, czy {name} go ma.",
+  "Link your own VRChat account to Orbiters to see whether {name} has N4N0.": "Połącz własne konto VRChat z Orbiters, aby zobaczyć, czy {name} ma N4N0.",
+  "Orbiters says whether {name} has N4N0 only to a verified VRChat account, and yours isn't verified.": "Orbiters mówi, czy {name} ma N4N0, tylko zweryfikowanemu kontu VRChat, a twoje nie jest zweryfikowane.",
+  "No N4N0 seen for {name}. If they use it, they may still have to press “{yes}” there while VRChat runs, or sign in to VRChat in it.": "Nie widać N4N0 u {name}. Jeśli ta osoba go używa, może musi tam jeszcze nacisnąć „{yes}” przy włączonym VRChat albo zalogować się w nim do VRChat.",
+  "No N4N0 seen for {name}. If they use it, their VRChat account may not be linked to Orbiters, or the link isn't verified.": "Nie widać N4N0 u {name}. Jeśli ta osoba go używa, jej konto VRChat może nie być połączone z Orbiters albo połączenie nie jest zweryfikowane.",
+  "{name} can't be called right now. Calls need N4N0 open and a verified VRChat link on both sides.": "Nie można teraz zadzwonić do {name}. Po obu stronach N4N0 musi być otwarte, a połączenie z VRChat zweryfikowane.",
+  "“Let my VRChat friends find me” is off in Settings, so N4N0 can't tell which friends have it.": "Opcja „Znajomi z VRChat mogą mnie znaleźć” jest wyłączona w ustawieniach, więc N4N0 nie wie, którzy znajomi go mają.",
+  "Orbiters says which friends have N4N0 only to a verified VRChat account, and yours isn't verified.": "Orbiters mówi, którzy znajomi mają N4N0, tylko zweryfikowanemu kontu VRChat, a twoje nie jest zweryfikowane.",
+  "Your friends with N4N0 then see that you have it too, and you can tell each other you want to play.": "Znajomi z N4N0 zobaczą wtedy, że też go masz, i możecie dać sobie znać, że chcecie zagrać.",
+  "None of your friends has N4N0 with a verified VRChat account yet.": "Nikt z twoich znajomych nie ma jeszcze N4N0 ze zweryfikowanym kontem VRChat."
+}

@@ -393,6 +393,8 @@ impl SharedRuntime {
     /// hashes, sorted. They go only once Orbiters took the account's presence, which first goes without them (batch 1297: a
     /// refused one had sent them all the same), and they follow at the next turn.
     fn presence(&mut self, account: Option<(&str, Standing)>, here: Vec<String>, now: Instant) -> Option<Request> {
+        // (A claim is enough for "Want to play with you" at most, never here.)
+        let account = account.map(|(id, standing)| (id, if standing == Standing::Claimed { Standing::Unproven } else { standing }));
         let account = account.filter(|(id, standing)| self.unlinked.wait(id, *standing, now).is_none());
         let Some((vrchat_id, _)) = account else { return self.withdraw() };
         if self.backoff_until.is_some_and(|t| now < t) {
@@ -952,7 +954,7 @@ mod tests {
         let sent = |rt: &mut SharedRuntime, id: &str, standing: Standing| rt.presence(Some((id, standing)), friends(), t);
         let with = |id: &str, here: Vec<String>| Some(Request::Presence { vrchat_id: id.into(), here });
         let mut rt = SharedRuntime::default();
-        for standing in [Standing::Reading, Standing::Unproven] {
+        for standing in [Standing::Reading, Standing::Unproven, Standing::Claimed] {
             assert_eq!(sent(&mut rt, "usr_a", standing), None, "{standing:?}");
             assert_eq!(rt.presence(Some(("usr_a", standing)), friends(), t + UNLINKED_EVERY * 3), None, "{standing:?}, however long");
         }

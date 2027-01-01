@@ -19,6 +19,8 @@ use orbiters_ui::widgets;
 pub const TITLE: &str = mark("Link the VRChat account “{name}” to Orbiters?");
 /// Said beside the question after a Yes found that another Orbiters account holds the link: Yes asks again and never moves it.
 pub const ELSEWHERE_BEFORE: &str = mark("{name} is linked elsewhere. Yes checks again without moving the link.");
+/// What the link is for, where Orbiters takes it as it is made here (`Status::friends_on_claim`): never promised elsewhere.
+pub const WHY: &str = mark("Your friends with N4N0 then see that you have it too, and you can tell each other you want to play.");
 pub const LINKING: &str = mark("Linking…");
 pub const YES: &str = mark("Yes, link it");
 pub const NOT_NOW: &str = mark("Not now");
@@ -59,6 +61,8 @@ pub struct LinkCard {
     pub name: String,
     pub image_url: String,
     pub elsewhere: bool,
+    /// [`WHY`] is true on this server.
+    pub why: bool,
     pub busy: bool,
     pub failed: Option<String>,
 }
@@ -72,6 +76,7 @@ impl LinkCard {
             name: offer.display_name.clone(),
             image_url: offer.image_url.clone(),
             elsewhere: offer.elsewhere,
+            why: status.friends_on_claim,
             busy: status.busy.is_some(),
             failed: failed(status, &offer.vrchat_id),
         })
@@ -89,9 +94,9 @@ impl LinkCard {
         }
     }
 
-    /// The line under the question: a refused Yes's words, else that it is linked elsewhere.
+    /// The line under the question: a refused Yes's words, else that it is linked elsewhere, else what it is for.
     pub fn line(&self) -> Option<String> {
-        self.failed.clone().or_else(|| self.elsewhere.then(|| fill(tr(ELSEWHERE_BEFORE), &[("name", &self.name)])))
+        self.failed.clone().or_else(|| self.elsewhere.then(|| fill(tr(ELSEWHERE_BEFORE), &[("name", &self.name)]))).or_else(|| self.why.then(|| tr(WHY).to_string()))
     }
 
     /// Its id on the band and over the game: the account's (a press keeps it; a new account is a new card).
@@ -307,7 +312,7 @@ mod tests {
                         canvas.paint(0.0, |p| paint_vr(p, &card, Some(Part::Yes)));
                     }
                     assert!(canvas.pixels().iter().any(|&b| b != 0), "{language:?}: painted");
-                    for words in [TITLE, YES, NOT_NOW, NEVER, ELSEWHERE_BEFORE, LINKING] {
+                    for words in [TITLE, WHY, YES, NOT_NOW, NEVER, ELSEWHERE_BEFORE, LINKING] {
                         assert_ne!(tr(words), words, "{language:?}: {words}");
                     }
                 }

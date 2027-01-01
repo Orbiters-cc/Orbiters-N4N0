@@ -471,6 +471,7 @@ impl Service {
                 ctl.buddy_stage(BuddyStage::In);
             }
             (Role::Buddy, BuddyWord::Held { by }) => ctl.buddy_held(by),
+            (Role::Buddy, BuddyWord::Slow { on }) => ctl.buddy_slow(on),
             (Role::Buddy, BuddyWord::Failed) => self.buddy.locked().told = true,
             (Role::Window, BuddyWord::Door { at }) => ctl.buddy_door(at),
             (Role::Window, BuddyWord::Near) => {

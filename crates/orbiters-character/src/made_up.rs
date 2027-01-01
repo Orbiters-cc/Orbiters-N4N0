@@ -63,6 +63,8 @@ impl Build {
     /// Small, with a big head and short arms.
     pub const SMALL: Self = Self { tall: 0.42, head: 2.1, arms: 0.8, shoulders: 0.95, girth: 1.25, ears: true, arms_down: 0.5, ..Self::HUMAN };
     pub const DIGITIGRADE: Self = Self { tall: 0.85, head: 1.15, digitigrade: true, tail: true, ears: true, arms_down: 0.45, ..Self::HUMAN };
+    /// With a big soft tail on few bones: most of it is far from any of them.
+    pub const FLUFFY: Self = Self { tail_bones: 4, tail_long: 1.4, tail_thick: 3.5, ..Self::DIGITIGRADE };
 }
 
 struct Maker {

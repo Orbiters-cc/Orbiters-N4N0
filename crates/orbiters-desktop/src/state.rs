@@ -96,6 +96,9 @@ pub struct BuddyStatus {
     /// The computer has heavy work to do for others: it makes way, unless the person wants to see it all the same (`home.force_show`).
     #[serde(default)]
     pub heavy: bool,
+    /// Its pictures came too seldom to look smooth the last time it went about, under twenty a second: for the measurements.
+    #[serde(default)]
+    pub slow: bool,
 }
 
 /// Why the avatar does not come out though it could.
@@ -122,6 +125,8 @@ pub enum BuddyWord {
     Door { at: Option<BuddyDoor> },
     /// This keeps it from coming out, or nothing does any more.
     Held { by: Option<BuddyHeld> },
+    /// Its pictures come too seldom to look smooth, or often enough again.
+    Slow { on: bool },
     /// The mouse is by what sends it out.
     Near,
     /// Home lets it go; with how long it waited, where it stands there, down in its crouch.

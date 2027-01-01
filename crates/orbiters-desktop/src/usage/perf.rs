@@ -209,6 +209,9 @@ pub fn active(snap: &crate::state::Snapshot, line: &Line, open: &BTreeMap<String
     add(snap.settings.walk_boost.enabled, "fast_walk");
     add(snap.settings.tracking.enabled, "smoothing");
     add(snap.settings.floating.watch, "watch");
+    // The avatar out on the desktop; and that its pictures come under twenty a second where it goes about ([`orbiters_buddy::draw::Pace`]).
+    add(snap.buddy.stage == crate::state::BuddyStage::Out, "desktop_avatar");
+    add(snap.buddy.slow, "desktop_avatar_under_20");
     add(open.contains_key("app"), "window_open");
     add(open.get("vr").is_some_and(|s| s == "closed") || open.get("vrchat-desktop").is_some_and(|s| s == "closed"), "menus_hidden");
     // The loops' parts that worked at least half a millisecond a second: what the overlay or the desktop panels drew or read.
@@ -438,6 +441,17 @@ mod tests {
         let json = serde_json::to_string(&last).unwrap();
         assert!(!json.contains("VRChat.exe") && !json.contains("orbiters-desktop"), "{json}");
         assert!(json.len() < 1500, "{} bytes", json.len());
+    }
+
+    #[test]
+    fn the_avatar_on_the_desktop_is_counted_and_whether_it_is_slow() {
+        let mut snap = crate::state::Snapshot::new(orbiters_core::settings::Settings::default());
+        let keys = |snap: &_| active(snap, &line(10.0, 1.0, None), &BTreeMap::new()).into_iter().filter(|k| k.starts_with("desktop_avatar")).collect::<Vec<_>>();
+        assert!(keys(&snap).is_empty());
+        snap.buddy.stage = crate::state::BuddyStage::Out;
+        assert_eq!(keys(&snap), ["desktop_avatar"]);
+        snap.buddy.slow = true;
+        assert_eq!(keys(&snap), ["desktop_avatar", "desktop_avatar_under_20"]);
     }
 
     #[test]

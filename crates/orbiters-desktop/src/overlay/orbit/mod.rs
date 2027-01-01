@@ -99,7 +99,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use zones::{Around, Group, Placed, Zone};
 
-/// What the Free space chip's amount is counted from ([`Panels::free_space_clean_key`]).
+/// What Free space's amount is counted from ([`Panels::free_space_clean_key`]).
 type FreeSpaceKey = (crate::parts::quick_clean::State, bool, u64, usize, Vec<u64>, bool);
 
 fn free_space_key(status: &crate::parts::quick_clean::Status, kept: usize) -> FreeSpaceKey {
@@ -653,10 +653,9 @@ pub struct Panels {
     free_space_choice_snap: Option<Option<crate::parts::quick_clean::Choice>>,
     free_space_captures_open: bool,
     free_space_move_choice: Option<usize>,
-    /// Cached freeable bytes shown on the floating Free space chip: refreshed on page open,
-    /// after a background measure/clean completes, or on user selection change (never per frame).
+    /// What its widget on All tools says can be freed: counted as a page that shows it opens, after a measure or a clean, and when the choice changes (never per frame).
     free_space_bytes: u64,
-    /// What the chip's amount was counted from: the state, the clean's end, the plan, the captures kept, and (batch 1214, the live
+    /// What that amount was counted from: the state, the clean's end, the plan, the captures kept, and (batch 1214, the live
     /// estimate) the rows' sizes and whether VRChat ran, which a re-measure changes alone.
     free_space_clean_key: Option<FreeSpaceKey>,
     /// The saved choice `free_space_bytes` was counted with: one made in the window counts again here too.

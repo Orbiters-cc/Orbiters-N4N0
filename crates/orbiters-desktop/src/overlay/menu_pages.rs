@@ -608,7 +608,7 @@ pub(crate) fn sample_captures() -> orbiters_n4n0_core::captures::CapturesView {
     let mut friends = row(0, "Midnight Rooftops", 5 * 86_400);
     friends.sharing = Sharing::Done { public: false, people: 3 };
     let history = vec![latest.clone(), making, flagged, public, friends, row(2, "Japan Shrine", 9 * 86_400), row(3, "The Great Pug", 12 * 86_400)];
-    CapturesView { latest: Some(latest), history, listed: true, note: String::new() }
+    CapturesView { latest: Some(latest), history, listed: true, ..Default::default() }
 }
 
 /// The sample player's VRChat friends.

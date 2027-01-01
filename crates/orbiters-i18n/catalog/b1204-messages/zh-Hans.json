@@ -2,7 +2,7 @@
   "Orbiters couldn't be reached. Try again.": "无法连接 Orbiters。请重试。",
   "Orbiters didn't take it. Try again in a moment.": "Orbiters 没有接收。请稍后重试。",
   "Orbiters messages can't start on this computer: its message key can't be read.": "Orbiters 消息无法在本机启动：读不到消息密钥。",
-  "Messages require a verified VRChat link.": "消息功能需要已验证的 VRChat 关联。",
+  "Link your VRChat account to use messages.": "关联你的 VRChat 账号即可使用消息功能。",
   "They can't get Orbiters messages right now.": "对方现在无法接收 Orbiters 消息。",
   "Orbiters message, short\u0004Message": "消息",
   "Orbiters messages carry text only: choose Request or Invite to send a picture.": "Orbiters 消息只能发文字：请选“请求”或“邀请”来发送图片。",

@@ -695,7 +695,7 @@ impl super::Controller {
                 // (Synced at once when it is taken.)
                 (rt.play_open, rt.play_sync_now) = (Some(false), true);
                 if standing == Standing::Unproven || rt.problem.is_none() {
-                    rt.problem = Some(tr("Messages require a verified VRChat link.").to_string());
+                    rt.problem = Some(tr("Link your VRChat account to use messages.").to_string());
                 }
                 (registered, rt.problem.clone().filter(|_| rt.open == Some(true)))
             }
@@ -1032,7 +1032,7 @@ impl super::Controller {
                 rt.unlinked.refused(account, Instant::now());
                 rt.link_waits = true;
                 rt.report_due = Some(Instant::now() + UNLINKED_EVERY);
-                rt.problem = Some(if r.message.trim().is_empty() { tr("Messages require a verified VRChat link.").to_string() } else { r.words() });
+                rt.problem = Some(if r.message.trim().is_empty() { tr("Link your VRChat account to use messages.").to_string() } else { r.words() });
             }
             Err(r) if r.status == 404 => {
                 // Not carried any more: hidden, asked again later.

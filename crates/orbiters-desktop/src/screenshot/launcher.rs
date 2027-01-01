@@ -494,7 +494,7 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
 }
 
 /// Batch 1329: the friend's profile with its line on N4N0 (and "Want to play with you" where they have it), and the question on Home.
-pub(super) const N4N0_LINE: [&str; 8] = [
+pub(super) const N4N0_LINE: [&str; 9] = [
     "launcher-modal-n4n0-signed-out",
     "launcher-modal-n4n0-codes-off",
     "launcher-modal-n4n0-unverified",
@@ -503,6 +503,7 @@ pub(super) const N4N0_LINE: [&str; 8] = [
     "launcher-modal-n4n0-not-seen",
     "launcher-modal-n4n0-has",
     "launcher-n4n0-question-why",
+    "launcher-n4n0-question-signed-out",
 ];
 
 /// Made-up account and links for [`N4N0_LINE`].
@@ -525,6 +526,11 @@ fn with_n4n0_line(base: &crate::state::Snapshot, name: &str) -> crate::state::Sn
         offer,
         ..Default::default()
     };
+    // Batch 1332: nobody signed in to Orbiters: the same question, whose Yes opens the sign-in.
+    if name == "launcher-n4n0-question-signed-out" {
+        s.account.state = crate::state::AccountState::SignedOut;
+        s.vrchat_link = Status { sign_in: true, offer: Some(Offer { vrchat_id: me.into(), display_name: "Nova Alt".into(), ..Default::default() }), ..Default::default() };
+    }
     let mut social = (*s.social).clone();
     social.account = Some(me.into());
     social.play_intents.open = matches!(state, "not-seen" | "not-seen-verified" | "has");

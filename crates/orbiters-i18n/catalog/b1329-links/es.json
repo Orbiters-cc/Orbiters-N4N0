@@ -6,9 +6,12 @@
   "Orbiters says whether {name} has N4N0 only to a verified VRChat account, and yours isn't verified.": "Orbiters solo dice si {name} tiene N4N0 a una cuenta de VRChat verificada, y la tuya no lo está.",
   "No N4N0 seen for {name}. If they use it, they may still have to press “{yes}” there while VRChat runs, or sign in to VRChat in it.": "No se ve N4N0 en {name}. Si lo usa, quizá le falte pulsar «{yes}» allí con VRChat abierto, o iniciar sesión en VRChat desde él.",
   "No N4N0 seen for {name}. If they use it, their VRChat account may not be linked to Orbiters, or the link isn't verified.": "No se ve N4N0 en {name}. Si lo usa, puede que su cuenta de VRChat no esté vinculada a Orbiters o que el vínculo no esté verificado.",
-  "{name} can't be called right now. Calls need N4N0 open and a verified VRChat link on both sides.": "Ahora no se puede llamar a {name}. Hace falta N4N0 abierto y un vínculo de VRChat verificado en ambos lados.",
+  "Both of you need N4N0 open and a linked VRChat account.": "Ambos necesitáis tener N4N0 abierto y una cuenta de VRChat vinculada.",
   "“Let my VRChat friends find me” is off in Settings, so N4N0 can't tell which friends have it.": "«Mis amigos de VRChat pueden encontrarme» está desactivado en Ajustes, así que N4N0 no puede saber qué amigos lo tienen.",
   "Orbiters says which friends have N4N0 only to a verified VRChat account, and yours isn't verified.": "Orbiters solo dice qué amigos tienen N4N0 a una cuenta de VRChat verificada, y la tuya no lo está.",
   "Your friends with N4N0 then see that you have it too, and you can tell each other you want to play.": "Así tus amigos con N4N0 ven que tú también lo tienes, y podéis deciros que os apetece jugar.",
-  "None of your friends has N4N0 with a verified VRChat account yet.": "Ninguno de tus amigos tiene todavía N4N0 con una cuenta de VRChat verificada."
+  "None of your friends has N4N0 with a verified VRChat account yet.": "Ninguno de tus amigos tiene todavía N4N0 con una cuenta de VRChat verificada.",
+  "Yes opens your browser to sign in to Orbiters, and the account is linked when you come back. Your friends with N4N0 then see that you have it too.": "Sí abre tu navegador para iniciar sesión en Orbiters, y la cuenta queda vinculada cuando vuelves. Tus amigos con N4N0 ven entonces que tú también lo tienes.",
+  "Finish signing in to Orbiters in your browser. The account is linked when you come back.": "Termina de iniciar sesión en Orbiters en tu navegador. La cuenta queda vinculada cuando vuelvas.",
+  "Linked by Orbiters: it has your name": "Vinculada por Orbiters: lleva tu nombre"
 }

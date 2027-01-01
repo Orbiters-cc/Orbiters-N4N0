@@ -1171,7 +1171,7 @@ fn tool_tint(action: Action) -> Color32 {
     match action {
         // Their own green, whatever accent was chosen in Settings (batch 1213: Worlds in 3D and Fast walk turned the accent's colour, as if chosen).
         Action::Worlds | Action::Talk | Action::FastWalk => theme::OK,
-        Action::Page(Target::Instances) | Action::Page(Target::Call) | Action::Page(Target::Tracking) => theme::BLUE,
+        Action::Page(Target::Instances) | Action::Page(Target::Call) | Action::Page(Target::Tracking) | Action::FreeSpace => theme::BLUE,
         Action::Page(Target::YouTube) | Action::Page(Target::WorldFeedback) => theme::DANGER,
         Action::Page(Target::Music) => theme::VIOLET,
         Action::Pictures => theme::WARN,
@@ -1418,10 +1418,7 @@ fn sheet_how(facts: &Facts) -> Option<String> {
         // A capture open in 3D: how to look around it, which is all there is to say while it fills the sheet.
         Sheet::Pictures if facts.opened.is_some() && facts.clip.is_some() => tr("Press the picture to pause or play. Back returns to Media.").to_string(),
         Sheet::Pictures if facts.opened.is_some_and(|n| turns_on_the_sheet(facts, n)) => how_to_look(facts, facts.opened?)?.to_string(),
-        Sheet::Pictures => match &facts.gallery_set {
-            Some(name) => tr!("{name}, every capture of it. Back shows all your pictures.", name = name),
-            None => tr("A tile with a number opens to the captures it stands for.").to_string(),
-        },
+        Sheet::Pictures => tr("Press a picture to open it. Point at it for its buttons.").to_string(),
         Sheet::Instances => tr("Press a time to be invited back to that visit.").to_string(),
         Sheet::Results => tr("Drop in world puts a card there that anyone can take.").to_string(),
         Sheet::VideoHistory => tr("Press a video to copy its link, for the world's player.").to_string(),
@@ -1487,7 +1484,7 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::ServiceStatus) => (icons::CHART_LINE, crate::appearance::service_tone(facts.status.health).color()),
         Some(Sheet::Footprint) => (icons::CPU, look::label()),
         Some(Sheet::Problem) => (icons::BUG, look::label()),
-        Some(Sheet::FreeSpace) => (icons::BROOM, theme::BLUE),
+        Some(Sheet::FreeSpace) => (icons::BROOM, tool_tint(Action::FreeSpace)),
         // A colour of its own too, as every sheet's head has (round 11's judges found it the only grey one): indigo, which no large tile of it has.
         Some(Sheet::All) => (icons::SQUARES_FOUR, theme::INDIGO),
         Some(Sheet::Menu) if facts.sheet_title == "YouTube" => (icons::YOUTUBE_LOGO, tool_tint(Action::Page(Target::YouTube))),
@@ -2242,7 +2239,7 @@ pub fn paint_sheet_with_items(p: &Painter, sheet: Sheet, facts: &Facts, items: &
         mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
         p.add(Shape::mesh(mesh));
     }
-    if sheet == Sheet::Pictures && facts.opened.is_none() && facts.gallery_set.is_none() && !facts.social_picking {
+    if sheet == Sheet::Pictures && facts.opened.is_none() && !facts.social_picking {
         let track = filter_track();
         draw_segmented_track(p, track);
         let (word, size) = filter_word();

@@ -96,7 +96,7 @@ fn played(id: &str, session: bool) -> Playing {
 
 /// Seen here: `id` played (by the roster), and this app's session of it when `session`.
 fn seen_as(id: &str, session: bool) -> Seen {
-    Seen { played: Some(played(id, session)), session: session.then(|| played(id, true)) }
+    Seen { played: Some(played(id, session)), session: session.then(|| played(id, true)), ..Default::default() }
 }
 
 /// What a press sees when it runs: always `seen`.
@@ -384,17 +384,114 @@ fn the_account_played_is_the_persons_own_game_certain_by_its_log_never_a_session
     assert_eq!(playing(&s), None);
 }
 
+/// The owner, 2027-01-01: remove steps. What the app knows by itself is enough to ask: the account the person signed in to here, and the
+/// one just played, whose question stays when VRChat closes. Always the account played now, when there is one.
 #[test]
-fn a_session_without_a_game_cannot_link() {
+fn the_question_does_not_wait_for_vrchat_to_be_open() {
     let fake = Fake { open: true, ..Default::default() };
     let mut l = linker("session-offer", "m");
     l.read(&fake, Instant::now());
     let seen_now = seen(&snapshot(None, Some(NOVA)));
-    let status = l.status(&seen_now);
-    assert!(status.offer.is_none() && status.manual_offer.is_none());
-    // Home's Yes cannot link it (it is not the account played).
-    l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(seen_now.clone()));
+    assert_eq!(l.status(&seen_now).offer.unwrap().vrchat_id, NOVA);
+    let kite = Seen { played: Some(played(KITE, false)), ..seen_now.clone() };
+    assert_eq!(l.status(&kite).offer.unwrap().vrchat_id, KITE, "the account played comes first");
+    let closed = Seen { last: Some(played(KITE, false)), ..seen_now.clone() };
+    assert_eq!(l.status(&closed).offer.unwrap().vrchat_id, KITE, "VRChat was closed: its question stays");
+    assert!(fake.called().is_empty(), "named to nobody before Yes");
+    l.press(Ask::Link { vrchat_id: KITE.into() }, &fake, &still(seen_now.clone()));
+    assert!(fake.called().is_empty(), "no longer the one asked about when the press runs");
+    l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(seen_now));
+    // (By the name the session knows it by.)
+    assert_eq!(fake.called(), [format!("preview {NOVA}"), format!("claim {NOVA} Nova Session")]);
+}
+
+/// Nobody signed in to Orbiters: one Yes opens the sign-in and links when it is done. "Not now" and "Don't ask again" hold over the
+/// sign-in, one made after the wait links nothing, and neither does a change from one member to another.
+#[test]
+fn a_yes_before_the_sign_in_links_when_it_is_done() {
+    let fake = Fake { open: true, ..Default::default() };
+    let nova = seen_as(NOVA, false);
+    let fresh = |name: &str| {
+        let mut l = linker(name, "x");
+        l.follow(None);
+        l.last = Some(played(NOVA, false));
+        l
+    };
+    let mut l = fresh("nobody-yes");
+    let status = l.signed_out(&nova);
+    assert!(status.sign_in && !status.read && status.about.is_none());
+    assert!(!status.offer.unwrap().popup, "on the page alone: a browser opens");
+    assert!(!l.press_signed_out(Ask::Link { vrchat_id: KITE.into() }, &nova), "another account than the one seen");
+    assert!(l.press_signed_out(Ask::Link { vrchat_id: NOVA.into() }, &nova));
+    assert_eq!(l.signed_out(&nova).about.as_deref(), Some(NOVA));
     assert!(fake.called().is_empty());
+    assert!(l.follow(Some("m".into())));
+    assert_eq!(l.last, Some(played(NOVA, false)), "of this computer");
+    // The list could not be read at once: it waits for the next read.
+    *fake.read_fails.borrow_mut() = Some(0);
+    l.read(&fake, Instant::now());
+    l.settle(&Seen::default(), &fake, Instant::now());
+    assert!(fake.called().is_empty() && l.wanted.is_some());
+    *fake.read_fails.borrow_mut() = None;
+    l.read(&fake, Instant::now());
+    l.settle(&Seen::default(), &fake, Instant::now());
+    assert_eq!(fake.called(), [format!("preview {NOVA}"), format!("claim {NOVA} Nova")]);
+    assert_eq!(l.said, Some(Said::Linked { name: "Nova".into(), proven: false }));
+    l.settle(&nova, &fake, Instant::now());
+    assert_eq!(fake.called().len(), 2, "once");
+
+    // Linked to the member already: nothing to do.
+    let mut l = fresh("nobody-linked");
+    l.press_signed_out(Ask::Link { vrchat_id: NOVA.into() }, &nova);
+    l.follow(Some("m".into()));
+    l.read(&fake, Instant::now());
+    l.settle(&nova, &fake, Instant::now());
+    assert!(fake.called().len() == 2 && l.wanted.is_none());
+
+    // Signed in long after, or as a second member after the first.
+    let fake = Fake { open: true, ..Default::default() };
+    let mut l = fresh("nobody-late");
+    l.press_signed_out(Ask::Link { vrchat_id: NOVA.into() }, &nova);
+    l.follow(Some("m".into()));
+    l.read(&fake, Instant::now());
+    l.settle(&nova, &fake, Instant::now() + WANTED_FOR + Duration::from_secs(1));
+    let mut l = fresh("nobody-other");
+    l.press_signed_out(Ask::Link { vrchat_id: NOVA.into() }, &nova);
+    l.follow(Some("m".into()));
+    l.follow(Some("n".into()));
+    l.read(&fake, Instant::now());
+    l.settle(&nova, &fake, Instant::now());
+    assert!(fake.called().is_empty());
+
+    let mut l = fresh("nobody-not-now");
+    assert!(!l.press_signed_out(Ask::NotNow { vrchat_id: NOVA.into() }, &nova));
+    assert!(!l.signed_out(&nova).sign_in && l.signed_out(&nova).offer.is_none());
+    l.follow(Some("m".into()));
+    l.read(&fake, Instant::now());
+    assert!(l.status(&nova).offer.is_none() && l.status(&nova).manual_offer.is_some());
+    let mut l = fresh("nobody-never");
+    l.press_signed_out(Ask::Never { vrchat_id: NOVA.into() }, &nova);
+    let mut later = Linker { store: l.store.clone(), ..Default::default() };
+    assert!(later.signed_out(&nova).offer.is_none(), "in a later run too");
+    assert!(later.press_signed_out(Ask::Link { vrchat_id: KITE.into() }, &seen_as(KITE, false)), "only that account");
+}
+
+/// An account Orbiters linked by name becomes the member's own once it is seen playing here: told once, without a question. Another
+/// account played is asked about as always.
+#[test]
+fn an_account_linked_by_name_is_the_members_own_once_it_plays_here() {
+    let fake = Fake { open: true, ..Default::default() };
+    fake.linked.borrow_mut().push(Linked { vrchat_id: NOVA.into(), display_name: "Nova".into(), how: links::NAME_MATCH.into(), primary: true, ..Default::default() });
+    let mut l = linker("by-name", "m");
+    l.read(&fake, Instant::now());
+    l.settle(&seen_as(KITE, false), &fake, Instant::now());
+    assert!(fake.called().is_empty());
+    assert_eq!(l.status(&seen_as(KITE, false)).offer.unwrap().vrchat_id, KITE);
+    assert!(l.status(&seen_as(NOVA, false)).offer.is_none());
+    l.settle(&seen_as(NOVA, false), &fake, Instant::now());
+    l.settle(&seen_as(NOVA, false), &fake, Instant::now());
+    assert_eq!(fake.called(), [format!("claim {NOVA} Nova")]);
+    assert_eq!(l.said, None, "no screen for it");
 }
 
 #[test]

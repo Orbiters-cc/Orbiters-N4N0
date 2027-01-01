@@ -10,6 +10,8 @@ pub const FEATURE: &str = "vrchat-app-link";
 /// How a link was made, as Orbiters says it.
 pub const CLAIMED: &str = "claimed";
 pub const SESSION: &str = "session";
+/// Linked by Orbiters to the member of the same name: theirs for good once their app sees it play (no question).
+pub const NAME_MATCH: &str = "name_match";
 
 /// One linked VRChat account.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

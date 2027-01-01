@@ -88,14 +88,14 @@ impl Panels {
         self.facts.sheet = Some(sheet);
         // Best look: the background plays its opening as a page opens.
         ground::replay();
-        if crate::controller::vrchat_cache::HERE {
+        if self.free_space_shows(snap) {
             if snap.quick_clean.state == crate::parts::quick_clean::State::Unknown && !self.free_space_measure_asked && !cfg!(test) {
                 self.free_space_measure_asked = true;
                 self.backend.quick_clean(crate::parts::quick_clean::Ask::Measure);
             }
             self.refresh_free_space_bytes(snap);
         }
-        if [Sheet::FreeSpace, Sheet::Problem].into_iter().any(|s| (prev_sheet == Some(s)) != (sheet == s)) {
+        if (prev_sheet == Some(Sheet::Problem)) != (sheet == Sheet::Problem) {
             for panel in self.list.iter_mut().filter(|p| p.zone == Zone::SheetCorner) {
                 panel.dirty = true;
             }
@@ -315,14 +315,6 @@ impl Panels {
             self.act(Action::PictureBack, snap, out);
             return;
         }
-        if self.facts.sheet == Some(Sheet::Pictures) && self.recents.set.is_some() {
-            self.recents.set = None;
-            self.facts.gallery_set = None;
-            self.facts.gallery_scroll = 0.0;
-            self.gallery_to = 0.0;
-            self.gallery_dirty();
-            return;
-        }
         match self.facts.sheet {
             Some(Sheet::Menu | Sheet::Results) if self.page_root.is_some_and(|root| root != self.stage.host.menu.page) => {
                 let host = &mut self.stage.host;
@@ -362,6 +354,24 @@ impl Panels {
         let folder = dir.to_string_lossy().into_owned();
         let host = &mut self.stage.host;
         let effects = host.menu.share_folder(&folder);
+        host.effects(effects, snap, &self.backend);
+        host.dirty = true;
+    }
+
+    /// Share to … for the gallery's tile `n`, a photo or a capture however old: its friends to choose at once. Nothing goes before the person's Share.
+    pub(super) fn share_tile(&mut self, n: usize, snap: &Snapshot) {
+        use orbiters_n4n0_core::captures::{CapturePhase, CaptureRow};
+        let Some(recent) = self.recents.tile(n).filter(|r| panels::can_share(r.kind())) else { return };
+        let item = CaptureRow {
+            key: recent.key.to_string_lossy().into_owned(),
+            world: shown_title(&recent.title),
+            taken: recent.taken,
+            phase: if recent.kind() == panels::RecentKind::NoView { CapturePhase::NoView } else { CapturePhase::Ready },
+            ..Default::default()
+        };
+        self.open_page(Target::History, snap);
+        let host = &mut self.stage.host;
+        let effects = host.menu.share_item(item);
         host.effects(effects, snap, &self.backend);
         host.dirty = true;
     }

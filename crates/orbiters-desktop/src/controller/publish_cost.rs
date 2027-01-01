@@ -154,7 +154,7 @@ fn busy_n4n0() -> N4n0Status {
         latest: None,
         history: (0..60).map(|i| CaptureRow { key: format!("2026-11-10_21-{i:02}-12_The-Black-Cat"), world: "The Black Cat".into(), taken: 1_762_800_000 + i, ..Default::default() }).collect(),
         listed: true,
-        note: String::new(),
+        ..Default::default()
     };
     *o.friends = Friends::Ready { friends: (0..120).map(|i| Friend { id: format!("usr_{i:08x}-6a55-4f07-9a0e-5b1d2b7f6c11"), name: format!("A friend of mine {i}") }).collect() };
     o.feedback = FeedbackView {

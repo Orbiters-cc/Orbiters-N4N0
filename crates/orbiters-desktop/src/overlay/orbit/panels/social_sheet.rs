@@ -58,6 +58,8 @@ const PLAY_BTN_H: f32 = 40.0;
 const PLAY_BTN_W: f32 = 244.0;
 /// The list's foot: friends still being read, nobody found, signed out.
 const FOOT_H: f32 = 64.0;
+/// The most lines the words in place of an empty list take: nothing is under them, so they are never cut short (batch 1332: German was).
+const FOOT_ROWS: usize = 6;
 /// The rows a turn hands to the painter: the ones within this much of the view, the view taken by steps of [`WINDOW_STEP`] (so the
 /// facts change once a step while scrolling, not every pixel).
 const WINDOW_MARGIN: f32 = 640.0;
@@ -1090,7 +1092,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
                 // An organisation's or a bot's VRChat account (batch 1205): never offered a call.
                 Some(tr!("{name} is a service account: it cannot be called", name = name))
             } else {
-                (f.friend && call_refused(snap, &id, &name)).then(|| orbiters_i18n::fill(tr(crate::with_n4n0::NO_CALL), &[("name", &name)]))
+                (f.friend && call_refused(snap, &id, &name)).then(|| tr(crate::with_n4n0::NO_CALL).to_string())
             };
             f.can_write = f.friend && ((signed && (!state.with_invite || inside)) || (f.orbiters && !state.with_invite));
             f.can_dictate = f.friend && assistant;
@@ -2447,7 +2449,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         }
         let mut job = egui::text::LayoutJob::simple(words, look::font(14.5, weight::MEDIUM), look::muted(), LIST_X + LIST_W - 8.0 - x);
         job.halign = egui::Align::LEFT;
-        job.wrap.max_rows = 3;
+        job.wrap.max_rows = FOOT_ROWS;
         list.galley(pos2(x, y), p.layout_job(job), look::muted());
     }
     // The head: face, name, where they are.
@@ -3790,6 +3792,33 @@ mod tests {
         assert!(starts_a_sentence(&text, moved));
     }
 
+    /// Batch 1332: why the list with "has N4N0" is empty was cut after three lines in German. (A line keeps a third of its width free at most.)
+    #[test]
+    fn why_the_list_is_empty_is_whole_in_every_language() {
+        let room = (LIST_W - 16.0) * 0.66 * FOOT_ROWS as f32;
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                for words in [crate::with_n4n0::LIST_CODES_OFF, crate::with_n4n0::LIST_UNVERIFIED, crate::with_n4n0::LIST_NONE_VERIFIED] {
+                    let wide = super::super::measure(tr(words), &look::font(14.5, weight::MEDIUM));
+                    assert!(wide <= room, "{language:?}: {wide:.0} of {room:.0}: {}", tr(words));
+                }
+            });
+        }
+    }
+
+    /// Batch 1331: it was cut with "…" in the band, in every language but one: a sentence short enough for its one line.
+    #[test]
+    fn why_a_call_is_closed_is_whole_on_its_line_in_every_language() {
+        let room = Zone::SheetHint.units().width() - 28.0;
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let said = format!("{}: {}", tr("Call"), tr(crate::with_n4n0::NO_CALL));
+                let wide = super::super::measure(&said, &look::font(13.5, weight::MEDIUM));
+                assert!(wide <= room, "{language:?}: {wide:.0} of {room:.0}: {said}");
+            });
+        }
+    }
+
     /// Enzo, 2026-12-04: "The call button should be grayed out when the user doesn't have Orbiters N4N0 and logged in on it".
     /// Orbiters' calls answer says who can be called; Call is greyed out in its place (nothing in the head moves), says why
     /// when pointed at, and is as it was while that answer has not come (or calls are not linked here). A friend Orbiters
@@ -3823,10 +3852,10 @@ mod tests {
         // Not on it, or nobody: greyed out, in the same place, and why.
         for names in [&["Pixel Fox"][..], &[]] {
             let f = shown(&with(linked(), true, names));
-            assert_eq!(f.social.call_no.as_deref(), Some("Friend 01 can't be called right now. Calls need N4N0 open and a verified VRChat link on both sides."));
+            assert_eq!(f.social.call_no.as_deref(), Some("Both of you need N4N0 open and a linked VRChat account."));
             let button = call(&f);
             assert_eq!(button.rect, unknown, "nothing in the head moves");
-            assert_eq!(super::super::caption(button.action, &f), Some(("Call".to_string(), "Friend 01 can't be called right now. Calls need N4N0 open and a verified VRChat link on both sides.".to_string())));
+            assert_eq!(super::super::caption(button.action, &f), Some(("Call".to_string(), "Both of you need N4N0 open and a linked VRChat account.".to_string())));
         }
         // Outside the Social sheet, Call (All tools) says what it always said.
         let elsewhere = Facts { sheet: Some(Sheet::All), ..shown(&with(linked(), true, &[])) };

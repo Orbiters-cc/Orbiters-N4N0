@@ -1078,6 +1078,9 @@ pub(crate) struct Running {
     pub left_mb: Option<u64>,
     #[serde(default)]
     pub limit_mb: Option<u64>,
+    /// Who held it then, where little was left.
+    #[serde(default)]
+    pub holders: Option<holders::Holders>,
     #[serde(default)]
     pub installed: Option<bool>,
     /// The consent the mark was made under ([`spool::State::generation`]): a mark of another is never reported (a mark of a
@@ -1118,6 +1121,9 @@ pub(crate) struct Run {
 }
 
 const RUNNING: &str = "service-running.json";
+#[cfg_attr(not(windows), allow(dead_code))]
+mod holders;
+pub use holders::programs_are;
 #[cfg(any(windows, target_os = "macos", test))]
 #[cfg_attr(not(windows), allow(dead_code))]
 mod around;
@@ -1145,6 +1151,7 @@ impl Run {
             memory_mb: None,
             left_mb: None,
             limit_mb: None,
+            holders: None,
             installed: None,
             generation: 0,
             error: None,
@@ -1174,6 +1181,7 @@ impl Run {
             memory_mb: None,
             left_mb: None,
             limit_mb: None,
+            holders: None,
             installed: ended::installed(),
             generation: state.generation,
             error: None,
@@ -1257,7 +1265,9 @@ pub(crate) fn beat_with(cell: &Mutex<Option<Run>>, now: i64, sample: impl FnOnce
     };
     mark.alive = now;
     mark.memory_mb = sample();
-    (mark.left_mb, mark.limit_mb) = ended::computer_mb().unzip();
+    let computer = ended::computer_mb();
+    (mark.left_mb, mark.limit_mb) = computer.unzip();
+    mark.holders = computer.and_then(|(left, limit)| holders::where_little_is_left(left, limit));
     let staged = dir.join(ALIVE);
     let written = serde_json::to_vec(&mark).is_ok_and(|bytes| std::fs::write(&staged, bytes).is_ok());
     before_publish();
@@ -1272,6 +1282,7 @@ pub(crate) fn beat_with(cell: &Mutex<Option<Run>>, now: i64, sample: impl FnOnce
         run.mark.alive = mark.alive;
         run.mark.memory_mb = mark.memory_mb;
         (run.mark.left_mb, run.mark.limit_mb) = (mark.left_mb, mark.limit_mb);
+        run.mark.holders = mark.holders;
     } else {
         let _ = std::fs::remove_file(&staged);
     }

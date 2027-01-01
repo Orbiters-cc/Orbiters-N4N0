@@ -48,8 +48,7 @@ pub(super) fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hov
         }
     }
     // Its buttons over it while it is pointed at (batch 1201 B): the picture dimmed behind them so that they read (its words over it stay bright), its badge under them.
-    // Share alone stands in the corner beside its badge, the picture as it is.
-    let acting = facts.gallery_pointed == Some(n) && tile_acts(facts, n).len() > 1;
+    let acting = facts.gallery_pointed == Some(n) && !tile_acts(facts, n).is_empty();
     if acting {
         orbiters_ui::paint::fill_convex(&clip, &points, |_| theme::alpha(theme::ink_950(), 0.42));
     }
@@ -61,13 +60,13 @@ pub(super) fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hov
         &orbiters_ui::paint::Gradient::vertical(rect, &[(0.0, Color32::TRANSPARENT), (0.5, Color32::TRANSPARENT), (0.72, theme::alpha(theme::ink_900(), 0.62)), (1.0, theme::alpha(theme::ink_950(), foot))]),
     );
     let room = rect.width() - 28.0;
-    let font = look::font(19.0, weight::BOLD);
-    paint_fit(&clip, pos2(rect.left() + 14.0, rect.bottom() - 37.0), Align2::LEFT_CENTER, &recent.title, font, room, look::label());
-    let font = look::font(15.0, weight::MEDIUM);
-    paint_fit(&clip, pos2(rect.left() + 14.0, rect.bottom() - 15.0), Align2::LEFT_CENTER, state, font, room, theme::fg_2());
+    // Its words end before Share, a little smaller where that saves them from being cut.
+    let words = tile_share(facts, n, rect).map_or(room, |share| share.left() - 10.0 - rect.left() - 14.0);
+    paint_fitted(&clip, pos2(rect.left() + 14.0, rect.bottom() - 37.0), Align2::LEFT_CENTER, &recent.title, 19.0, weight::BOLD, words, 16.0, look::label());
+    paint_fitted(&clip, pos2(rect.left() + 14.0, rect.bottom() - 15.0), Align2::LEFT_CENTER, state, 15.0, weight::MEDIUM, words, 13.0, theme::fg_2());
     let showing = tile_showing(facts, n);
     // On Only 3D a 3D mark on every tile says nothing (round 11's judges): it shows where kinds mix.
-    if facts.gallery_filter != GalleryFilter::Captures && badge_shows(rect, facts, n) {
+    if facts.gallery_filter != GalleryFilter::Captures && !acting {
     // In one gallery with VRChat's pictures, every tile says what it is in the same place (round 8's judges: only some had a badge, so the rest had to be guessed).
     let (glyph, tint) = match recent.kind {
         RecentKind::Capture => (icons::CUBE, look::accent()),
@@ -75,8 +74,8 @@ pub(super) fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hov
         RecentKind::Picture => (icons::IMAGE, theme::fg_2()),
         RecentKind::Video => (icons::PLAY, theme::fg_2()),
     };
-    let galley = cached_galley(&clip, kind_word(recent.kind), &badge_font(), Color32::WHITE);
-    let badge = Rect::from_min_size(rect.min + vec2(BADGE_IN, BADGE_IN), vec2(galley.size().x + BADGE_MORE, 32.0));
+    let galley = cached_galley(&clip, kind_word(recent.kind), &look::font(16.0, weight::BOLD), Color32::WHITE);
+    let badge = Rect::from_min_size(rect.min + vec2(10.0, 10.0), vec2(galley.size().x + 48.0, 32.0));
     clip.tile_filled(badge, look::radius(16.0), theme::alpha(theme::ink_900(), 0.94));
     widgets::icon(&clip, badge.min + vec2(21.0, 16.0), glyph, 19.0, tint);
     let pos = Align2::LEFT_CENTER.anchor_size(badge.min + vec2(36.0, 16.0), galley.size()).min;
@@ -106,14 +105,7 @@ pub(super) fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hov
     }
 }
 
-/// A tile's badge: how far in its corner it lies, what it takes besides its word, and that word.
-pub(super) const BADGE_IN: f32 = 10.0;
-pub(super) const BADGE_MORE: f32 = 48.0;
-
-pub(super) fn badge_font() -> FontId {
-    look::font(16.0, weight::BOLD)
-}
-
+/// The word on a tile's badge.
 pub(super) fn kind_word(kind: RecentKind) -> &'static str {
     match kind {
         RecentKind::Capture => "3D",
@@ -121,18 +113,6 @@ pub(super) fn kind_word(kind: RecentKind) -> &'static str {
         RecentKind::NoView => tr_ctx("a kind of picture", "Recording"),
         RecentKind::Picture => tr_ctx("a kind of picture", "Photo"),
         RecentKind::Video => tr_ctx("a kind of picture", "Video"),
-    }
-}
-
-/// Whether tile `n` at `rect` says what it is in its corner: not under its buttons, and not where Share alone has no room beside that word (a recording's in
-/// some languages).
-pub(super) fn badge_shows(rect: Rect, facts: &Facts, n: usize) -> bool {
-    if facts.gallery_pointed != Some(n) {
-        return true;
-    }
-    match (tile_acts(facts, n).len(), facts.recent.get(n)) {
-        (1, Some(recent)) => rect.left() + BADGE_IN + BADGE_MORE + measure(kind_word(recent.kind), &badge_font()) + 6.0 <= tile_act_rects(rect, 1)[0].left(),
-        (acts, _) => acts == 0,
     }
 }
 
@@ -177,8 +157,47 @@ pub(super) fn share_why(facts: &Facts, n: usize) -> &'static str {
     }
 }
 
-/// The buttons on tile `n` while it is pointed at: Share on all that can be shared, in a headset and on a screen (owner, batch 1332). In a headset also how a
-/// 3D picture shows (on a screen it turns on the sheet), Hide only on the one showing; on a recording with no 3D yet, what makes it (batch 1235).
+const SHARE_HIGH: f32 = 44.0;
+/// The widest word Share has room for on a tile: a longer one (Portuguese, Russian, Polish) would take the title's, and its sign stands alone.
+const SHARE_WORD: f32 = 76.0;
+
+fn share_font() -> FontId {
+    look::font(15.0, weight::BOLD)
+}
+
+/// Share on tile `n` (`tile`, its place on the page): always there on all that can be shared, in a headset and on a screen (owner, batch 1332), in the same
+/// place whether the tile is pointed at or not. At the right of the tile's foot, beside its words: its other buttons come over them. 44 units of the page are
+/// 29 mm in a headset at VRChat's menu's own size, for a laser and for a fingertip.
+pub(super) fn tile_share(facts: &Facts, n: usize, tile: Rect) -> Option<Rect> {
+    if facts.social_picking || !facts.recent.get(n).is_some_and(|r| can_share(r.kind)) {
+        return None;
+    }
+    let word = measure(tr("Share"), &share_font());
+    let wide = if word <= SHARE_WORD { word + 54.0 } else { SHARE_HIGH };
+    Some(Rect::from_min_size(pos2(tile.right() - 10.0 - wide, tile.bottom() - 10.0 - SHARE_HIGH), vec2(wide, SHARE_HIGH)))
+}
+
+/// [`tile_share`] as it is drawn: the word and the sign of the opened picture's Share, quiet on every tile, in the accent under the pointer.
+fn draw_tile_share(p: &Painter, rect: Rect, hovered: bool, pressed: bool) {
+    let (fill, ink) = match (hovered, pressed) {
+        (_, true) => (theme::mix(look::accent(), Color32::BLACK, 0.2), look::on_accent()),
+        (true, _) => (look::accent(), look::on_accent()),
+        _ => (look::tile_hover(), look::label()),
+    };
+    p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
+    if rect.width() <= SHARE_HIGH + 1.0 {
+        widgets::icon(p, rect.center(), icons::PAPER_PLANE_TILT, 21.0, ink);
+        return;
+    }
+    let galley = cached_galley(p, tr("Share"), &share_font(), ink);
+    let left = rect.center().x - (galley.size().x + 26.0) / 2.0;
+    widgets::icon(p, pos2(left + 9.0, rect.center().y), icons::PAPER_PLANE_TILT, 19.0, ink);
+    let pos = Align2::LEFT_CENTER.anchor_size(pos2(left + 26.0, rect.center().y), galley.size()).min;
+    p.galley(pos, galley, ink);
+}
+
+/// The buttons that come on tile `n` while it is pointed at, besides its [`tile_share`]: in a headset how a 3D picture shows (on a screen it turns on the
+/// sheet), Hide only on the one showing; on a recording with no 3D yet, what makes it (batch 1235).
 pub fn tile_acts(facts: &Facts, n: usize) -> Vec<TileAct> {
     let Some(recent) = facts.recent.get(n) else { return Vec::new() };
     let mut acts = match recent.kind {
@@ -190,9 +209,6 @@ pub fn tile_acts(facts: &Facts, n: usize) -> Vec<TileAct> {
         }
         _ => Vec::new(),
     };
-    if can_share(recent.kind) {
-        acts.push(TileAct::Share);
-    }
     if !facts.desktop && recent.kind == RecentKind::NoView {
         acts.extend(making(facts, n).map(|_| TileAct::Make(Make::Stop)));
     }
@@ -203,7 +219,7 @@ pub fn tile_acts(facts: &Facts, n: usize) -> Vec<TileAct> {
 }
 
 /// Where a tile's buttons lie over it (`rect`, its place on the page): two a row over its picture, above its words, each a laser's size;
-/// on a tile too low for them, one row of round buttons whose names the caption gives. One alone lies in the right corner, beside the tile's badge.
+/// on a tile too low for them, one row of round buttons whose names the caption gives.
 pub fn tile_act_rects(rect: Rect, count: usize) -> Vec<Rect> {
     const PAD: f32 = 12.0;
     const GAP: f32 = 8.0;
@@ -213,9 +229,6 @@ pub fn tile_act_rects(rect: Rect, count: usize) -> Vec<Rect> {
     let rows = count.div_ceil(2);
     if rect.height() - WORDS - PAD >= rows as f32 * HIGH + (rows.saturating_sub(1)) as f32 * GAP {
         let wide = (rect.width() - PAD * 2.0 - GAP) / 2.0;
-        if count == 1 {
-            return vec![Rect::from_min_size(pos2(rect.right() - PAD - wide, rect.top() + PAD), vec2(wide, HIGH))];
-        }
         return (0..count)
             .map(|i| {
                 let (row, column) = (i / 2, i % 2);
@@ -237,7 +250,7 @@ pub(super) fn tile_act_words(act: TileAct, facts: &Facts) -> std::borrow::Cow<'s
         // Its own key: a tile's button is narrow, the Worlds page has room for the whole words.
         TileAct::Around => tr_ctx("tile", "Around me"),
         TileAct::Small => tr("Small view"),
-        TileAct::Share => tr(share_sheet::SHARE_TO),
+        TileAct::Share => tr("Share"),
         TileAct::Hide => tr("Hide"),
         TileAct::Make(Make::Now) => tr("Make 3D"),
         TileAct::Make(Make::AfterVr) => tr("After VR"),
@@ -250,6 +263,13 @@ pub(super) fn tile_act_words(act: TileAct, facts: &Facts) -> std::borrow::Cow<'s
 /// pointed one lighter; Hide in its own quiet colour. Round, with its icon alone, where the tile is low.
 pub(super) fn draw_tile_act(p: &Painter, rect: Rect, n: usize, act: TileAct, facts: &Facts, hovered: bool, pressed: bool) {
     let clip = p.with_clip_rect(Rect::from_min_max(pos2(0.0, GALLERY_TOP), pos2(1024.0, 576.0)));
+    if act == TileAct::Share {
+        // `rect` is the part of it in view.
+        if let Some(whole) = tiles_on_page(facts).find(|t| t.0 == n).and_then(|(_, tile)| tile_share(facts, n, tile)) {
+            draw_tile_share(&clip, whole, hovered, pressed);
+        }
+        return;
+    }
     let showing = tile_showing(facts, n);
     let later = facts.recent_later.contains(&n);
     let away = facts.recent_away.contains(&n);
@@ -275,7 +295,7 @@ pub(super) fn draw_tile_act(p: &Painter, rect: Rect, n: usize, act: TileAct, fac
     let glyph = match act {
         TileAct::Around => icons::CUBE,
         TileAct::Small => icons::HAND_GRABBING,
-        TileAct::Share => icons::USERS,
+        TileAct::Share => icons::PAPER_PLANE_TILT,
         TileAct::Hide => icons::EYE_SLASH,
         TileAct::Make(make) => share_sheet::make_glyph(make),
     };

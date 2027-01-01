@@ -915,7 +915,7 @@ pub fn scrolls_with_a_drag(sheet: Sheet, look: &Look) -> bool {
                 | Look::SocialPlayDismiss(_)
         ))
         || matches!(sheet, Sheet::Pictures | Sheet::Instances | Sheet::Results | Sheet::VideoHistory | Sheet::AvatarGun | Sheet::PublicAvatars | Sheet::FreeSpace)
-        && matches!(look, Look::Capture(_) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::VideoPlay(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::HistoryPlay(_) | Look::AvatarGunTile(_) | Look::PublicAvatarTile(_) | Look::FreeSpaceRow(_) | Look::FreeSpaceCapturesToggle | Look::FreeSpaceAge(_) | Look::FreeSpaceCapture(_) | Look::FreeSpaceFolder(_))
+        && matches!(look, Look::Capture(_) | Look::TileAct(_, TileAct::Share) | Look::Visit(_) | Look::Chip { .. } | Look::VisitStar(_) | Look::Video(_) | Look::VideoDrop | Look::VideoCopy(_) | Look::VideoPlay(_) | Look::HistoryRow(_) | Look::HistoryCopy(_) | Look::HistoryDrop(_) | Look::HistoryPlay(_) | Look::AvatarGunTile(_) | Look::PublicAvatarTile(_) | Look::FreeSpaceRow(_) | Look::FreeSpaceCapturesToggle | Look::FreeSpaceAge(_) | Look::FreeSpaceCapture(_) | Look::FreeSpaceFolder(_))
 }
 
 /// Where what plays's timeline lies on its panel, tall enough for a laser to find.
@@ -1418,7 +1418,7 @@ fn sheet_how(facts: &Facts) -> Option<String> {
         // A capture open in 3D: how to look around it, which is all there is to say while it fills the sheet.
         Sheet::Pictures if facts.opened.is_some() && facts.clip.is_some() => tr("Press the picture to pause or play. Back returns to Media.").to_string(),
         Sheet::Pictures if facts.opened.is_some_and(|n| turns_on_the_sheet(facts, n)) => how_to_look(facts, facts.opened?)?.to_string(),
-        Sheet::Pictures => tr("Press a picture to open it. Point at it for its buttons.").to_string(),
+        Sheet::Pictures => tr("Press a picture to open it, or its Share to send it to friends.").to_string(),
         Sheet::Instances => tr("Press a time to be invited back to that visit.").to_string(),
         Sheet::Results => tr("Drop in world puts a card there that anyone can take.").to_string(),
         Sheet::VideoHistory => tr("Press a video to copy its link, for the world's player.").to_string(),

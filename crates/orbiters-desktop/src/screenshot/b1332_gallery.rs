@@ -1,5 +1,5 @@
-//! Batch 1332, after the owner's round in the headset. `--only b1332-gallery`: the menus' gallery with several pictures of one world, each on its own, and Share on a
-//! photo, a 3D picture and a recording, pointed at and opened, in a headset (`b1332-gallery-headset-*`) and on a screen (`b1332-gallery-screen-*`), and the longest words.
+//! Batch 1332, after the owner's round in the headset. `--only b1332-gallery`: the menus' gallery with several pictures of one world, each on its own, and Share on every
+//! tile but a video's: at rest, scrolled, pointed at on a photo, a 3D picture and a recording, and on the opened ones, in a headset (`b1332-gallery-headset-*`) and on a screen (`b1332-gallery-screen-*`), and the longest words.
 //! `--only b1332-free-space`: Free space as a widget of All tools, in one cell and in two, with an amount and with nothing to free, pointed at, in a headset and on a
 //! screen; All tools as it comes and a page with nothing of it over its corner; its page; and the list to add from.
 //! Made-up names and stand-in pictures only.
@@ -16,7 +16,7 @@ fn gallery() -> Gallery {
         ("Sky Dream", RecentKind::Picture, "2 min"),
         ("Sky Dream", RecentKind::Capture, "4 min"),
         ("Sky Dream", RecentKind::NoView, "9 min"),
-        ("After The Rain", RecentKind::Picture, "1 h"),
+        ("After The Rain, Before The Long Night", RecentKind::Picture, "1 h"),
         ("Sky Dream", RecentKind::Picture, "3 h"),
         ("Palm Bay", RecentKind::Video, "5 h"),
         ("After The Rain", RecentKind::Capture, "1 d"),
@@ -40,6 +40,7 @@ pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
         let all = Facts { desktop, vr_close: !desktop, n4n0: true, recent: gallery(), sheet: Some(Sheet::Pictures), sheet_title: "Media".into(), ..Default::default() };
         let at = |n: usize| Facts { gallery_pointed: Some(n), ..all.clone() };
         page(&format!("b1332-gallery-{on}-all"), &all, None)?;
+        page(&format!("b1332-gallery-{on}-scrolled"), &Facts { gallery_scroll: 30.0, ..all.clone() }, None)?;
         page(&format!("b1332-gallery-{on}-photo"), &at(0), Some(Action::Tile(0, TileAct::Share)))?;
         page(&format!("b1332-gallery-{on}-3d"), &at(1), Some(Action::Tile(1, TileAct::Share)))?;
         page(&format!("b1332-gallery-{on}-recording"), &at(2), Some(Action::Tile(2, TileAct::Share)))?;

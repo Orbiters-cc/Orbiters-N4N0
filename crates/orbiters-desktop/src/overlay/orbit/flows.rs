@@ -1076,10 +1076,10 @@ fn every_picture_of_a_world_is_its_own_tile_and_goes_to_friends() {
         person.turns(2);
         let keys: Vec<String> = person.panels.recents.loaded.iter().map(|r| r.key.to_string_lossy().into_owned()).collect();
         for n in 0..2 {
-            // The pointer comes on the tile: its button is there.
-            let (at, tile) = person.panels.all().enumerate().find_map(|(i, p)| p.items.iter().find(|it| it.action == Action::Capture(n)).map(|it| (i, it.rect))).expect("its tile");
-            person.panels.hover(Some((at, tile.center())));
+            // Its button is there with nothing pointed at.
+            person.panels.hover(None);
             person.turns(2);
+            assert!(person.panels.facts.gallery_pointed.is_none() && person.find(Action::Tile(n, super::panels::TileAct::Share)).is_some(), "desktop={desktop}: tile {n} has its Share");
             person.press(Action::Tile(n, super::panels::TileAct::Share));
             person.turns(2);
             let menu = &person.panels.stage.host.menu;

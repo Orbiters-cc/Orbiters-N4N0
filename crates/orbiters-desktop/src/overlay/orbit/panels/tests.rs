@@ -408,7 +408,9 @@ fn all_tools_offers_only_what_can_work_here() {
             let scrolls = matches!(a.look, Look::Capture(_));
             assert!(a.rect.left() >= 0.0 && a.rect.right() <= 1024.0 && a.rect.top() >= 0.0 && (scrolls || a.rect.bottom() <= 576.0), "{:?}", a.rect);
             for b in &list[i + 1..] {
-                assert!(!a.rect.intersects(b.rect), "{:?} {:?}", a.look, b.look);
+                // Share lies on its own picture's tile (batch 1332).
+                let its_share = matches!((a.look, b.look), (Look::Capture(n), Look::TileAct(m, TileAct::Share)) if n == m) && a.rect.contains_rect(b.rect);
+                assert!(its_share || !a.rect.intersects(b.rect), "{:?} {:?}", a.look, b.look);
             }
         }
     }
@@ -785,21 +787,22 @@ fn all_tools_shows_what_matters_most_largest() {
 /// Batch 1201 B (Enzo: "when hovering a 3D picture thumbnail, show buttons 'Around me', 'small view', 'Share to ..' and when it's showing,
 /// 'Hide'. Also, when one is showing make it obvious which one it is by showing it selected"): in a headset, the tile a laser is on gets
 /// its buttons over it, whole inside it and in view, each pressed before the tile under it; Hide only on the one showing, which is lit
-/// as the one whatever its path's slashes. Share on every picture, in a headset and on a screen (owner, batch 1332), but on a video, which Orbiters does not take.
+/// as the one whatever its path's slashes. Share is there before that and stays where it is ([`every_tile_has_its_share_pointed_at_or_not`]).
 #[test]
 fn a_3d_picture_s_tile_gets_its_buttons_under_the_laser_and_the_one_showing_is_lit() {
     let base = Facts { sheet: Some(Sheet::Pictures), desktop: false, ..facts() };
     let tile_rect = |f: &Facts, n: usize| sheet_items(Sheet::Pictures, f).into_iter().find(|i| i.action == Action::Capture(n)).unwrap().rect;
     let acts_on = |f: &Facts, n: usize| sheet_items(Sheet::Pictures, f).into_iter().filter_map(|i| match i.action { Action::Tile(m, act) if m == n => Some((act, i.rect)), _ => None }).collect::<Vec<_>>();
-    // Nothing pointed: no buttons.
-    assert!(acts_on(&base, 0).is_empty());
+    // Nothing pointed: Share alone.
+    assert_eq!(acts_on(&base, 0).iter().map(|a| a.0).collect::<Vec<_>>(), [TileAct::Share]);
     // The laser on tile 1, found from where it is on the page.
     let tile = tile_rect(&base, 1);
     assert_eq!(gallery_tile_at(&base, tile.center()), Some(1));
     assert_eq!(gallery_tile_at(&base, pos2(tile.center().x, GALLERY_TOP - 4.0)), None, "the toolbar is not a tile");
     let pointed = Facts { gallery_pointed: Some(1), ..base.clone() };
     let acts = acts_on(&pointed, 1);
-    assert_eq!(acts.iter().map(|a| a.0).collect::<Vec<_>>(), [TileAct::Around, TileAct::Small, TileAct::Share]);
+    assert_eq!(acts.iter().map(|a| a.0).collect::<Vec<_>>(), [TileAct::Share, TileAct::Around, TileAct::Small]);
+    assert_eq!(acts[0].1, acts_on(&base, 1)[0].1, "Share stays where it was");
     let items = sheet_items(Sheet::Pictures, &pointed);
     for (act, rect) in &acts {
         assert!(tile.contains_rect(*rect) && rect.top() >= GALLERY_TOP, "{act:?} {rect:?} in {tile:?}");
@@ -808,7 +811,7 @@ fn a_3d_picture_s_tile_gets_its_buttons_under_the_laser_and_the_one_showing_is_l
         assert!(caption(Action::Tile(1, *act), &pointed).is_some_and(|c| c.0.contains("World 1")));
     }
     // Its words stay clear of the buttons.
-    assert!(acts.iter().all(|(_, r)| r.bottom() <= tile.bottom() - 52.0));
+    assert!(acts.iter().skip(1).all(|(_, r)| r.bottom() <= acts[0].1.top()));
     // Showing (its folder written the other way): lit, and Hide on it.
     assert!(!tile_showing(&pointed, 1));
     let showing = Facts { view_dir: Some(PathBuf::from("s1")), view_small: true, view_showing: true, ..pointed.clone() };
@@ -817,22 +820,7 @@ fn a_3d_picture_s_tile_gets_its_buttons_under_the_laser_and_the_one_showing_is_l
     let deep = Facts { recent: [Recent { dir: PathBuf::from("C:/Sessions/s1"), ..Default::default() }].into_iter().collect(), gallery_pointed: Some(0), view_dir: Some(PathBuf::from("C:\\Sessions\\s1")), ..base.clone() };
     assert!(tile_showing(&deep, 0), "the same folder with the other slashes");
     // On a screen Share alone (a capture turns on the sheet there).
-    let screen = Facts { desktop: true, ..pointed.clone() };
-    let share = acts_on(&screen, 1);
-    assert_eq!(share.iter().map(|a| a.0).collect::<Vec<_>>(), [TileAct::Share]);
-    assert!(tile.contains_rect(share[0].1) && share[0].1.height() >= 44.0 && share[0].1.bottom() <= tile.bottom() - 52.0);
-    // Beside its badge, in every language: a word too long for that is away while the picture is pointed at.
-    for language in orbiters_i18n::Language::ALL {
-        orbiters_i18n::in_language(language, || {
-            for kind in [RecentKind::Capture, RecentKind::NoView, RecentKind::Picture] {
-                let f = Facts { recent: [Recent { kind, ..Default::default() }].into_iter().collect(), gallery_pointed: Some(0), ..screen.clone() };
-                let badge = tile.left() + BADGE_IN + BADGE_MORE + measure(kind_word(kind), &badge_font());
-                assert_eq!(badge_shows(tile, &f, 0), badge + 6.0 <= share[0].1.left(), "{language:?} {kind:?}: the badge ends at {badge}, Share begins at {}", share[0].1.left());
-                assert!(kind == RecentKind::NoView || badge_shows(tile, &f, 0), "{language:?} {kind:?}");
-                assert!(badge_shows(tile, &Facts { gallery_pointed: None, ..f }, 0));
-            }
-        });
-    }
+    assert_eq!(acts_on(&Facts { desktop: true, ..pointed.clone() }, 1), [acts[0]]);
     let one_of = |kind| Facts { recent: [Recent { dir: PathBuf::from("x"), kind, ..Default::default() }].into_iter().collect(), gallery_pointed: Some(0), ..base.clone() };
     for desktop in [false, true] {
         let on = |kind| acts_on(&Facts { desktop, ..one_of(kind) }, 0).into_iter().map(|a| a.0).collect::<Vec<_>>();
@@ -844,8 +832,8 @@ fn a_3d_picture_s_tile_gets_its_buttons_under_the_laser_and_the_one_showing_is_l
     // A recording with no 3D yet: what makes it, now or once they leave VR, and what stops it once it is asked for (batch 1235).
     let recording = one_of(RecentKind::NoView);
     let make = |f: &Facts| acts_on(f, 0).into_iter().map(|a| a.0).collect::<Vec<_>>();
-    assert_eq!(make(&recording), [TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr), TileAct::Share]);
-    assert_eq!(make(&Facts { recent_making: vec![(0, Some(0.42))], ..recording.clone() }), [TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr), TileAct::Share, TileAct::Make(Make::Stop)]);
+    assert_eq!(make(&recording), [TileAct::Share, TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr)]);
+    assert_eq!(make(&Facts { recent_making: vec![(0, Some(0.42))], ..recording.clone() }), [TileAct::Share, TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr), TileAct::Make(Make::Stop)]);
     assert_eq!(make(&Facts { desktop: true, ..recording.clone() }), [TileAct::Share], "on a screen the window makes it");
     let costs = |make| caption(Action::Tile(0, TileAct::Make(make)), &recording).unwrap().1;
     assert!(costs(Make::Now).contains("graphics card") && costs(Make::AfterVr).contains("costs your game nothing"));
@@ -856,6 +844,55 @@ fn a_3d_picture_s_tile_gets_its_buttons_under_the_laser_and_the_one_showing_is_l
     let low = Rect::from_min_size(pos2(0.0, 100.0), vec2(300.0, 110.0));
     let rects = tile_act_rects(low, 4);
     assert!(rects.iter().all(|r| low.contains_rect(*r) && r.width() == r.height()));
+}
+
+/// Owner, batch 1332: the gallery's pictures HAVE their Share, on every tile that can go to friends and not only on the one pointed at, in a headset and on a
+/// screen. At least 2 cm each way there (a unit of the page is 0.66 mm at VRChat's menu's own size), its word whole in every language or its sign alone, clear of
+/// the tile's words and of its other buttons, in one place whatever is pointed at, scrolling with its tile.
+#[test]
+fn every_tile_has_its_share_pointed_at_or_not() {
+    let kinds = [RecentKind::Capture, RecentKind::NoView, RecentKind::Picture, RecentKind::Video, RecentKind::Picture, RecentKind::Capture, RecentKind::NoView];
+    let base = Facts { sheet: Some(Sheet::Pictures), recent: kinds.iter().enumerate().map(|(i, kind)| Recent { dir: PathBuf::from(format!("s{i}")), title: format!("World {i}"), kind: *kind, ..Default::default() }).collect(), ..facts() };
+    let shares = |f: &Facts| sheet_items(Sheet::Pictures, f).into_iter().filter_map(|i| if let Action::Tile(n, TileAct::Share) = i.action { Some((n, i.rect)) } else { None }).collect::<Vec<_>>();
+    const UNIT_MM: f32 = 704.0 / 1024.0 * 0.962;
+    let mut with_word = 0;
+    for desktop in [false, true] {
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let f = Facts { desktop, ..base.clone() };
+                let at_rest = shares(&f);
+                // The seventh tile's is under the page's foot.
+                assert_eq!(at_rest.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1, 2, 4, 5], "{language:?}");
+                for &(n, share) in &at_rest {
+                    let tile = tiles_on_page(&f).find(|t| t.0 == n).unwrap().1;
+                    assert!(tile.contains_rect(share) && share.width().min(share.height()) * UNIT_MM >= 20.0, "{language:?}: {share:?} in {tile:?}");
+                    let word = measure(tr("Share"), &look::font(15.0, weight::BOLD));
+                    assert!((share.width() - share.height()).abs() < 1.0 || share.width() >= word + 26.0 + 20.0, "{language:?}: the word is {word}, its button {}", share.width());
+                    assert!(share.left() - tile.left() >= tile.width() / 2.0, "{language:?}: room for the world's name");
+                    let items = sheet_items(Sheet::Pictures, &f);
+                    assert_eq!(hit(&items, share.center()).map(|i| items[i].action), Some(Action::Tile(n, TileAct::Share)));
+                    with_word += usize::from(share.width() > share.height() + 1.0);
+                    // Pointed at, with everything that can come on it: Share where it was, and nothing on it.
+                    let pointed = Facts { gallery_pointed: Some(n), view_dir: Some(PathBuf::from(format!("s{n}"))), make_away: Some((9, "Studio PC".into())), recent_making: vec![(n, Some(0.4))], ..f.clone() };
+                    assert_eq!(shares(&pointed), at_rest, "{language:?}");
+                    for item in sheet_items(Sheet::Pictures, &pointed) {
+                        let other = matches!(item.action, Action::Tile(_, act) if act != TileAct::Share);
+                        assert!(!other || (tile.contains_rect(item.rect) && !item.rect.intersects(share)), "{language:?}: {:?} on Share", item.action);
+                    }
+                }
+            });
+        }
+    }
+    assert!(with_word > 0, "the word itself where it is short");
+    // Half under the page's foot or under the toolbar, the part in view is pressed: it comes and goes with its tile.
+    let tile = gallery_rects(&base).0[6];
+    let foot = Facts { gallery_scroll: GALLERY_TOP + tile.bottom() - 10.0 - 22.0 - 576.0, ..base.clone() };
+    assert!(shares(&foot).iter().any(|(n, r)| *n == 6 && (r.height() - 22.0).abs() < 0.5 && r.bottom() == 576.0), "{:?}", shares(&foot));
+    let top = Facts { gallery_scroll: gallery_rects(&base).0[0].bottom() - 10.0 - 22.0, ..base.clone() };
+    assert!(shares(&top).iter().any(|(n, r)| *n == 0 && (r.height() - 22.0).abs() < 0.5 && r.top() == GALLERY_TOP), "{:?}", shares(&top));
+    // A drag that starts on it scrolls, as on its tile; while one is picked to be sent from Social, a press picks it.
+    assert!(scrolls_with_a_drag(Sheet::Pictures, &Look::TileAct(0, TileAct::Share)));
+    assert!(shares(&Facts { social_picking: true, ..base }).is_empty());
 }
 
 #[test]

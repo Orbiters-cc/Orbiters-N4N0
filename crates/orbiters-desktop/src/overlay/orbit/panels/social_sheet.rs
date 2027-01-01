@@ -58,6 +58,8 @@ const PLAY_BTN_H: f32 = 40.0;
 const PLAY_BTN_W: f32 = 244.0;
 /// The list's foot: friends still being read, nobody found, signed out.
 const FOOT_H: f32 = 64.0;
+/// The most lines the words in place of an empty list take: nothing is under them, so they are never cut short (batch 1332: German was).
+const FOOT_ROWS: usize = 6;
 /// The rows a turn hands to the painter: the ones within this much of the view, the view taken by steps of [`WINDOW_STEP`] (so the
 /// facts change once a step while scrolling, not every pixel).
 const WINDOW_MARGIN: f32 = 640.0;
@@ -2447,7 +2449,7 @@ pub fn draw_page(p: &Painter, facts: &Facts) {
         }
         let mut job = egui::text::LayoutJob::simple(words, look::font(14.5, weight::MEDIUM), look::muted(), LIST_X + LIST_W - 8.0 - x);
         job.halign = egui::Align::LEFT;
-        job.wrap.max_rows = 3;
+        job.wrap.max_rows = FOOT_ROWS;
         list.galley(pos2(x, y), p.layout_job(job), look::muted());
     }
     // The head: face, name, where they are.
@@ -3788,6 +3790,20 @@ mod tests {
             let _ = moved.apply(&mut text, 64, false, &orbiters_n4n0_core::menu::KeyInput::Left, || None, |_| {});
         }
         assert!(starts_a_sentence(&text, moved));
+    }
+
+    /// Batch 1332: why the list with "has N4N0" is empty was cut after three lines in German. (A line keeps a third of its width free at most.)
+    #[test]
+    fn why_the_list_is_empty_is_whole_in_every_language() {
+        let room = (LIST_W - 16.0) * 0.66 * FOOT_ROWS as f32;
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                for words in [crate::with_n4n0::LIST_CODES_OFF, crate::with_n4n0::LIST_UNVERIFIED, crate::with_n4n0::LIST_NONE_VERIFIED] {
+                    let wide = super::super::measure(tr(words), &look::font(14.5, weight::MEDIUM));
+                    assert!(wide <= room, "{language:?}: {wide:.0} of {room:.0}: {}", tr(words));
+                }
+            });
+        }
     }
 
     /// Batch 1331: it was cut with "…" in the band, in every language but one: a sentence short enough for its one line.

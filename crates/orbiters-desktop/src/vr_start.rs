@@ -298,8 +298,8 @@ fn describe(applied: Option<&core::Applied>, favourite: Option<&str>) -> String 
 }
 
 /// With SteamVR running and connected (`client`): the headset it uses added to N4N0's record, and the startup switches
-/// waiting told to it. Only observations and successful changes are sent back.
-pub fn on_steamvr(client: &orbiters_openvr::Client, vr: &VrStartSettings) -> (Option<HeadsetSeen>, Vec<Switch>) {
+/// waiting told to it. Only observations and successful changes are sent back. `run`: which run of SteamVR this is.
+pub fn on_steamvr(client: &orbiters_openvr::Client, run: u32, vr: &VrStartSettings) -> (Option<HeadsetSeen>, Vec<Switch>) {
     let mut headset = None;
     if client.device_class(0) == orbiters_openvr::DeviceClass::Hmd {
         // Prop_TrackingSystemName, Prop_ManufacturerName, Prop_ModelNumber, Prop_SerialNumber.
@@ -309,7 +309,7 @@ pub fn on_steamvr(client: &orbiters_openvr::Client, vr: &VrStartSettings) -> (Op
             headset = Some(seen);
         }
     }
-    (headset, on_steamvr_switches(client, vr).unwrap_or_default())
+    (headset, on_steamvr_switches(client, run, &vr.steamvr_pending))
 }
 
 pub fn steamvr_report(ctl: &Shared, headset: Option<HeadsetSeen>, told: &[Switch]) {
@@ -326,19 +326,77 @@ pub fn acknowledge(vr: &mut VrStartSettings, told: &[Switch]) {
     vr.steamvr_pending.retain(|pending| !told.contains(pending));
 }
 
-/// The switches SteamVR accepted. Failed requests stay pending.
-pub fn on_steamvr_switches(client: &orbiters_openvr::Client, vr: &VrStartSettings) -> Option<Vec<Switch>> {
-    let mut told = vr.steamvr_pending.clone();
-    told.retain(|switch| match client.set_application_auto_launch(&switch.key, switch.on) {
-        Ok(()) => true,
-        // VRApplicationError_UnknownApplication: uninstalled, nothing is left to turn off.
-        Err(104) if !switch.on => true,
-        Err(code) => {
-            log_warn!("VR play's tools: SteamVR did not change the start of {key} (error {code})", key = switch.key, code = code); // i18n: not shown (a log's line)
-            false
+/// `VRApplicationError_UnknownApplication`: SteamVR has no such application, or none yet. It takes our connection before it has read which ones
+/// there are: two seconds after its start it knew none.
+const UNKNOWN_APPLICATION: i32 = 104;
+/// A switch SteamVR did not take is told to it again after so long, then once more, and a last time.
+const TOLD_AGAIN: [std::time::Duration; 3] = [std::time::Duration::from_secs(5), std::time::Duration::from_secs(15), std::time::Duration::from_secs(30)];
+
+/// The switches told to a run of SteamVR that still wait, and when each is told again.
+#[derive(Default)]
+struct Telling {
+    run: u32,
+    asked: Vec<Asked>,
+}
+
+struct Asked {
+    switch: Switch,
+    tries: usize,
+    /// None: not again in this run. It waits for SteamVR's end, when its file is written ([`settle`]).
+    next: Option<std::time::Instant>,
+}
+
+static TELLING: Mutex<Telling> = Mutex::new(Telling { run: 0, asked: Vec::new() });
+
+impl Telling {
+    /// Whether one of the switches that wait is to be told now.
+    fn due(&mut self, run: u32, pending: &[Switch], now: std::time::Instant) -> bool {
+        if std::mem::replace(&mut self.run, run) != run {
+            self.asked.clear();
         }
-    });
-    (!told.is_empty()).then_some(told)
+        self.asked.retain(|a| pending.contains(&a.switch));
+        pending.iter().any(|s| self.asked.iter().find(|a| a.switch == *s).is_none_or(|a| a.next.is_some_and(|at| now >= at)))
+    }
+
+    /// Tells those that are due (`set`), and says which are settled. What failed is reported with the last try only.
+    fn tell(&mut self, run: u32, pending: &[Switch], now: std::time::Instant, set: impl Fn(&Switch) -> Result<(), i32>) -> Vec<Switch> {
+        let mut settled = Vec::new();
+        if !self.due(run, pending, now) {
+            return settled;
+        }
+        for switch in pending {
+            let at = self.asked.iter().position(|a| a.switch == *switch).unwrap_or_else(|| {
+                self.asked.push(Asked { switch: switch.clone(), tries: 0, next: Some(now) });
+                self.asked.len() - 1
+            });
+            let asked = &mut self.asked[at];
+            if asked.next.is_none_or(|at| now < at) {
+                continue;
+            }
+            let again = TOLD_AGAIN.get(asked.tries).copied();
+            asked.tries += 1;
+            // (One that was taken too, while it waits still: the word of that may have been lost.)
+            asked.next = again.map(|wait| now + wait);
+            match (set(switch), again) {
+                (Ok(()), _) => settled.push(switch.clone()),
+                // Uninstalled: nothing is left to turn off. (Not at once: one SteamVR has not read yet would start with it all the same.)
+                (Err(UNKNOWN_APPLICATION), None) if !switch.on => settled.push(switch.clone()),
+                (Err(code), Some(_)) => log_info!("VR play's tools: SteamVR did not change the start of {key} yet (error {code}); it is asked again", key = switch.key, code = code), // i18n: not shown (a log's line)
+                (Err(code), None) => log_warn!("VR play's tools: SteamVR did not change the start of {key} (error {code}), asked {tries} times", key = switch.key, code = code, tries = asked.tries), // i18n: not shown (a log's line)
+            }
+        }
+        settled
+    }
+}
+
+/// Whether a switch that waits is to be told to this run of SteamVR now: a new one, or one it did not take a while ago.
+pub fn switches_due(run: u32, pending: &[Switch]) -> bool {
+    TELLING.locked().due(run, pending, std::time::Instant::now())
+}
+
+/// Tells SteamVR the switches that are due; those it accepted. What it did not take stays pending.
+pub fn on_steamvr_switches(client: &orbiters_openvr::Client, run: u32, pending: &[Switch]) -> Vec<Switch> {
+    TELLING.locked().tell(run, pending, std::time::Instant::now(), |s| client.set_application_auto_launch(&s.key, s.on))
 }
 
 /// The headset SteamVR uses now, when it is not the favourite: what to tell the person (in their words), once per
@@ -494,6 +552,8 @@ enum Why {
     NotListed,
     /// SteamVR did not come up.
     NoSteamVr,
+    /// Windows starts it only as administrator, which needs the person's yes: neither SteamVR nor this app can.
+    AsAdmin,
     /// It was asked to start and is not running.
     NotRunning,
 }
@@ -505,8 +565,14 @@ impl Why {
             Why::Gone => "its program is gone", // i18n: not shown (the log)
             Why::NotListed => "SteamVR does not list it", // i18n: not shown (the log)
             Why::NoSteamVr => "SteamVR did not answer", // i18n: not shown (the log)
+            Why::AsAdmin => "Windows starts it only as administrator", // i18n: not shown (the log)
             Why::NotRunning => "it did not open", // i18n: not shown (the log)
         }
+    }
+
+    /// Nothing failed here: the person is told what it is, and no report is made of it.
+    fn is_no_failure(self) -> bool {
+        matches!(self, Why::Gone | Why::AsAdmin)
     }
 
     fn says(self, name: &str) -> String {
@@ -515,14 +581,51 @@ impl Why {
             Why::Gone => tr!("{name} (its program was not found)", name = name),
             Why::NotListed => tr!("{name} (SteamVR does not list it any more)", name = name),
             Why::NoSteamVr => tr!("{name} (SteamVR did not answer)", name = name),
+            Why::AsAdmin => tr!("{name} (it needs administrator rights: start it yourself)", name = name),
             Why::NotRunning => tr!("{name} (it did not open)", name = name),
         }
     }
 }
 
 /// How a program refused to start, for the person.
-fn why_not(path: &Path) -> Why {
-    if is_there(path) { Why::NotRunning } else { Why::Gone }
+fn why_not(path: &Path, e: &std::io::Error) -> Why {
+    /// `ERROR_ELEVATION_REQUIRED`.
+    const ELEVATION_REQUIRED: i32 = 740;
+    if !is_there(path) {
+        Why::Gone
+    } else if cfg!(windows) && e.raw_os_error() == Some(ELEVATION_REQUIRED) {
+        Why::AsAdmin
+    } else {
+        Why::NotRunning
+    }
+}
+
+/// What SteamVR and Windows said of a program that did not start, for the log ("it did not open" alone said neither).
+#[derive(Default)]
+struct Said {
+    /// SteamVR's `EVRApplicationError`; none: it does not list it, and was not asked.
+    steamvr: Option<i32>,
+    own: Option<std::io::Error>,
+}
+
+impl std::fmt::Display for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use orbiters_core::app_log::Plain as _;
+        match self.steamvr {
+            Some(code) => write!(f, "SteamVR: error {code}")?, // i18n: not shown (the log)
+            None => f.write_str("SteamVR does not list it")?, // i18n: not shown (the log)
+        }
+        match &self.own {
+            Some(e) => write!(f, "; its own program: {}", e.plain()), // i18n: not shown (the log)
+            None => Ok(()),
+        }
+    }
+}
+
+impl orbiters_core::app_log::Plain for Said {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
 }
 
 /// Right after VRChat's start was handed off (`desktop`: Play in Desktop): the programs due started, on a thread of their
@@ -574,8 +677,13 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
                         }
                     }
                     Err(e) => {
-                        log_warn!("VR play's tools: {name} did not start: {e}", name = name, e = e); // i18n: not shown (a log's line)
-                        failed.push(why_not(&path).says(&name));
+                        let why = why_not(&path, &e);
+                        if why.is_no_failure() {
+                            log_info!("VR play's tools: {name} did not start: {why} ({e})", name = name, why = orbiters_core::app_log::Word(why.word()), e = e); // i18n: not shown (a log's line)
+                        } else {
+                            log_warn!("VR play's tools: {name} did not start: {e}", name = name, e = e); // i18n: not shown (a log's line)
+                        }
+                        failed.push(why.says(&name));
                     }
                 }
             }
@@ -659,15 +767,21 @@ fn start_missing(
             continue;
         }
         let gone = app.binary.as_deref().is_some_and(|b| !b.is_file());
+        let mut said = Said::default();
         let started = if gone {
             Err(Why::Gone)
         } else {
             let refused = if *listed { ask(app).err() } else { Some(0) };
+            said.steamvr = refused.filter(|_| *listed);
             match (refused, &app.binary) {
                 (None, _) => Ok(()),
                 (Some(code), Some(binary)) => {
                     log_info!("VR play's tools: SteamVR did not start {name} (listed: {listed}, error {code}); its own program is", name = app.name, listed = listed, code = code); // i18n: not shown (a log's line)
-                    own(binary, &core::split_args(&app.arguments)).map_err(|_| Why::NotRunning)
+                    own(binary, &core::split_args(&app.arguments)).map_err(|e| {
+                        let why = why_not(binary, &e);
+                        said.own = Some(e);
+                        why
+                    })
                 }
                 (Some(_), None) => Err(if *listed { Why::NotRunning } else { Why::NotListed }),
             }
@@ -677,13 +791,13 @@ fn start_missing(
                 log_info!("VR play's tools: {name} asked to start: SteamVR had not started it", name = app.name); // i18n: not shown (a log's line)
                 asked.push(app);
             }
-            // Removed from the computer since it was ticked (59163): the person is told, and nothing failed here.
-            Err(why @ Why::Gone) => {
+            // Removed from the computer since it was ticked (59163), or Windows wants the person's yes for it: they are told, and nothing failed here.
+            Err(why) if why.is_no_failure() => {
                 log_info!("VR play's tools: {name} did not start: {why}", name = app.name, why = orbiters_core::app_log::Word(why.word())); // i18n: not shown (a log's line)
                 failed.push(why.says(&app.name));
             }
             Err(why) => {
-                log_warn!("VR play's tools: {name} did not start: {why}", name = app.name, why = orbiters_core::app_log::Word(why.word())); // i18n: not shown (a log's line)
+                log_warn!("VR play's tools: {name} did not start: {why} ({said})", name = app.name, why = orbiters_core::app_log::Word(why.word()), said = said); // i18n: not shown (a log's line)
                 failed.push(why.says(&app.name));
             }
         }
@@ -968,6 +1082,62 @@ mod tests {
         assert_eq!(*asked.borrow(), ["late", "refused", "steam-only"]);
         assert_eq!(*own.borrow(), [(here, vec!["--quiet".to_string(), "two words".to_string()])]);
         assert_eq!(failed, [Why::Gone.says("gone"), Why::NotRunning.says("steam-only")]);
+    }
+
+    /// SteamVR could not start a listed program (109), nor could this app, and nothing said why. What Windows said is in the report;
+    /// one it starts only as administrator is the person's to start, and they are told so.
+    #[test]
+    fn a_tool_neither_steamvr_nor_windows_starts_says_why() {
+        let here = std::env::current_exe().unwrap();
+        let due = [(steamvr_app("one", Some(&here), true), true)];
+        let with = |code: i32| start_missing(&due, |_| false, |_| Err(109), |_, _| Err(std::io::Error::from_raw_os_error(code)), |_| false);
+        assert_eq!(with(5), [Why::NotRunning.says("one")]);
+        let admin = why_not(&here, &std::io::Error::from_raw_os_error(740));
+        assert_eq!(admin, if cfg!(windows) { Why::AsAdmin } else { Why::NotRunning });
+        assert_eq!(with(740), [admin.says("one")]);
+        assert_eq!(why_not(Path::new("Z:/nowhere/gone.exe"), &std::io::Error::from_raw_os_error(740)), Why::Gone);
+        assert!(Why::AsAdmin.is_no_failure() && Why::Gone.is_no_failure() && !Why::NotRunning.is_no_failure() && !Why::NotListed.is_no_failure());
+        let said = Said { steamvr: Some(109), own: Some(std::io::Error::from_raw_os_error(5)) };
+        assert_eq!(said.to_string(), "SteamVR: error 109; its own program: PermissionDenied (os 5)");
+        assert_eq!(Said::default().to_string(), "SteamVR does not list it");
+    }
+
+    /// Two seconds after its start SteamVR knew none of its applications yet, and a switch was given up for as long as it ran. It is
+    /// told again a few times, each in its own time; only then it counts as failed, and one that is to be off as uninstalled.
+    #[test]
+    fn a_switch_steamvr_does_not_know_yet_is_told_again_a_few_times() {
+        use std::cell::{Cell, RefCell};
+        let pending = core::with_switch(&core::with_switch(&core::with_switch(&[], "on", true), "off", false), "known", true);
+        let (began, known, asked) = (std::time::Instant::now(), Cell::new(false), RefCell::new(Vec::<String>::new()));
+        let set = |s: &Switch| {
+            asked.borrow_mut().push(s.key.clone());
+            if known.get() || s.key == "known" { Ok(()) } else { Err(UNKNOWN_APPLICATION) }
+        };
+        let at = |s: u64| began + std::time::Duration::from_secs(s);
+        let keys = |told: Vec<Switch>| told.into_iter().map(|s| s.key).collect::<Vec<_>>();
+        let mut t = Telling::default();
+        assert!(t.due(1, &pending, at(0)) && !t.due(1, &[], at(0)));
+        assert_eq!(keys(t.tell(1, &pending, at(0), set)), ["known"], "one that is off is not taken for uninstalled yet");
+        let left: Vec<Switch> = pending.iter().filter(|s| s.key != "known").cloned().collect();
+        // Not at every turn of the loop, also while the one taken is still on its way to the settings.
+        assert!(!t.due(1, &pending, at(4)) && !t.due(1, &left, at(4)) && t.tell(1, &left, at(4), set).is_empty());
+        asked.borrow_mut().clear();
+        // It knows them by now.
+        known.set(true);
+        assert!(t.due(1, &left, at(5)));
+        assert_eq!(keys(t.tell(1, &left, at(5), set)), ["on", "off"]);
+        assert_eq!(*asked.borrow(), ["on", "off"]);
+        // It never does: four times in all, then no more in this run, and once again in the next.
+        known.set(false);
+        asked.borrow_mut().clear();
+        let mut t = Telling::default();
+        let told: Vec<Vec<String>> = (0..600).map(|s| keys(t.tell(1, &left, at(s), set))).filter(|k| !k.is_empty()).collect();
+        assert_eq!(told, [["off"]], "nothing is left to turn off of one that is not there");
+        assert_eq!(asked.borrow().iter().filter(|k| *k == "on").count(), 1 + TOLD_AGAIN.len());
+        assert!(!t.due(1, &left, at(9999)) && t.due(2, &left, at(9999)));
+        // Chosen anew it is asked at once.
+        let other = core::with_switch(&left, "on", false);
+        assert!(!t.tell(2, &left, at(10_000), set).iter().any(|s| s.key == "on") && t.due(2, &other, at(10_001)));
     }
 
     /// Play in VR leaves what the person closed since SteamVR started, and what they do not have ticked.

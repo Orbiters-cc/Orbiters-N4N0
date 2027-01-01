@@ -399,7 +399,7 @@ impl Service {
             return;
         }
         let Some(session) = crate::steamvr_start::ready_session() else { return };
-        if (*self.steamvr_start_seen.locked() == Some(session) && !snap.settings.startup.steamvr_pending && snap.settings.vr_start.steamvr_pending.is_empty())
+        if (*self.steamvr_start_seen.locked() == Some(session) && !snap.settings.startup.steamvr_pending && !crate::vr_start::switches_due(session.0, &snap.settings.vr_start.steamvr_pending))
             || Some(session.0) != snap.steamvr.pid {
             return;
         }
@@ -415,7 +415,7 @@ impl Service {
             self.ctl.update_settings(|s| s.startup = startup);
         }
         // The headset SteamVR uses, recorded; SteamVR's startup switches chosen while it ran, told (batch 1216).
-        let (headset, told) = crate::vr_start::on_steamvr(&client, &snap.settings.vr_start);
+        let (headset, told) = crate::vr_start::on_steamvr(&client, session.0, &snap.settings.vr_start);
         if headset.is_some() || !told.is_empty() {
             crate::vr_start::steamvr_report(&self.ctl, headset, &told);
         }

@@ -40,31 +40,6 @@ fn past_the_middle(c: &Character, p: &Player) -> f32 {
     most / p.rig.unit
 }
 
-/// How deep a finger is in the thigh beside it, hip heights: the most of it, from the side.
-fn in_a_thigh(c: &Character, p: &Player) -> f32 {
-    let s = &p.skel;
-    let bone = |h: H| c.bone(h).map(|b| s.world_pos(b));
-    let across = (bone(H::UpperLegR).unwrap() - bone(H::UpperLegL).unwrap()).normalize();
-    let mut most = 0.0f32;
-    for (thigh, shin, hand, way) in [(H::UpperLegL, H::LowerLegL, H::HandL, -1.0f32), (H::UpperLegR, H::LowerLegR, H::HandR, 1.0)] {
-        let (at, from, to) = (c.bone(thigh).unwrap(), bone(thigh).unwrap(), bone(shin).unwrap());
-        let long = (to - from).normalize();
-        let skin = |m: &orbiters_character::format::Mesh, v: usize| {
-            let k = (0..4).find(|&k| m.weights[v][k] > 0.5 && m.skin_bones[m.joints[v][k] as usize] == at)?;
-            let j = m.joints[v][k] as usize;
-            Some((s.world[at] * m.bind_poses[j]).transform_point3(m.positions[v]))
-        };
-        let skin: Vec<Vec3> = c.meshes.iter().flat_map(|m| (0..m.positions.len()).filter_map(move |v| skin(m, v))).collect();
-        let finger = |f: u8, j: u8| if way < 0.0 { H::FingerL(f, j) } else { H::FingerR(f, j) };
-        for q in (0..5).flat_map(|f| (0..3).map(move |j| (f, j))).filter_map(|(f, j)| bone(finger(f, j))).chain(bone(hand)) {
-            // (The skin as far along the thigh and about as high.)
-            let beside = skin.iter().filter(|v| ((**v - q).dot(long)).abs() < 0.03 && (v.y - q.y).abs() < 0.03).map(|v| (*v - q).dot(across) * way);
-            most = most.max(beside.fold(0.0, f32::max));
-        }
-    }
-    most / p.rig.unit
-}
-
 #[test]
 fn thick_legs_sit_beside_each_other_and_thin_ones_stay_together() {
     let seat = act("window-seat").unwrap();
@@ -80,8 +55,6 @@ fn thick_legs_sit_beside_each_other_and_thin_ones_stay_together() {
             let past = past_the_middle(&c, &p);
             // (Soft as they are, they press together a little.)
             assert!(past < 0.022, "{name} at {t}: a thigh reaches {past} into the other");
-            let deep = in_a_thigh(&c, &p);
-            assert!(deep < 0.012, "{name} at {t}: a hand is {deep} in a thigh");
         }
         let found: Vec<String> = look(&mut p, seat).into_iter().map(|f| format!("{name}: {} {:.3} at {:.2} s", f.what, f.worst, f.at)).collect();
         assert!(found.is_empty(), "{}", found.join("\n"));

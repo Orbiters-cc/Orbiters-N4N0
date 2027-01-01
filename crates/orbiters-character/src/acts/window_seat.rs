@@ -101,15 +101,11 @@ fn sitting(ctx: &Ctx) -> Pose {
     p.tail = Tail::over_edge(-1.0);
     p
 }
-/// Hands on the card's edge beside the hips, and beside thighs that are thick and so lie apart: never in them.
+/// Hands on the card's edge beside the hips.
 fn gripping(ctx: &Ctx, hold: f32) -> [Hand; 2] {
-    // (As far ahead of the hips as the fingers get.)
-    let out = 0.2 * ctx.lap(81.0).max(0.0).to_radians().tan();
     [0, 1].map(|k| {
         let s = if k == 0 { -1.0 } else { 1.0 };
-        let mut h = hand(ctx, k, Space::Hips, vec3(s * 0.185, -0.115, 0.055), vec3(s * 0.25, -0.35, 0.9), vec3(0.0, -1.0, -0.3), vec3(s, 0.0, -0.7)).held(hold);
-        h.pos.x += s * out;
-        h
+        hand(ctx, k, Space::Hips, vec3(s * 0.185, -0.115, 0.055), vec3(s * 0.25, -0.35, 0.9), vec3(0.0, -1.0, -0.3), vec3(s, 0.0, -0.7)).held(hold)
     })
 }
 /// Legs swinging by turns; `x` in swings.

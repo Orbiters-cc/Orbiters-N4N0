@@ -124,7 +124,7 @@ fn say(word: &str) {
 /// A stage of the window's start (`vendor/egui-wgpu`'s, and this setup's own).
 pub fn stage(stage: &str) {
     // (the graphics cards not used are let go of beside the start: it says nothing of how far that is)
-    if stage != "let go" {
+    if stage != "let go" { // i18n: not shown (a stage of the start, for the log)
         say(stage);
     }
 }

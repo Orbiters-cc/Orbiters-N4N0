@@ -211,12 +211,12 @@ static TAKEN_AWAY: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mut
 
 /// A device of this process was taken away.
 pub fn saw_one_taken_away() {
-    *TAKEN_AWAY.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+    *orbiters_core::locks::Locked::locked(&TAKEN_AWAY) = Some(std::time::Instant::now());
 }
 
 /// One was, no longer ago than `within`.
 pub fn one_was_taken_away(within: std::time::Duration) -> bool {
-    TAKEN_AWAY.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|at| at.elapsed() < within)
+    orbiters_core::locks::Locked::locked(&TAKEN_AWAY).is_some_and(|at| at.elapsed() < within)
 }
 
 /// Whether the window's device was lost (batch 1209: DXGI_ERROR_DEVICE_REMOVED under a driver reset, then a panic in

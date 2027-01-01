@@ -285,7 +285,7 @@ impl Setup {
         let mut setup = Self::build(args, payload, code);
         setup.duo = crate::logo_wanted();
         setup.logo.open();
-        reached("app made");
+        reached("app made"); // i18n: not shown (a stage of the start, for the log)
         setup
     }
 

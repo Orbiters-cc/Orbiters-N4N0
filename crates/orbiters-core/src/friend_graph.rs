@@ -301,8 +301,9 @@ impl Reader {
         let read_at = own.map_or(i64::MIN, |(at, _)| *at);
         let mut with = own.map_or_else(Vec::new, |(_, k)| k.with.clone());
         let counted = with.len() as u32;
-        // (Whoever named them since.)
-        with.extend(self.kept.iter().filter(|(id, (at, k))| *id != person && *at > read_at && k.with.iter().any(|w| w == person)).map(|(id, _)| id.clone()));
+        // (Whoever named them since; of one who shares nothing, whoever ever did: their own record says nothing of it.)
+        let since = own.filter(|(_, k)| !k.refused).map_or(i64::MIN, |(at, _)| *at);
+        with.extend(self.kept.iter().filter(|(id, (at, k))| *id != person && *at > since && k.with.iter().any(|w| w == person)).map(|(id, _)| id.clone()));
         with.sort_unstable();
         with.dedup();
         let of_today = now - read_at.max(0) < RECOUNT;
@@ -712,6 +713,9 @@ mod tests {
         assert_eq!(of(&r, 0, Some(3)), (vec![id(1), id(2)], Known::Coming, 0, true), "VRChat counts others by now");
         assert_eq!(of(&r, 2, Some(9)), (vec![id(0)], Known::NotShared, 0, false), "named by one who read since");
         assert_eq!(of(&r, 3, None), (vec![id(1)], Known::Coming, 0, true));
+        let mut later = Reader::of("me", [(id(0), now - 2 * day, with(&[1, 2]))], 0);
+        later.took(&id(2), Answer::Refused, now);
+        assert_eq!(of(&later, 2, None), (vec![id(0)], Known::NotShared, 0, false), "named before they were asked");
         assert_eq!(of(&r, 4, None), (vec![id(5)], Known::Coming, 0, true), "older than a month");
         // Read: two of whom VRChat names one; not asked again for that.
         assert_eq!(r.turn_of(&id(7), now), Turn::Ask { friend: id(7), offset: 0 });

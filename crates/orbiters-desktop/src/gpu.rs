@@ -48,7 +48,8 @@ fn handle_gpu_error(role: &'static str, oom: &AtomicBool, count: &AtomicU64, e: 
 }
 
 /// What of the window could not be made and is drawn plain until it can ([`orbiters_ui::tries`]): the first is a report, one a run of the window
-/// (when memory is short, it is short for all of them); what follows, and that it is there again, are lines of the log.
+/// (the driver refuses all of them for one reason); what follows, and that it is there again, are lines of the log. So is a computer without
+/// memory left: other programs hold it, and it is asked for again (60710).
 pub fn say_tries(news: Vec<orbiters_ui::tries::News>) {
     use orbiters_core::app_log::Word;
     use orbiters_ui::tries::News;
@@ -57,8 +58,8 @@ pub fn say_tries(news: Vec<orbiters_ui::tries::News>) {
         match n {
             News::Refused { what, short, code } => {
                 let why = Unmade { short, code };
-                if SAID.swap(true, Ordering::Relaxed) {
-                    log_info!("window: {what} could not be made either: {why}", what = Word(what), why = why); // i18n: not shown (the log)
+                if short || SAID.swap(true, Ordering::Relaxed) {
+                    log_info!("window: {what} could not be made, drawn plain: {why}", what = Word(what), why = why); // i18n: not shown (the log)
                 } else {
                     log_warn!("window: {what} could not be made, drawn plain: {why}", what = Word(what), why = why); // i18n: not shown (the log)
                 }

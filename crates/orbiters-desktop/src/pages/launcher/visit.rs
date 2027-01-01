@@ -20,7 +20,8 @@ const PICTURE: egui::Vec2 = vec2(208.0, 117.0);
 const FIRST: usize = 24;
 /// People read of one visit.
 const MOST: usize = 200;
-const CHIP_H: f32 = 36.0;
+pub(super) const CHIP_H: f32 = 36.0;
+const CHIP_FACE: f32 = 26.0;
 
 /// The instance on show.
 pub(super) struct View {
@@ -251,11 +252,21 @@ pub(super) fn close(state: &mut State) -> bool {
 
 /// Someone as their picture and name, to press: `there` puts their status on the picture.
 pub(super) fn person_chip(ui: &mut Ui, state: &mut State, id: &str, name: &str, icon: &str, there: Option<&Friend>, salt: &str) -> Response {
-    const FACE: f32 = 26.0;
-    let txt = Txt::new(name, 13.0).weight(weight::MEDIUM);
-    let w = widgets::text_size(ui, &txt).x.min(170.0);
-    let (r, _) = ui.allocate_exact_size(vec2(FACE + w + 24.0, CHIP_H), Sense::hover());
-    let resp = ui.interact(r, Id::unique((salt, id)), Sense::click());
+    let w = widgets::text_size(ui, &chip_name(name)).x.min(170.0);
+    let (r, _) = ui.allocate_exact_size(vec2(CHIP_FACE + w + 24.0, CHIP_H), Sense::hover());
+    person_chip_at(ui, state, r, id, name, icon, there, Id::unique((salt, id)))
+}
+
+fn chip_name(name: &str) -> Txt {
+    Txt::new(name, 13.0).weight(weight::MEDIUM)
+}
+
+/// [`person_chip`] in `r`, which is [`CHIP_H`] high: a name longer than it is cut.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn person_chip_at(ui: &mut Ui, state: &mut State, r: Rect, id: &str, name: &str, icon: &str, there: Option<&Friend>, salt: Id) -> Response {
+    const FACE: f32 = CHIP_FACE;
+    let (txt, w) = (chip_name(name), r.width() - FACE - 24.0);
+    let resp = ui.interact(r, salt, Sense::click());
     widgets::note_control(ui.ctx(), name, r, true);
     let hover = anim::toggle(ui.ctx(), resp.id.with("hover"), resp.hovered() || resp.has_focus(), Spring::SNAPPY);
     let p = ui.painter().clone();

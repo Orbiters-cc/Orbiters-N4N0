@@ -2247,7 +2247,8 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     match unmade {
         Ok(told) => told.into_iter().for_each(|told| ctl.notify(NoticeKind::Warning, told)),
         Err(_) => {
-            log_warn!("start: the capture folders' disk has not answered yet: the start goes on"); // i18n: not shown (the log)
+            // (A slow disk, by design no reason to wait: what it says later is told then. 60154, 60688.)
+            log_info!("start: the capture folders' disk has not answered yet: the start goes on"); // i18n: not shown (the log)
             let ctl = ctl.clone();
             std::thread::Builder::new().name("folders-told".into()).spawn(move || {
                 folders.recv().into_iter().flatten().for_each(|told| ctl.notify(NoticeKind::Warning, told));
@@ -2324,6 +2325,7 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
     let consent = service.ctl.view().settings.diagnostics;
     orbiters_core::diagnostics::setting_applied(consent.enabled, consent.answered());
     let (usage, counting) = (service.usage.clone(), service.ctl.clone());
+    orbiters_core::diagnostics::programs_are(crate::children::running);
     orbiters_core::diagnostics::service_started(&orbiters_core::paths::logs_dir(), move |how| usage.counted("The run before", how, counting.view().settings.usage.enabled)); // i18n: not shown (a name of the statistics)
     if pending_quit.load(Ordering::Acquire) {
         log_info!("quit arrived during startup; closing cleanly"); // i18n: not shown (the log)

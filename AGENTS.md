@@ -3,6 +3,17 @@
 Read this whole file first. It is short on purpose. Anything longer lives in `docs/` and is linked, so open the doc when
 your task touches that area. Owner = Enzo. His words are quoted so you can tell a ruling from a habit.
 
+## 0. The goal, before every rule below
+
+**"The SOLE AND MAIN GOAL OF N4N0 IS TO REMOVE FRICTION around playing VRChat."** (owner, 2027-01-01)
+
+- For every feature, count the steps a person goes through until it works, and take them away. What the app can know by itself it never asks.
+- Linking a VRChat account: one press, and every feature for friends is open. No verification, no proof, no code to copy or to put in a bio, no
+  confirmation and no extra question. "It's almost unheard of to see people that would go through a whole process like that."
+- He refused this kind of hurdle many times. Do not build one, do not propose one, do not ask him about one; when a reviewer or another agent
+  proposes one, the answer is no. Guard against abuse with what costs the person nothing: limits on the server, keeping less, a switch in Settings.
+- Every brief to an agent says this goal.
+
 ## 1. How a task runs
 
 1. **Every owner message gets a ledger, the moment it arrives.** One file `ledger/<date>-<hhmm>.md`, one numbered line per

@@ -1173,22 +1173,34 @@ pub const BACKGROUND_PACE: Duration = Duration::from_millis(200);
 /// (production 12-14, issues cycle 2: "quitting: window had not left; ended"). A process told to close ends a moment after what is its own
 /// is saved ([`Saved`]), and at its limit ([`leave_within`]) in any case.
 fn leave_soon(role: Role, #[cfg(test)] left: Arc<AtomicBool>) {
+    use orbiters_core::app_log::OrLog as _;
     let told = Instant::now();
-    leave_when(told, move || leave_within(role, still_at_work(AT.load(Ordering::Acquire))), || *SAVED.locked(), move || {
-        // Tests make links that close: their process stays.
-        #[cfg(test)]
-        left.store(true, Ordering::Release);
-        #[cfg(not(test))]
-        {
-            let at = AT.load(Ordering::Acquire);
-            log_info!("told to leave {after} ms ago and still here: {at}", after = told.elapsed().as_millis() as u64, at = orbiters_core::app_log::Word(HELD[at as usize].1)); // i18n: not shown (the log)
-            if let Some(say) = SAYS_WHERE.get().filter(|_| still_at_work(at)) {
-                say();
+    std::thread::Builder::new()
+        .name("leaving".into())
+        .spawn(move || {
+            #[cfg(not(test))]
+            leave(role, told);
+            // Tests make links that close: their process stays.
+            #[cfg(test)]
+            {
+                leave_when(told, || leave_within(role, still_at_work(AT.load(Ordering::Acquire))), || *SAVED.locked());
+                left.store(true, Ordering::Release);
             }
-            orbiters_core::app_log::flush(Duration::from_millis(100));
-            end_here(HELD_CODE + i32::from(at))
-        }
-    });
+        })
+        .or_log("a thread could not be started"); // i18n: not shown (thread name)
+}
+
+/// This process, told to close at `told`, ends once its time is over ([`leave_when`]).
+#[cfg(not(test))]
+fn leave(role: Role, told: Instant) -> ! {
+    leave_when(told, || leave_within(role, still_at_work(AT.load(Ordering::Acquire))), || *SAVED.locked());
+    let at = AT.load(Ordering::Acquire);
+    log_info!("told to leave {after} ms ago and still here: {at}", after = told.elapsed().as_millis() as u64, at = orbiters_core::app_log::Word(HELD[at as usize].1)); // i18n: not shown (the log)
+    if let Some(say) = SAYS_WHERE.get().filter(|_| still_at_work(at)) {
+        say();
+    }
+    orbiters_core::app_log::flush(Duration::from_millis(100));
+    end_here(HELD_CODE + i32::from(at))
 }
 
 /// What says in the log where this process's own thread stands, for one that is ended because it never came to its end ([`leave_soon`]).
@@ -1206,10 +1218,11 @@ pub(crate) fn leave_from_now() {
 }
 
 /// The overlay was told on its input that the app quits, linked or not: the same limit as when its link says so. What it waits for (SteamVR, this
-/// computer's own network) may hold it for longer than a Quit lasts (60661).
+/// computer's own network) may hold it for longer than a Quit lasts (60661). The thread that heard it waits here itself: Windows starts no other
+/// while a library is being loaded, and it is loading the graphics driver and SteamVR's client that an overlay is at then (60687: 3 s late).
 pub(crate) fn overlay_leaves_from_now() {
     #[cfg(not(test))]
-    leave_soon(Role::Overlay);
+    leave(Role::Overlay, Instant::now());
 }
 
 /// Ends this process at once with `code`. On Windows no library of it is told: a graphics driver that has lost its card can hold that
@@ -1331,24 +1344,17 @@ fn leave_within(role: Role, in_loop: bool) -> Duration {
     }
 }
 
-/// `end`, on a thread of its own, once a process told to close at `told` is to be there no longer: `within` it, asked anew as it goes on.
-fn leave_when(told: Instant, within: impl Fn() -> Duration + Send + 'static, saved: impl Fn() -> Option<Instant> + Send + 'static, end: impl FnOnce() + Send + 'static) {
-    use orbiters_core::app_log::OrLog as _;
-    std::thread::Builder::new()
-        .name("leaving".into())
-        .spawn(move || {
-            loop {
-                let limit = told + within();
-                let by = saved().map_or(limit, |at| limit.min(at.max(told) + ENDS_BY_ITSELF));
-                let left = by.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    break;
-                }
-                std::thread::sleep(left.min(Duration::from_millis(20)));
-            }
-            end();
-        })
-        .or_log("a thread could not be started"); // i18n: not shown (thread name)
+/// Returns once a process told to close at `told` is to be there no longer: `within` it, asked anew as it goes on.
+fn leave_when(told: Instant, within: impl Fn() -> Duration, saved: impl Fn() -> Option<Instant>) {
+    loop {
+        let limit = told + within();
+        let by = saved().map_or(limit, |at| limit.min(at.max(told) + ENDS_BY_ITSELF));
+        let left = by.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(20)));
+    }
 }
 
 impl Client {
@@ -2564,7 +2570,10 @@ mod leaving_tests {
         let ends = |in_loop: Arc<AtomicBool>| {
             let (tx, rx) = std::sync::mpsc::channel();
             // Told 1.4 s ago.
-            super::leave_when(Instant::now() - Duration::from_millis(1400), move || super::leave_within(Role::Overlay, in_loop.load(Ordering::Acquire)), || None, move || tx.send(()).unwrap());
+            std::thread::spawn(move || {
+                super::leave_when(Instant::now() - Duration::from_millis(1400), || super::leave_within(Role::Overlay, in_loop.load(Ordering::Acquire)), || None);
+                let _ = tx.send(());
+            });
             rx
         };
         assert!(ends(Arc::new(AtomicBool::new(true))).recv_timeout(Duration::from_millis(900)).is_ok());
@@ -2573,7 +2582,10 @@ mod leaving_tests {
 
     fn ends(role: Role, told: Instant, saved: impl Fn() -> Option<Instant> + Send + 'static) -> std::sync::mpsc::Receiver<()> {
         let (tx, rx) = std::sync::mpsc::channel();
-        super::leave_when(told, move || super::leave_within(role, false), saved, move || tx.send(()).unwrap());
+        std::thread::spawn(move || {
+            super::leave_when(told, || super::leave_within(role, false), saved);
+            let _ = tx.send(());
+        });
         rx
     }
 

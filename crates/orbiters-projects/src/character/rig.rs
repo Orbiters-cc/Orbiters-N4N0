@@ -45,7 +45,7 @@ pub(super) fn hierarchy(s: &Source, g: &Graph, loader: &Loader, prune: bool) -> 
             roots.push((path != s.object, !o.active, path, t, go));
         }
     }
-    let (_, _, _, root, go) = roots.into_iter().min().context("The saved avatar is no longer in this file")?;
+    let (_, _, _, root, go) = roots.into_iter().min().ok_or(Gone)?;
     // A standalone tool prefab with no visible mesh is not part of the figure.
     // Keep the entire armature of every visible renderer, including references
     // into other instances. A plain scene bone is never pruned by this pass.

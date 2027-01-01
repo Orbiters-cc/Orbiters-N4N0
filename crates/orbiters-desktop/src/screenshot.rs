@@ -137,6 +137,7 @@ mod b1219_tools;
 mod b1233_tools;
 pub(crate) mod b1233_groups_3d;
 pub(crate) mod b1260_graph;
+pub(crate) mod b1329_common;
 mod b1299_morph;
 mod b1310_popup;
 mod b1314_home;
@@ -3863,6 +3864,8 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1310_popup::append(&mut scenarios);
     // Batch 1314: Home arranged, in the window.
     b1314_home::append(&mut scenarios);
+    // Batch 1329: the friends in common, in a profile and in the graph.
+    b1329_common::append(&mut scenarios);
 
     // Home's music is the overlay's sample song, never what this computer plays.
     crate::media::watcher().stand_in(crate::media::Reading {
@@ -4266,6 +4269,8 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         input.events.extend(b1233_groups_3d::act(sc.name, f, size));
         b1260_graph::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         input.events.extend(b1260_graph::act(sc.name, f, size));
+        b1329_common::stage(&ctx, &mut app, sc.name, f);
+        input.events.extend(b1329_common::act(sc.name, f));
         b1299_morph::stage(&ctx, &mut app, sc.name, &sc.snapshot, f);
         input.events.extend(b1299_morph::act(&ctx, &mut app, sc.name, f));
         b1214_events::stage(&mut app, sc.name, f);

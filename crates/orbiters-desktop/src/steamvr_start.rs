@@ -43,12 +43,23 @@ pub fn app_quits() -> bool {
 
 /// An overlay without a link to the service yet hears on its input that the app quits, and is gone in any case once the time to leave is over.
 pub fn hear_quit() {
-    std::thread::Builder::new().name("app-quits".into()).spawn(|| {
-        if quit_said(&mut std::io::stdin().lock()) {
-            QUITS.store(true, Ordering::Relaxed);
-            crate::ipc::overlay_leaves_from_now();
+    hears(std::io::stdin(), || {
+        QUITS.store(true, Ordering::Relaxed);
+        crate::ipc::overlay_leaves_from_now();
+    });
+}
+
+/// `quits`, as soon as `input` says so, on a thread that listens once this returns: what is loaded next (a graphics driver, SteamVR's client)
+/// keeps Windows from starting one for as long as that takes, and a Quit would not be heard.
+fn hears(mut input: impl std::io::Read + Send + 'static, quits: impl FnOnce() + Send + 'static) {
+    let (listens, wait) = std::sync::mpsc::channel();
+    std::thread::Builder::new().name("app-quits".into()).spawn(move || {
+        let _ = listens.send(());
+        if quit_said(&mut input) {
+            quits();
         }
     }).or_log("a thread could not be started");
+    let _ = wait.recv_timeout(Duration::from_secs(1));
 }
 
 /// Returns once `input` says a word (true) or is over without one: an overlay started by hand, or beside a Mac's headset, has none.
@@ -159,6 +170,32 @@ mod tests {
         let began = Instant::now();
         arrives(Duration::from_secs(60), || began.elapsed() > Duration::from_millis(200));
         assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
+    }
+    /// 60687: a Quit is heard, and its time runs, while a library is being loaded. Windows starts no thread meanwhile.
+    #[cfg(windows)]
+    #[test]
+    fn a_quit_is_heard_while_a_library_is_being_loaded() {
+        #[link(name = "ntdll")]
+        extern "system" {
+            fn LdrLockLoaderLock(flags: u32, state: *mut u32, cookie: *mut usize) -> i32;
+            fn LdrUnlockLoaderLock(flags: u32, cookie: usize) -> i32;
+        }
+        let (input, mut service) = std::io::pipe().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        hears(input, move || tx.send(()).unwrap());
+        let (also, runs) = std::sync::mpsc::channel();
+        let mut cookie = 0;
+        // SAFETY: what a library being loaded holds, for the moment below, let go of by this same thread.
+        assert_eq!(unsafe { LdrLockLoaderLock(0, std::ptr::null_mut(), &mut cookie) }, 0);
+        std::io::Write::write_all(&mut service, b"q").unwrap();
+        let heard = rx.recv_timeout(Duration::from_secs(2));
+        let other = std::thread::Builder::new().spawn(move || also.send(())).unwrap();
+        let started = runs.recv_timeout(Duration::from_millis(200));
+        // SAFETY: the lock taken above.
+        unsafe { LdrUnlockLoaderLock(0, cookie) };
+        assert!(heard.is_ok(), "it was not heard");
+        assert!(started.is_err(), "a thread started then does not run: this test holds what it is to hold");
+        other.join().unwrap().unwrap();
     }
     /// Whoever sleeps for so long finds it admitted, and a clock that was put back holds nobody up.
     #[test]

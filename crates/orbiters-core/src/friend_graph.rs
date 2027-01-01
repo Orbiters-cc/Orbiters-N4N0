@@ -14,6 +14,9 @@
 //!   this one ([`theirs`]). Of each friend the record read last stands, with the time it was really read ([`Reader::take`]). An old one is
 //!   drawn like any other and read again after those nobody ever read.
 //!
+//! - **One person's profile** asks for that one alone ([`Reader::in_common`], [`Reader::turn_of`]): what is known says it at once, and VRChat
+//!   is asked, by the same request at the same pace, only for somebody whose record is missing, old, or counts others than VRChat now does.
+//!
 //! It is private: what is kept stays in the account's own folder and goes with it, and nothing here writes a name or an id anywhere else.
 //! Only the person's own computers get it, over the direct link, for the same VRChat account.
 pub mod theirs;
@@ -26,6 +29,10 @@ use std::collections::{HashMap, HashSet};
 pub const BUDGET: Budget = Budget { every: 6, fresh_for: 30 * 86_400, failed_again: 14 * 86_400, after_refusal: 15 * 60, per_hour: 400 };
 /// Pages read of one friend at most (a hundred friends in common each).
 const PAGES_MAX: usize = 20;
+/// A profile's record is read again for another count than VRChat's after this long: whom it does not name are in its count for good.
+const RECOUNT: i64 = 86_400;
+/// People who are no friends remembered at most.
+const MET_MAX: usize = 64;
 /// VRChat's stand-in for someone it does not name.
 const NOBODY: &str = "usr_00000000-0000-0000-0000-000000000000";
 
@@ -94,6 +101,37 @@ pub struct Input {
     pub crawl: Crawl,
 }
 
+/// The friends one person has in common with the account, as their profile shows them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InCommon {
+    /// By id, in no order.
+    pub with: Vec<String>,
+    pub known: Known,
+    /// So many more VRChat counts and does not name.
+    #[serde(default)]
+    pub unnamed: u32,
+}
+
+/// What [`InCommon::with`] is worth.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Known {
+    /// Still to be read: what is there is not all.
+    #[default]
+    Coming,
+    All,
+    /// They do not share them: those there were named by the others.
+    NotShared,
+    /// The account itself takes no part in it ([`Access::OwnOff`]).
+    OwnOff,
+    /// [`Access::OlderThere`].
+    OlderThere,
+    /// VRChat cannot be asked now.
+    NotNow,
+    /// One this version does not know.
+    #[serde(other)]
+    Another,
+}
+
 /// How a request ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -126,8 +164,10 @@ pub struct Reader {
     pacer: Pacer,
     /// Nothing is asked before.
     until: i64,
-    /// A friend with more than one page, as far as it was read.
-    half: Option<(String, Vec<String>)>,
+    /// Those with more than one page, as far as they were read.
+    half: HashMap<String, Vec<String>>,
+    /// People who are no friends, whose profiles were open: of this run alone, neither kept nor given to another computer.
+    met: HashMap<String, (i64, Kept)>,
     access: Access,
     doing: Doing,
     /// Another of the person's computers reads from the front of the order: this one goes from its end.
@@ -213,9 +253,9 @@ impl Reader {
             return Turn::Done;
         }
         let wait = self.pacer.wait(now, &BUDGET).max(self.until - now);
-        let next = match &self.half {
-            Some((friend, with)) if order.contains(friend) => Some((friend.clone(), with.len())),
-            _ => self.due(order, now).map(|f| (f, 0)),
+        let next = match self.half.iter().filter(|(friend, _)| order.contains(friend)).min() {
+            Some((friend, with)) => Some((friend.clone(), with.len())),
+            None => self.due(order, now).map(|f| (f, 0)),
         };
         match next {
             None => {
@@ -230,20 +270,80 @@ impl Reader {
         }
     }
 
+    /// The turn of `friend` alone, whose profile is open.
+    pub fn turn_of(&self, friend: &str, now: i64) -> Turn {
+        match self.wait(now) {
+            _ if self.shut() => Turn::Done,
+            0 => Turn::Ask { friend: friend.into(), offset: self.half.get(friend).map_or(0, Vec::len) },
+            wait => Turn::Wait(wait),
+        }
+    }
+
+    /// Seconds until VRChat may be asked again.
+    pub fn wait(&self, now: i64) -> i64 {
+        self.pacer.wait(now, &BUDGET).max(self.until - now).max(0)
+    }
+
+    /// What was read of `friend`, who is none of the account's, is for this run alone.
+    pub fn met(&mut self, friend: &str) {
+        if let Some(read) = self.kept.remove(friend) {
+            if self.met.len() >= MET_MAX {
+                self.met.clear();
+            }
+            self.met.insert(friend.into(), read);
+        }
+    }
+
+    /// Who `person` has in common with the account as far as it is known, and whether VRChat is to be asked. `count`: how many it counts
+    /// now, when it said.
+    pub fn in_common(&self, person: &str, count: Option<u32>, now: i64) -> (InCommon, bool) {
+        let own = self.kept.get(person).or_else(|| self.met.get(person));
+        let read_at = own.map_or(i64::MIN, |(at, _)| *at);
+        let mut with = own.map_or_else(Vec::new, |(_, k)| k.with.clone());
+        let counted = with.len() as u32;
+        // (Whoever named them since; of one who shares nothing, whoever ever did: their own record says nothing of it.)
+        let since = own.filter(|(_, k)| !k.refused).map_or(i64::MIN, |(at, _)| *at);
+        with.extend(self.kept.iter().filter(|(id, (at, k))| *id != person && *at > since && k.with.iter().any(|w| w == person)).map(|(id, _)| id.clone()));
+        with.sort_unstable();
+        with.dedup();
+        let of_today = now - read_at.max(0) < RECOUNT;
+        let other_count = |k: &Kept| !k.refused && !of_today && count.is_some_and(|n| n != counted);
+        let due = own.is_none_or(|(at, k)| is_old(*at, k, now) || other_count(k));
+        let known = match (self.access, own) {
+            (Access::OwnOff, _) => Known::OwnOff,
+            (Access::OlderThere, _) => Known::OlderThere,
+            _ if due => Known::Coming,
+            (_, Some((_, k))) if k.refused => Known::NotShared,
+            _ => Known::All,
+        };
+        let unnamed = if known == Known::All && of_today { count.unwrap_or(0).saturating_sub(counted) } else { 0 };
+        (InCommon { with, known, unnamed }, due && !self.shut())
+    }
+
+    /// Whether anything was read of `person`.
+    pub fn knows(&self, person: &str) -> bool {
+        self.kept.contains_key(person) || self.met.contains_key(person)
+    }
+
+    /// Whether `person` does not share theirs, as last read.
+    pub fn refuses(&self, person: &str) -> bool {
+        self.kept.get(person).or_else(|| self.met.get(person)).is_some_and(|(_, k)| k.refused)
+    }
+
     /// The request for `friend` ended so: what is to be kept of them, if anything.
     pub fn took(&mut self, friend: &str, answer: Answer, now: i64) -> Option<Kept> {
         let keep = |r: &mut Self, kept: Kept| {
-            r.half = None;
+            r.half.remove(friend);
             r.kept.insert(friend.into(), (now, kept.clone()));
             Some(kept)
         };
         let (went, kept) = match answer {
             Answer::Page(ids, full) => {
-                let mut with = self.half.take().filter(|(of, _)| of == friend).map(|(_, with)| with).unwrap_or_default();
+                let mut with = self.half.remove(friend).unwrap_or_default();
                 let page = with.len() / 100 + 1;
                 with.extend(ids);
                 if full && page < PAGES_MAX {
-                    self.half = Some((friend.into(), with));
+                    self.half.insert(friend.into(), with);
                     (Went::Read, None)
                 } else {
                     with.retain(|id| id != NOBODY && crate::vrchat_accounts::is_user_id(id));
@@ -321,8 +421,8 @@ pub struct Map {
     pub graph: Graph,
     /// Of every friend.
     pub standing: Vec<Standing>,
-    /// How many of the others each knows.
-    pub knows: Vec<u32>,
+    /// Whom of the others each knows, all of them: the picture has the strongest links alone.
+    pub knows: Vec<Vec<u32>>,
 }
 
 /// The links a person keeps in the picture (the strongest).
@@ -392,7 +492,7 @@ pub fn map(input: &Input) -> Map {
     for (node, island) in graph.nodes.iter().zip(gx::space::apart(&graph)) {
         standing[node.group as usize] = if island.is_some() { Standing::Aside } else { Standing::Among };
     }
-    Map { graph, standing, knows: lists.iter().map(|l| l.len() as u32).collect() }
+    Map { graph, standing, knows: lists }
 }
 
 /// How many are in both sorted lists.
@@ -597,6 +697,35 @@ mod tests {
         assert_eq!(r.turn(&friends, 10), Turn::Ask { friend: id(1), offset: 0 });
         assert_eq!(r.took(&id(1), Answer::OlderThere, 10), None);
         assert_eq!((r.turn(&friends, 100), r.input("me", &friends, 100).access, r.kept.len()), (Turn::Done, Access::OlderThere, 2));
+    }
+
+    /// A profile: nobody known is asked about again, somebody missing, old or counted otherwise is; what the others say of them shows
+    /// meanwhile. Somebody who is no friend is in nothing that is kept or given away.
+    #[test]
+    fn a_profile_asks_for_what_is_not_known_and_for_nothing_else() {
+        let (day, now) = (86_400, 1_800_000_000);
+        let with = |ids: &[usize]| Kept { with: ids.iter().map(|i| id(*i)).collect(), ..Default::default() };
+        let refused = Kept { refused: true, ..Default::default() };
+        let mut r = Reader::of("me", [(id(0), now - 2 * day, with(&[1, 2])), (id(1), now - day, with(&[0, 3])), (id(2), now - 3 * day, refused), (id(4), now - 40 * day, with(&[5]))], 0);
+        let of = |r: &Reader, i: usize, count| { let (c, ask) = r.in_common(&id(i), count, now); (c.with, c.known, c.unnamed, ask) };
+        assert_eq!(of(&r, 0, None), (vec![id(1), id(2)], Known::All, 0, false));
+        assert_eq!(of(&r, 0, Some(2)), (vec![id(1), id(2)], Known::All, 0, false));
+        assert_eq!(of(&r, 0, Some(3)), (vec![id(1), id(2)], Known::Coming, 0, true), "VRChat counts others by now");
+        assert_eq!(of(&r, 2, Some(9)), (vec![id(0)], Known::NotShared, 0, false), "named by one who read since");
+        assert_eq!(of(&r, 3, None), (vec![id(1)], Known::Coming, 0, true));
+        let mut later = Reader::of("me", [(id(0), now - 2 * day, with(&[1, 2]))], 0);
+        later.took(&id(2), Answer::Refused, now);
+        assert_eq!(of(&later, 2, None), (vec![id(0)], Known::NotShared, 0, false), "named before they were asked");
+        assert_eq!(of(&r, 4, None), (vec![id(5)], Known::Coming, 0, true), "older than a month");
+        // Read: two of whom VRChat names one; not asked again for that.
+        assert_eq!(r.turn_of(&id(7), now), Turn::Ask { friend: id(7), offset: 0 });
+        r.took(&id(7), Answer::Page(vec![id(1), NOBODY.into()], false), now);
+        r.met(&id(7));
+        assert_eq!(of(&r, 7, Some(2)), (vec![id(1)], Known::All, 1, false));
+        assert!(matches!(r.turn_of(&id(8), now + 1), Turn::Wait(_)), "at the graph's pace");
+        assert!(r.records().all(|(who, ..)| *who != id(7)));
+        r.access(Access::OwnOff);
+        assert_eq!((of(&r, 3, None).1, of(&r, 3, None).3, r.turn_of(&id(3), now + 60)), (Known::OwnOff, false, Turn::Done));
     }
 
     /// Those who know each other stand nearer than those who do not, the same way at every opening; who has no place among them is

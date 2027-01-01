@@ -6,8 +6,12 @@
   "Smart App Control, or a policy of this computer, stopped it. Whoever manages this computer can allow it.": "智能应用控制或这台电脑的策略阻止了它。管理这台电脑的人可以允许它运行。",
   "The graphics card did not open this window, so it is drawn without it, slower. Restart this computer; if it happens again, update the driver of the graphics card.": "显卡未能打开这个窗口，因此不使用显卡绘制，速度较慢。请重启这台电脑；如果再次发生，请更新显卡驱动程序。",
   "The setup of Orbiters - N4N0 is opening. This takes longer than usual.": "正在打开 Orbiters - N4N0 安装程序。这次比平时要久。",
+  "The setup of Orbiters - N4N0 stopped on a fault. Open it again.": "Orbiters - N4N0 安装程序因故障停止了。请重新打开它。",
+  "The setup's own window could not open on this computer, so Windows asks you instead.": "安装程序的窗口无法在这台电脑上打开，所以改由 Windows 来询问你。",
   "The setup's window could not open: {error}": "无法打开安装程序的窗口：{error}",
   "The window of Orbiters - N4N0 could not open.": "无法打开 Orbiters - N4N0 的窗口。",
+  "This file is not whole: its download broke off. Delete it, download the setup again from orbiters.cc/n4n0, and open the new file.": "这个文件不完整：下载中途断开了。请删除它，从 orbiters.cc/n4n0 重新下载安装程序，然后打开新文件。",
   "Try again now?": "现在重试吗？",
+  "What happened is in this file, which helps us if you send it: {file}": "发生了什么都记在这个文件里，发给我们会很有帮助：{file}",
   "Without the graphics card: slower": "未使用显卡：较慢"
 }

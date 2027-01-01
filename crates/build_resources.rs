@@ -99,6 +99,18 @@ pub fn embed(r: Resources<'_>) -> Result<(), String> {
     res.compile().map_err(|e| e.to_string())
 }
 
+/// These libraries of Windows are loaded at their first use, and then from Windows' own folder: the program includes `windows_libraries.rs`.
+#[cfg(windows)]
+#[allow(dead_code)]
+pub fn windows_own(libraries: &[&str]) {
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        for library in libraries {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}");
+        }
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+    }
+}
+
 /// Has the linker write where each function of the file is (`<crate>.map`, beside it), when a release's build asks: what a crash
 /// report's address is read with (`xtask`'s symbols.rs). The file itself is the same with it and without.
 #[cfg(windows)]

@@ -53,6 +53,37 @@ pub fn locate<R: Read + Seek>(file: &mut R) -> std::io::Result<Option<(u64, u64)
     Ok(Some((start, size)))
 }
 
+/// What a setup holds after its program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum Holds {
+    Programs,
+    /// Nothing was ever appended: the uninstaller.
+    Nothing,
+    /// Less than was appended: a download that broke off. Nothing of it can be installed, and it is no uninstaller either.
+    Cut,
+}
+
+/// What `file` holds.
+#[allow(dead_code)]
+pub fn holds<R: Read + Seek>(file: &mut R) -> std::io::Result<Holds> {
+    if locate(file)?.is_some() {
+        return Ok(Holds::Programs);
+    }
+    let len = file.seek(SeekFrom::End(0))?;
+    let mut head = vec![0u8; 4096.min(len as usize)];
+    file.seek(SeekFrom::Start(0))?;
+    file.read_exact(&mut head)?;
+    let Some(pe) = Pe::read(&head) else { return Ok(Holds::Nothing) };
+    // (a signed program without programs has its certificates right after it, at most aligned)
+    let ends = match pe.certificates {
+        Some((offset, size)) if offset + size <= len => offset,
+        Some(_) => return Ok(Holds::Cut),
+        None => len,
+    };
+    Ok(if ends > pe.sections_end + 7 { Holds::Cut } else { Holds::Nothing })
+}
+
 /// What `locate` needs of a program's headers.
 struct Pe {
     /// Where the last section's bytes end in the file.
@@ -160,5 +191,21 @@ mod tests {
         lying.extend_from_slice(&100u64.to_le_bytes());
         lying.extend_from_slice(MAGIC);
         assert_eq!(locate(&mut Cursor::new(lying)).unwrap(), None);
+    }
+
+    /// 2027-01-01: a setup of which only a part had come opened the uninstaller.
+    #[test]
+    fn a_setup_cut_short_is_not_the_uninstaller() {
+        let what = |file: &[u8]| holds(&mut Cursor::new(file)).unwrap();
+        let whole = appended(&program(), &[7u8; 5000]);
+        assert_eq!((what(&whole), what(&signed(whole.clone()))), (Holds::Programs, Holds::Programs));
+        assert_eq!((what(&program()), what(&signed(program()))), (Holds::Nothing, Holds::Nothing), "the uninstaller, signed or not");
+        for missing in [1, 8, 16, 17, 2500, 5000] {
+            assert_eq!(what(&whole[..whole.len() - missing]), Holds::Cut, "{missing} bytes missing");
+        }
+        let signed = signed(whole);
+        for missing in [1, 1200, 1300, 4000] {
+            assert_eq!(what(&signed[..signed.len() - missing]), Holds::Cut, "signed, {missing} bytes missing");
+        }
     }
 }

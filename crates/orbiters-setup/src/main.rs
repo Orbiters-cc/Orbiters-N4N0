@@ -25,6 +25,8 @@ mod at_quit;
 mod companions;
 #[cfg(windows)]
 mod install;
+#[cfg(windows)]
+mod opening;
 mod overlay;
 #[cfg(windows)]
 mod swap;
@@ -97,6 +99,13 @@ impl Args {
         }
         parsed
     }
+}
+
+/// What this very file holds, as far as it can be read.
+#[cfg(windows)]
+fn holds() -> overlay::Holds {
+    let file = std::env::current_exe().and_then(std::fs::File::open);
+    file.and_then(|mut file| overlay::holds(&mut file)).unwrap_or(overlay::Holds::Programs)
 }
 
 /// The programs this setup installs, appended after it by `cargo xtask dist` ([`overlay`]), read once; none in the
@@ -176,6 +185,7 @@ fn test_load(running: Option<PathBuf>) {
 fn main() {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     trace::stage("main");
+    system::windows_libraries_first();
     // A test's sandbox (`ORBITERS_SETUP_SANDBOX`): its private registry before anything reads one.
     if let Err(e) = system::enter_sandbox() {
         eprintln!("the setup sandbox could not open: {e:#}"); // i18n: not shown (a test's log line)
@@ -219,12 +229,30 @@ fn main() {
     if let Some(update) = &at_quit {
         update.watch();
     }
+    let way = watch::Way::of(&raw);
+    let mut args = Args::parse(raw.iter().cloned());
+    let pictures = raw.iter().any(|a| a == "--screenshots");
+    let holds = holds();
+    // Whether this process is the one that is seen: neither without a window, nor one that only starts another.
+    let speaks = !args.silent && !args.recover && !pictures && at_quit.is_none();
+    if speaks && args.mode != Mode::Uninstall && holds != overlay::Holds::Nothing {
+        opening::begin(&format!("opened for {:?}, {}", args.mode, way.word())); // i18n: not shown (a file for us)
+    }
+    if holds == overlay::Holds::Cut && matches!(args.mode, Mode::Install | Mode::Update) && !args.recover && !pictures {
+        std::process::exit(cut_short(speaks));
+    }
+    // The uninstaller started without asking for anything: it is there to uninstall.
+    if holds == overlay::Holds::Nothing && args.mode == Mode::Install {
+        args.mode = Mode::Uninstall;
+    }
     // An update says so before anything else: what it holds is read next, a hundred megabytes and more.
-    let notice = {
-        let args = Args::parse(raw.iter().cloned());
-        let shows = args.mode == Mode::Update && !args.silent && !args.recover && !args.hidden && !raw.iter().any(|a| a == "--screenshots");
-        shows.then(ui::update_notice).flatten()
-    };
+    let notice = (speaks && args.mode == Mode::Update && !args.hidden).then(ui::update_notice).flatten();
+    // Watched from here on, before that is read: a disk or an antivirus can hold it up as well as a graphics card.
+    let window = speaks && way != watch::Way::Boxes && (args.mode != Mode::Uninstall || args.relocated);
+    if window {
+        opening::answers_for_itself(&raw, way);
+        watch::begin(&raw);
+    }
     trace::stage("notice");
     let payload = payload();
     trace::stage("payload");
@@ -237,14 +265,8 @@ fn main() {
         }
         return;
     }
-    let way = watch::Way::of(&raw);
-    let mut args = Args::parse(raw.iter().cloned());
     if args.recover {
         std::process::exit(recover(&args));
-    }
-    // The uninstaller started without asking for anything: it is there to uninstall.
-    if payload.is_none() && args.mode == Mode::Install {
-        args.mode = Mode::Uninstall;
     }
     if args.mode == Mode::Uninstall && !args.relocated {
         std::process::exit(relocate(&args));
@@ -254,19 +276,49 @@ fn main() {
     } else if args.silent {
         silent(&args, payload)
     } else {
-        let shown = if way == watch::Way::Boxes {
+        let shown = if window {
+            // (What comes now is what can end this process.)
+            watch::is_there(WATCHED_WITHIN);
+            let run = std::panic::AssertUnwindSafe(|| ui::run(args.clone(), payload, notice, way == watch::Way::Software));
+            let shown = std::panic::catch_unwind(run).unwrap_or_else(|_| Err(anyhow::anyhow!("a panic"))); // i18n: not shown (the log)
+            let shown = shown.map_err(|e| {
+                eprintln!("the setup's window could not open: {e:#}"); // i18n: not shown (a log line)
+                opening::note(&format!("the window did not go on: {e:#}")); // i18n: not shown (a file for us)
+            });
+            watch::over();
+            shown.ok()
+        } else {
             drop(notice);
             None
-        } else {
-            watch::begin(&raw);
-            let shown = ui::run(args.clone(), payload, notice, way == watch::Way::Software).map_err(|e| eprintln!("the setup's window could not open: {e:#}")).ok();
-            watch::over();
-            shown
         };
-        // No window (no usable graphics): Windows' own message boxes instead.
-        shown.unwrap_or_else(|| fallback(&args, payload))
+        match shown {
+            Some(code) => code,
+            // It was there, and what it had begun may be under way still.
+            None if watch::shown() => {
+                system::message(&opening::stopped(), false, true);
+                1
+            }
+            // No window (no usable graphics): Windows' own message boxes instead.
+            None => fallback(&args, payload),
+        }
     };
     std::process::exit(code);
+}
+
+/// How long the window waits for its watcher: an antivirus can hold that for longer, and nobody waits before nothing for it.
+#[cfg(windows)]
+const WATCHED_WITHIN: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// Only a part of this setup came: nothing of it can be installed.
+#[cfg(windows)]
+fn cut_short(speaks: bool) -> i32 {
+    opening::note("only a part of this file is there"); // i18n: not shown (a file for us)
+    let said = opening::not_whole();
+    eprintln!("{said}");
+    if speaks {
+        system::message(said, false, true);
+    }
+    1
 }
 
 #[cfg(not(windows))]
@@ -553,6 +605,7 @@ fn fallback(args: &Args, payload: Option<&'static [u8]>) -> i32 {
         Mode::Update => None,
     };
     if let Some(question) = ask {
+        let question = opening::with_file(format!("{}\n\n{question}", opening::asked_by_windows()));
         if !system::message(&question, true, false) {
             done_relocated(args);
             return 1;
@@ -583,7 +636,8 @@ fn fallback(args: &Args, payload: Option<&'static [u8]>) -> i32 {
             0
         }
         Err(e) => {
-            system::message(&format!("{e:#}"), false, true);
+            opening::note("it failed"); // i18n: not shown (a file for us)
+            system::message(&opening::with_file(format!("{e:#}")), false, true);
             1
         }
     }

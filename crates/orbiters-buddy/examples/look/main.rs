@@ -1,9 +1,12 @@
 //! The avatar on the desktop, looked at where nobody sees it: `--film <script>` draws a made-up desktop, `--rehearse <script> --with
-//! <windows>` is the real overlay on a desktop of its own with windows made for it. Never on the desktop somebody uses.
+//! <windows>` is the real overlay on a desktop of its own with windows made for it,
+//! `--pace <plans>` counts how smoothly it moves with nobody near. Never on the desktop somebody uses.
 #[cfg(windows)]
 mod film;
 #[cfg(windows)]
 mod icons;
+#[cfg(windows)]
+mod pace;
 #[cfg(windows)]
 mod rehearse;
 
@@ -36,6 +39,10 @@ fn main() -> anyhow::Result<()> {
         let cell = num("--cell", 300.0) as usize;
         film::sheet(&mut f, std::path::Path::new(&value("--out").unwrap_or("renders/film.png".into())), num("--from", 0.0), num("--every", 0.1), num("--n", 24.0) as usize, num("--columns", 8.0) as usize, (cell, cell * 11 / 10), view);
         return Ok(());
+    }
+    if let Some(plans) = value("--pace") {
+        let c = character(body.as_deref())?;
+        return plans.split(',').try_for_each(|what| pace::pace(&c, what, num("--hip", 92.0), num("--hz", 60.0)));
     }
     if let Some(w) = value("--windows") {
         rehearse::windows(&w);
@@ -89,6 +96,7 @@ fn character(name: Option<&str>) -> anyhow::Result<orbiters_character::format::C
         "human" => character(Build::HUMAN),
         "small" => character(Build::SMALL),
         "digitigrade" => character(Build::DIGITIGRADE),
+        "fluffy" => character(Build::FLUFFY),
         file => orbiters_character::format::Character::read(&std::fs::read(file)?)?,
     })
 }

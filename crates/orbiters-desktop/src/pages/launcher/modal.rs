@@ -106,6 +106,7 @@ fn one(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, clock: f64) {
     let (id, from, opened, closing, other) = (modal.id.clone(), modal.from, modal.opened, modal.closing, modal.other);
     if closing.is_none() {
         super::person_groups::ask_more(cx, state, &id, clock);
+        super::common::ask(&ctx, cx, state, &id, clock);
     }
     // (Enter and Escape of the question about a group are its own.)
     let asking = closing.is_none() && super::person_groups::keys(&ctx, cx, state, clock);
@@ -358,6 +359,7 @@ fn sections(ui: &mut Ui, cx: &mut Cx, state: &mut State, profile: &Profile, who:
         let rows = facts.len().div_ceil(fact_columns(ui.available_width(), facts.len()));
         entrance.section(ui, rows as f32 * 50.0 - 6.0, &mut |ui, r| fact_grid(ui, &friend.id, r, &facts));
     }
+    let other = super::common::section(ui, state, &friend.id, profile.mutual_friends, who, entrance);
     if who == Who::Friend {
         together(ui, state, friend, who, entrance);
     }
@@ -368,6 +370,10 @@ fn sections(ui: &mut Ui, cx: &mut Cx, state: &mut State, profile: &Profile, who:
     super::person_groups::section(ui, cx, state, &friend.id, who, entrance, clock);
     if matches!(cx.go, Some(super::super::Go::Group { .. })) {
         leave(cx, state, clock);
+    }
+    // (Last: from here on the window is the other's.)
+    if let Some((id, name, from)) = other {
+        state.open_person(ui.ctx(), cx, &id, &name, from);
     }
 }
 

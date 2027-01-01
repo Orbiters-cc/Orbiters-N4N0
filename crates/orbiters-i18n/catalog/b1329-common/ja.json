@@ -1,0 +1,9 @@
+{
+  "No friends in common.": "共通のフレンドはいません。",
+  "Reading your friends in common…": "共通のフレンドを読み込んでいます…",
+  "Reading the rest…": "残りを読み込んでいます…",
+  "They do not share their friends. These are the ones who named them.": "この人はフレンドを公開していません。表示しているのは、この人をフレンドに挙げている人たちです。",
+  "They do not share their friends, so who you have in common cannot be known.": "この人はフレンドを公開していないため、共通のフレンドは分かりません。",
+  "VRChat cannot be asked now. Open this again in a while.": "今はVRChatに問い合わせできません。しばらくしてからもう一度開いてください。",
+  "{count} more whom VRChat does not name": "ほかに{count}人（VRChatが名前を出していません）"
+}

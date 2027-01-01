@@ -134,6 +134,11 @@ impl DynLib {
     where
         P: AsRef<std::ffi::OsStr>,
     {
+        // Orbiters: a library named without a place is Windows' own, never one beside the program.
+        if std::path::Path::new(filename.as_ref()).components().count() == 1 {
+            const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+            return unsafe { libloading::os::windows::Library::load_with_flags(filename, LOAD_LIBRARY_SEARCH_SYSTEM32) }.map(|inner| Self { inner: inner.into() });
+        }
         unsafe { libloading::Library::new(filename) }.map(|inner| Self { inner })
     }
 

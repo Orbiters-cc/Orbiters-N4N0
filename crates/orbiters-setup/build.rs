@@ -40,6 +40,11 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../build_resources.rs");
+    // Windows' libraries come from Windows' folder alone: one of the same name beside this program (a game's `dxgi.dll` in the downloads) would be
+    // loaded in its place, before a line of ours runs. What is loaded later: `system::windows_libraries_first`.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
     // A release without its manifest would ask for administrator rights: not one to ship.
     #[cfg(windows)]
     resources::embed_or_stop(resources::Resources {

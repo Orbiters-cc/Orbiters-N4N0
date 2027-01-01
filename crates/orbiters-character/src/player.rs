@@ -56,6 +56,8 @@ pub struct Player {
     started: bool,
     /// Some corners of its surface, for what falls off it.
     skin: Vec<Vertex>,
+    /// The corners that stick out farthest from each bone, as the bones that hold them have them, with the share of each.
+    outline: Arc<[[(u32, Vec3, f32); 4]]>,
     /// Where its head is on the way to what it looks at.
     gaze: Gaze,
     /// The hand on it.
@@ -107,7 +109,7 @@ impl Player {
         }
         let ctx = Ctx::new(rig.clone(), Arc::new(skel.clone()));
         let frame = Frame::new(&ctx);
-        Self { rig, skel, chains, tails, ears, own, tail: Living::default(), binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], gaze: Gaze::default(), touch: Touch::default(), popped: None, body: None, cloth: None }
+        Self { rig, skel, chains, tails, ears, own, tail: Living::default(), binds, act, time: 0.0, ctx, frame, shaped: vec![], history: VecDeque::new(), started: false, skin: vec![], outline: Arc::default(), gaze: Gaze::default(), touch: Touch::default(), popped: None, body: None, cloth: None }
     }
 
     /// Another one of the same avatar, standing at the beginning of the same animation: for pictures of it beside this one.
@@ -134,6 +136,7 @@ impl Player {
             history: VecDeque::new(),
             started: false,
             skin: self.skin.clone(),
+            outline: self.outline.clone(),
             gaze: Gaze::default(),
             touch: Touch::default(),
             popped: None,
@@ -146,6 +149,12 @@ impl Player {
     pub fn take_skin(&mut self, all: &[Vertex]) {
         const KEPT: usize = 512;
         self.skin = (0..KEPT.min(all.len())).map(|i| all[i * all.len() / KEPT.min(all.len())]).collect();
+        self.outline = outline(all, &self.binds);
+    }
+    /// Where the corners are now that stick out farthest from each bone: whatever of its surface moves, one of them goes about as far.
+    /// (A bone's own place says little of that: the fur of a tail is a long way from any.)
+    pub fn outline(&self) -> Vec<Vec3> {
+        self.outline.iter().map(|held| held.iter().filter(|h| h.2 > 0.0).map(|(b, at, w)| self.skel.world[*b as usize].transform_point3(*at) * *w).sum()).collect()
     }
 
     /// What cloth lies on ([`Skin::new`], on a worker). Without it a cloth stays as the animation has it.
@@ -523,6 +532,45 @@ impl Player {
     }
 }
 
+/// [`Player::outline`]'s: for every bone the corner it holds that is farthest from it, the one farthest from that, and the one farthest
+/// from both. Of some twenty thousand corners: between those of a finer one is nothing that goes elsewhere.
+fn outline(all: &[Vertex], binds: &[(usize, Mat4)]) -> Arc<[[(u32, Vec3, f32); 4]]> {
+    let some = || all.iter().step_by(all.len() / 20_000 + 1);
+    // Which bone holds most of it, and where it is for that.
+    let most = |v: &Vertex| {
+        let k = (0..4).max_by_key(|k| v.weights[*k]).unwrap_or(0);
+        let (b, bind) = binds.get(usize::from(v.joints[k]))?;
+        Some((*b, bind.transform_point3(v.pos.into()))).filter(|(_, at)| at.is_finite())
+    };
+    let held: Vec<_> = some().filter_map(|v| Some((most(v)?, v))).collect();
+    let bones = held.iter().map(|((b, _), _)| b + 1).max().unwrap_or(0);
+    let mut near = vec![f32::MAX; held.len()];
+    let mut from = vec![Some(Vec3::ZERO); bones];
+    let mut out = vec![];
+    for round in 0..3 {
+        let mut far: Vec<(f32, Option<usize>)> = vec![(0.0, None); bones];
+        for (i, ((b, at), _)) in held.iter().enumerate() {
+            // (The first is measured from the bone, which is none of them.)
+            let d = from[*b].map_or(0.0, |f| f.distance_squared(*at));
+            near[i] = if round < 2 { d } else { near[i].min(d) };
+            if near[i] > far[*b].0 {
+                far[*b] = (near[i], Some(i));
+            }
+        }
+        for (b, (_, i)) in far.iter().enumerate() {
+            from[b] = i.map(|i| held[i].0.1);
+            out.extend(i.map(|i| held[i].1));
+        }
+    }
+    let all_of = |v: &Vertex| {
+        std::array::from_fn(|k| {
+            let w = f32::from(v.weights[k]) / 65535.0;
+            binds.get(usize::from(v.joints[k])).map_or((0, Vec3::ZERO, 0.0), |(b, bind)| (*b as u32, bind.transform_point3(v.pos.into()), w))
+        })
+    };
+    out.into_iter().map(all_of).collect()
+}
+
 /// The mouse near its face, in whatever animation: eyes and head go there, its lids come up for it, and it tilts its head a little.
 fn stares(f: &mut Frame, ctx: &Ctx, k: f32) {
     let k = k * ctx.stare;
@@ -564,6 +612,38 @@ impl Act {
 mod tests {
     use super::*;
     use crate::made_up::{Build, character};
+
+    /// Whatever moves on it, one of the corners kept of its surface goes about as far as the one of them all that goes farthest.
+    #[test]
+    fn its_outline_moves_as_far_as_its_skin() {
+        for b in [Build::HUMAN, Build::SMALL, Build::DIGITIGRADE, Build::FLUFFY] {
+            let c = character(b);
+            let (rig, skel) = Rig::new(&c).unwrap();
+            let model = crate::mesh::Model::new(&c, &skel, &rig.faces, rig.floor).unwrap();
+            let mut p = Player::new(&c, Arc::new(rig), skel, model.binds.clone(), &crate::acts::ACTS[0]);
+            p.take_skin(&model.vertices);
+            let kept = p.outline().len();
+            assert!(kept > 60 && kept <= 3 * p.skel.len(), "{kept}");
+            let all = |p: &Player| {
+                let m: Vec<Mat4> = p.palette().collect();
+                model.vertices.iter().map(|v| v.joints.iter().zip(v.weights).map(|(j, w)| m[usize::from(*j)].transform_point3(v.pos.into()) * (f32::from(w) / 65535.0)).sum::<Vec3>()).collect::<Vec<_>>()
+            };
+            let unit = p.rig.unit;
+            let most = |a: &[Vec3], b: &[Vec3]| a.iter().zip(b).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max) / unit;
+            let (mut skin, mut outline) = (all(&p), p.outline());
+            let (mut of_all, mut of_kept) = (vec![], vec![]);
+            for _ in 0..40 {
+                p.advance(0.1);
+                let (s, o) = (all(&p), p.outline());
+                of_all.push(most(&s, &skin));
+                of_kept.push(most(&o, &outline));
+                (skin, outline) = (s, o);
+            }
+            for (a, k) in of_all.iter().zip(&of_kept) {
+                assert!(*k > 0.75 * a && *k <= a + 1e-3, "{k} of {a} hip heights, {b:?}");
+            }
+        }
+    }
 
     /// Worn in VR a tail does what VRChat makes of the scene's own PhysBones: nothing we add to it here goes along.
     #[test]

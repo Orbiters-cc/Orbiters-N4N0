@@ -6,8 +6,12 @@
   "Smart App Control, or a policy of this computer, stopped it. Whoever manages this computer can allow it.": "Le Contrôle intelligent des applications, ou une stratégie de cet ordinateur, l’a arrêtée. La personne qui gère cet ordinateur peut l’autoriser.",
   "The graphics card did not open this window, so it is drawn without it, slower. Restart this computer; if it happens again, update the driver of the graphics card.": "La carte graphique n’a pas ouvert cette fenêtre : elle est dessinée sans elle, plus lentement. Redémarre cet ordinateur ; si ça recommence, mets à jour le pilote de la carte graphique.",
   "The setup of Orbiters - N4N0 is opening. This takes longer than usual.": "L’installateur d’Orbiters - N4N0 s’ouvre. C’est plus long que d’habitude.",
+  "The setup of Orbiters - N4N0 stopped on a fault. Open it again.": "L’installateur d’Orbiters - N4N0 s’est arrêté sur une erreur. Ouvre-le à nouveau.",
+  "The setup's own window could not open on this computer, so Windows asks you instead.": "La fenêtre de l’installateur n’a pas pu s’ouvrir sur cet ordinateur, alors c’est Windows qui te pose la question.",
   "The setup's window could not open: {error}": "La fenêtre de l’installateur n’a pas pu s’ouvrir : {error}",
   "The window of Orbiters - N4N0 could not open.": "La fenêtre d’Orbiters - N4N0 n’a pas pu s’ouvrir.",
+  "This file is not whole: its download broke off. Delete it, download the setup again from orbiters.cc/n4n0, and open the new file.": "Ce fichier n’est pas complet : son téléchargement s’est interrompu. Supprime-le, télécharge à nouveau l’installateur sur orbiters.cc/n4n0 et ouvre le nouveau fichier.",
   "Try again now?": "Réessayer maintenant ?",
+  "What happened is in this file, which helps us if you send it: {file}": "Ce qui s’est passé est dans ce fichier ; nous l’envoyer nous aide : {file}",
   "Without the graphics card: slower": "Sans la carte graphique : plus lent"
 }

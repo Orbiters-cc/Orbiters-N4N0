@@ -343,6 +343,20 @@ pub fn asked(say: impl Fn(Stands) + Send + 'static) {
     }
 }
 
+/// The person opens the app and then closes the window it gave them: not within this long. A window that closes so soon after it was asked for
+/// had been told to before, and had not come to it yet: it is none to have opened the app for.
+const MEANT: Duration = Duration::from_secs(1);
+
+/// What the answer to somebody who asked `since` ago may say of a window that closes, `left_before` by its own word: whether it did before.
+fn closed_before(left_before: bool, since: Duration) -> bool {
+    left_before || since < MEANT
+}
+
+/// Whether a window that is up needs no more be done for. `covered`: behind other windows; `since`: it has something to show.
+fn settled(covered: bool, nudged: u32, may_come_forward: bool, since: Duration) -> bool {
+    !covered || nudged >= 2 || !may_come_forward || since > Duration::from_secs(3)
+}
+
 /// How often the window is looked at, and how often the service hears of it meanwhile.
 const LOOK: Duration = Duration::from_millis(100);
 const SAY: Duration = Duration::from_secs(1);
@@ -364,6 +378,10 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
     let mut said: Option<Instant> = None;
     let mut calls: Option<Calls> = None;
     let mut nudged = 0u32;
+    // Since when it has something to show. (A new one is nudged from then on: it used up its nudges while it started, and stayed behind.)
+    let mut drawn = (frames > 0).then_some(begun);
+    // It was up since it was asked: the person who puts it in the taskbar after that wants it there.
+    let mut stood = false;
     while ASKED.locked().times == times {
         let now = Instant::now();
         let turned = TURNS.load(Ordering::Acquire);
@@ -382,14 +400,20 @@ fn answer(times: u64, say: &impl Fn(Stands)) {
         let place = place();
         let window = Seen::now();
         let drew = SHOWN.load(Ordering::Acquire);
-        let up = is_up(last_turn.map(|at| now.duration_since(at)), (frames, drew), REFUSED.locked().is_some(), &window, now.duration_since(begun));
+        if drawn.is_none() && drew > 0 {
+            (drawn, nudged) = (Some(now), 0);
+        }
+        let shows = now.duration_since(drawn.unwrap_or(begun));
+        // (one that was there may have been told to close: [`MEANT`])
+        stood = stood || is_up(last_turn.map(|at| now.duration_since(at)), (frames, drew), REFUSED.locked().is_some(), &window, now.duration_since(begun));
+        let up = stood && (frames == 0 || now.duration_since(begun) >= MEANT);
         let due = read || said.is_none_or(|at| now.duration_since(at) >= SAY);
-        let leaving = (place == Place::Leaving).then_some(left_before);
+        let leaving = (place == Place::Leaving).then(|| closed_before(left_before, now.duration_since(begun)));
         // (which of the two the frame shows: a window at once behind another has the time to come before it)
-        let settled = !window.covered || nudged >= 2 || !may_come_forward() || now.duration_since(begun) > Duration::from_secs(3);
+        let settled = settled(window.covered, nudged, may_come_forward(), shows);
         let done = up && settled || leaving.is_some();
-        if !up || !settled {
-            nudge(&window, now.duration_since(begun), &mut nudged);
+        if !stood || !settled {
+            nudge(&window, shows, &mut nudged);
         }
         if due || done {
             // What it costs to ask Windows is paid only for a window that takes its time.
@@ -725,6 +749,19 @@ mod tests {
         assert!(!is_up(Some(S(19)), (0, 0), false, &mac, S(20)), "it turned once and hangs since");
         assert!(!is_up(turns, (0, 0), true, &mac, S(60)), "refused a surface");
         assert!(!is_up(turns, (0, 0), false, &Seen { may_be_unseen: false, ..mac }, S(60)), "60104: Windows would have shown it");
+    }
+
+    /// Found beside 60666: the app opened again in the moment its window closes. That window was asked, and said that it was closed since.
+    #[test]
+    fn a_window_that_closes_as_the_app_is_opened_again_is_no_answer_to_it() {
+        assert!(closed_before(false, Duration::from_millis(60)) && closed_before(true, S(9)));
+        assert!(!closed_before(false, S(2)), "the person had a look at it");
+    }
+
+    #[test]
+    fn a_new_window_that_was_asked_for_does_not_stay_behind_others() {
+        assert!(!settled(true, 0, true, Duration::from_millis(100)) && settled(true, 2, true, S(1)) && settled(false, 0, true, Duration::ZERO));
+        assert!(settled(true, 0, false, Duration::ZERO), "one nobody asked for stays where it is");
     }
 
     #[test]

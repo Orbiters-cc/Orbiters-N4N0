@@ -126,7 +126,7 @@ fn tray() -> anyhow::Result<TrayIcon> {
     MenuEvent::set_event_handler(Some(|e: MenuEvent| {
         let Some(service) = SERVICE.get() else { return };
         match e.id.0.as_str() {
-            "show" => service.show_window(),
+            "show" => service.show_window_for(crate::service::Asks::Tray),
             // Batch 1203 B: as Windows' tray (`Service::restart_from_tray`), off the menu bar's thread.
             "restart" => {
                 let service = service.clone();

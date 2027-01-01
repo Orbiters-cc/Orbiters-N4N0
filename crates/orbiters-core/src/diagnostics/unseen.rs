@@ -5,7 +5,7 @@
 //! (production 2026-12: 29 reports "the cause is unknown" and "neither the app nor Windows recorded a crash", none of which could be worked on).
 
 use super::around::Around;
-use super::{Running, TrailLine, OPENED_AGAIN};
+use super::{Running, TrailLine, HIDDEN_START, OPENED_AGAIN, WINDOW_BEHIND, WINDOW_STANDS};
 
 /// The codes another program or Windows ends one with: Task Manager's, a closed session's and a closed console's.
 const FROM_OUTSIDE: [u32; 3] = [1, 0x4001_0004, 0xC000_013A];
@@ -39,17 +39,27 @@ pub(crate) fn of(before: &Running, code: Option<u32>, gone: Option<i64>, trail: 
     let slept = around.slept_after(sign);
     // The last moment it is known to have been there.
     let there = gone.unwrap_or(sign).max(sign);
-    let mut opened = trail.iter().filter(|l| l.text == OPENED_AGAIN).filter(|l| {
+    let opened = trail.iter().enumerate().filter(|(_, l)| l.text == OPENED_AGAIN).filter(|(_, l)| {
         let at = (l.at_ms / 1000) as i64;
         at >= there - OPENED_WITHIN_S && at <= now
     });
-    let mut times = opened.by_ref().count();
+    let (mut times, mut behind) = (0usize, 0usize);
+    for came in opened.map(|(i, _)| came_of(&trail[i + 1..])) {
+        match came {
+            Came::Nothing => times += 1,
+            Came::Behind => behind += 1,
+            Came::Window | Came::NotAsked => {}
+        }
+    }
     if before.version != version {
         // A new version's own start is one of them.
         times = times.saturating_sub(1);
     }
     if times > 0 && !slept {
         return Unseen::Cause("The app was opened again just before it was ended from outside: its window had not come up, or not in time.".into()); // i18n: not shown (a report)
+    }
+    if behind > 0 && !slept {
+        return Unseen::Cause("The app was opened again just before it was ended from outside: its window stood behind other windows.".into()); // i18n: not shown (a report)
     }
     if gone.is_some_and(|gone| gone - sign > SILENT_S) && !slept {
         return Unseen::Cause("The app had given no sign of life for minutes when it was ended from outside: all of it stood still.".into()); // i18n: not shown (a report)
@@ -65,6 +75,30 @@ pub(crate) fn of(before: &Running, code: Option<u32>, gone: Option<i64>, trail: 
     } else {
         "nobody saw it end" // i18n: not shown (a name of the statistics)
     })
+}
+
+/// What another start of the app got from the run that was there.
+enum Came {
+    /// Nothing that the run's lines tell of.
+    Nothing,
+    /// A window, behind the others.
+    Behind,
+    Window,
+    /// It was a hidden one.
+    NotAsked,
+}
+
+/// `after`: the trail's lines after that start's own.
+fn came_of(after: &[TrailLine]) -> Came {
+    let own = after.iter().position(|l| l.text == OPENED_AGAIN).unwrap_or(after.len());
+    if after[..own].iter().any(|l| l.text.contains(HIDDEN_START)) {
+        return Came::NotAsked;
+    }
+    match after.iter().rfind(|l| l.text.contains(WINDOW_STANDS)) {
+        Some(l) if l.text.contains(WINDOW_BEHIND) => Came::Behind,
+        Some(_) => Came::Window,
+        None => Came::Nothing,
+    }
 }
 
 #[cfg(test)]
@@ -115,6 +149,23 @@ mod tests {
         assert_eq!(judged(None, None, &opened(&[TEN - 4000]), TEN + 60, "0.3.18"), Unseen::Counted("nobody saw it end"));
         // The only one is the new version's own start (59387).
         assert_eq!(judged(None, None, &opened(&[TEN + 20]), TEN + 45, "0.3.19"), Unseen::Counted("another version replaced it"));
+    }
+
+    /// 60666: "its window had not come up" was said of every other start, a hidden one and one whose window stood there among them.
+    #[test]
+    fn a_hidden_start_and_a_window_that_came_are_no_app_opened_in_vain() {
+        let judge = |lines: &[&str]| {
+            let line = |text: &&str| TrailLine { at: String::new(), level: super::super::Severity::Info, text: text.to_string(), offset_ms: None, at_ms: ((TEN - 30) * 1000) as u64 };
+            judged(None, None, &lines.iter().map(line).collect::<Vec<_>>(), TEN + 60, "0.3.18")
+        };
+        let (hidden, stands) = (format!("service service:2140 {HIDDEN_START}"), format!("service service::window_watch:250 {WINDOW_STANDS} before the others, 900 ms after it was asked for"));
+        let behind = format!("service service::window_watch:250 {WINDOW_STANDS} {WINDOW_BEHIND}, 2100 ms after it was asked for");
+        assert_eq!(judge(&[OPENED_AGAIN, &hidden]), Unseen::Counted("nobody saw it end"));
+        assert_eq!(judge(&[OPENED_AGAIN, &stands]), Unseen::Counted("nobody saw it end"));
+        assert_eq!(judge(&[OPENED_AGAIN, OPENED_AGAIN, &stands]), Unseen::Counted("nobody saw it end"), "the second time it came");
+        assert!(is_cause(judge(&[OPENED_AGAIN, &behind]), "behind other windows"));
+        assert!(is_cause(judge(&[&stands, OPENED_AGAIN]), "had not come up"), "that one was there before");
+        assert!(is_cause(judge(&[OPENED_AGAIN, OPENED_AGAIN, &hidden]), "had not come up"), "the first was no hidden one");
     }
 
     #[test]

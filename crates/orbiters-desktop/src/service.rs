@@ -23,12 +23,14 @@ use std::time::{Duration, Instant};
 
 mod buddy;
 mod window_watch;
-use window_watch::Draws;
+pub(crate) use window_watch::Asks;
+use window_watch::{where_it_stands, Draws};
 
 struct Link {
     id: u64,
     role: Role,
     pid: u32,
+    since: Instant,
     mailbox: Arc<Mailbox>,
     #[cfg(test)]
     writes: Arc<AtomicU64>,
@@ -306,13 +308,14 @@ impl Service {
         let linked = self.links.locked().iter().find(|l| l.role == Role::Window).map(|l| (l.pid, l.mailbox.clone()));
         match linked {
             Some((pid, mailbox)) => {
+                log_info!("a page of the window is asked for: a window is there, {stands}", stands = Word(where_it_stands(pid))); // i18n: not shown (the log)
                 allow_foreground(pid);
                 mailbox.post(ToClient::ShowPage { page: page.clone() });
                 self.see_to_the_window(Some(page));
             }
             None => {
                 *self.page_for_window.locked() = Some(page);
-                self.show_window();
+                self.show_window_for(Asks::Page);
             }
         }
     }
@@ -367,16 +370,28 @@ impl Service {
 
     /// Brings the window to the front, starting a window process when there is none, and sees to it that it comes up (service/window_watch.rs).
     pub fn show_window(&self) {
+        self.show_window_for(Asks::App);
+    }
+
+    /// The same, and the log has who asked and what came of it (60666: the app was started again, and nothing told what that did).
+    pub(crate) fn show_window_for(&self, who: Asks) {
+        let by = Word(who.said());
         if self.quitting.load(Ordering::Relaxed) {
+            log_info!("{by} asks for the window: none opens, the app quits", by = by); // i18n: not shown (the log)
             return;
         }
         self.forget_ended_windows();
-        let link = self.links.locked().iter().find(|l| l.role == Role::Window).map(|l| (l.pid, l.mailbox.clone()));
-        if let Some((pid, mailbox)) = link {
+        if who != Asks::Page {
+            self.asked.locked().itself = true;
+        }
+        let link = self.links.locked().iter().find(|l| l.role == Role::Window).map(|l| (l.pid, l.mailbox.clone(), l.since.elapsed()));
+        if let Some((pid, mailbox, age)) = link {
+            log_info!("{by} asks for the window: one is there for {s} s, {stands}: it is told to come", by = by, s = age.as_secs(), stands = Word(where_it_stands(pid))); // i18n: not shown (the log)
             allow_foreground(pid);
             mailbox.post(ToClient::Show);
         } else {
-            self.start_window_if_none(None);
+            let came = self.start_window_if_none(None);
+            log_info!("{by} asks for the window: {came}", by = by, came = came); // i18n: not shown (the log)
         }
         self.see_to_the_window(None);
     }
@@ -781,7 +796,7 @@ impl Service {
         if crate::automation_open::waiting() {
             self.show_page(crate::automation_open::PAGE.into());
         }
-        self.show_window();
+        self.show_window_for(Asks::Start);
     }
 
     /// Bounded teardown used when Windows confirms session end (`WM_ENDSESSION` with `wParam != 0`), keeping waits
@@ -1114,7 +1129,7 @@ impl Service {
                 }
             }
             // Only the window picks picture files; the upload runs on a thread of its own.
-            ToService::ShowWindow => self.show_window(),
+            ToService::ShowWindow => self.show_window_for(Asks::Menu),
             ToService::ShowPage { page } => self.show_page(page),
             ToService::PreviewNotifyCard { cue } => {
                 crate::desktop_notify::push(crate::desktop_notify::preview_notice(cue));
@@ -1318,7 +1333,7 @@ impl Service {
         }
         {
             let mut links = self.links.locked();
-            links.push(Link { id, role, pid, mailbox: mailbox.clone(),
+            links.push(Link { id, role, pid, since: Instant::now(), mailbox: mailbox.clone(),
                 #[cfg(test)]
                 writes,
             });
@@ -1870,7 +1885,14 @@ fn start_window(exe: &std::path::Path, endpoint: &Endpoint, settings: &Settings,
     }
     // A sandboxed service's window works over its folder, and does not take the foreground from the person.
     if let Some(root) = crate::children::sandboxed_service() {
-        cmd.arg("--sandbox").arg(root).arg("--no-focus");
+        cmd.arg("--sandbox").arg(root);
+        #[cfg(windows)]
+        let keeps_back = crate::no_window::is_looked_at();
+        #[cfg(not(windows))]
+        let keeps_back = true;
+        if keeps_back {
+            cmd.arg("--no-focus");
+        }
     }
     #[cfg(windows)]
     {
@@ -2119,7 +2141,14 @@ pub fn run(hidden: bool, page: Option<String>) -> anyhow::Result<()> {
         }
     })? {
         single::Instance::First(guard) => guard,
-        single::Instance::Other => return Ok(()),
+        single::Instance::Other(asked) => {
+            match asked {
+                single::Asked::Nothing => log_info!("{hidden}", hidden = Word(orbiters_core::diagnostics::HIDDEN_START)), // i18n: not shown (the log)
+                single::Asked::Heard(after) => log_info!("a start beside the app that runs: that one was asked for its window, and heard it after {ms} ms", ms = after.as_millis() as u64), // i18n: not shown (the log)
+                single::Asked::NotHeard(within) => log_warn!("a start beside the app that runs: that one was asked for its window, and did not hear it within {ms} ms", ms = within.as_millis() as u64), // i18n: not shown (the log)
+            }
+            return Ok(());
+        }
     };
     orbiters_core::start_trace::stage("one instance"); // i18n: not shown (the start trace)
     // An update is being installed since the person quit: this process would hold its files. Its setup opens the app after it.

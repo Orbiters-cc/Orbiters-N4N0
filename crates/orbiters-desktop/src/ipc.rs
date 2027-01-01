@@ -181,8 +181,10 @@ pub enum ToClient {
     },
     /// Come to the front.
     Show,
-    /// Say whether you are up ([`crate::window_up`]).
-    AreYouUp,
+    /// Say whether you are up ([`crate::window_up`]). `wanted`: the person asked for the window itself, and it opens for that.
+    AreYouUp {
+        wanted: bool,
+    },
     /// You did not come up and are ended: say where your own thread stands ([`crate::window_up::given_up`]).
     GivenUp,
     /// Come to the front on this page of the app's (`"projects"`, where My Avatar is), as the menus around VRChat ask.
@@ -275,10 +277,7 @@ impl<'de> Deserialize<'de> for ToClient {
                         while map.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
                         ToClient::Show
                     }
-                    "are_you_up" => {
-                        while map.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
-                        ToClient::AreYouUp
-                    }
+                    "are_you_up" => ToClient::AreYouUp { wanted: field!("wanted") },
                     "given_up" => {
                         while map.next_entry::<de::IgnoredAny, de::IgnoredAny>()?.is_some() {}
                         ToClient::GivenUp
@@ -1429,7 +1428,7 @@ impl Client {
                         break;
                     }
                 };
-                let urgent = matches!(msg, ToClient::Show | ToClient::AreYouUp | ToClient::GivenUp | ToClient::ShowPage { .. } | ToClient::Close | ToClient::Notice { .. });
+                let urgent = matches!(msg, ToClient::Show | ToClient::AreYouUp { .. } | ToClient::GivenUp | ToClient::ShowPage { .. } | ToClient::Close | ToClient::Notice { .. });
                 match msg {
                     ToClient::SmoothingAck { id, revision } => {
                         let mut held = c.state.locked();
@@ -1494,7 +1493,10 @@ impl Client {
                         crate::window_up::wanted();
                         c.show.store(true, Ordering::Relaxed);
                     }
-                    ToClient::AreYouUp => {
+                    ToClient::AreYouUp { wanted } => {
+                        if wanted {
+                            crate::window_up::wanted();
+                        }
                         let c = c.clone();
                         crate::window_up::asked(move |stands| c.send(&ToService::WindowStands { stands }));
                     }

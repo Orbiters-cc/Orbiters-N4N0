@@ -3,8 +3,8 @@ use super::*;
 
 /// OpenVR `EVRInputError_IPCError`: returned transiently while SteamVR's input server finishes initializing.
 const IPC_ERROR: i32 = 7;
-/// Startup retry grace attempts (~12-15 s across 3 s intervals) before emitting `WARN` on transient `IPCError`.
-const IPC_GRACE_ATTEMPTS: u8 = 4;
+/// Startup retry grace attempts (30 s across 3 s intervals; 60686: 15 s were not enough right after the computer started) before emitting `WARN` on transient `IPCError`.
+const IPC_GRACE_ATTEMPTS: u8 = 10;
 
 fn is_transient_ipc_error(e: &Unavailable) -> bool {
     matches!(e, Unavailable::Input(_, IPC_ERROR))
@@ -22,10 +22,10 @@ fn lost_in_a_row(last: &mut Option<(Instant, u32)>, now: Instant) -> u32 {
 
 /// What a reading lost for the `n`th time in a row asks for: whether SteamVR is given the action manifest again, and whether it is a
 /// report. Handles taken again from a SteamVR that forgot the manifest are refused again (59230, 59237, 59243: "failed again", error 3):
-/// they come back once it has it, and only what is lost after that lasts.
+/// they come back once it has it, and only what is lost after that lasts. (60414: as SteamVR starts that took three, a second apart.)
 fn after_loss(e: &Unavailable, n: u32) -> (bool, bool) {
     let forgotten = matches!(e, Unavailable::Input(_, INVALID_HANDLE));
-    (forgotten && n >= 2, n >= if forgotten { 3 } else { 2 })
+    (forgotten && n >= 2, n >= if forgotten { 5 } else { 2 })
 }
 
 /// Two readings lost within this are a failure that lasts.
@@ -229,7 +229,7 @@ mod tests {
     #[test]
     fn forgotten_handles_bring_the_manifest_back_before_a_report() {
         let forgotten = Unavailable::Input("GetDigitalActionData".into(), INVALID_HANDLE);
-        assert_eq!([1, 2, 3].map(|n| after_loss(&forgotten, n)), [(false, false), (true, false), (true, true)]);
+        assert_eq!([1, 2, 4, 5].map(|n| after_loss(&forgotten, n)), [(false, false), (true, false), (true, false), (true, true)]);
     }
 
     #[test]

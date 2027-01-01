@@ -180,6 +180,8 @@ pub async fn round(root: &Path, projects: &[(PathBuf, String)], journal: &Path, 
         if open(path) || vpm::may_change(path).is_err() {
             continue;
         }
+        // What an earlier round left beside it as the app quit goes now, whether there is an update or not.
+        vpm::settle_stopped(root, path);
         let Ok(checked) = updates::check_for_keeping(root, path).await else { continue };
         let plan = checked.all;
         if plan.targets.is_empty() {

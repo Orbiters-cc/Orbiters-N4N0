@@ -162,6 +162,14 @@ fn armature_link_refers_to_game_objects_and_not_transforms() {
     assert_eq!(c.meshes[0].skin_bones, [c.bone(HumanBone::Head).unwrap()]);
 }
 
+/// 60690: a scene without the avatar says so in a way the headset tells from a broken one.
+#[test]
+fn an_avatar_taken_out_of_its_scene_is_gone_not_broken() {
+    let (_d, mut s) = fixture();
+    s.avatar_id = "avtr_00000000-0000-0000-0000-000000000000".into();
+    assert!(load(&s, &Limits::default()).unwrap_err().is::<Gone>());
+}
+
 #[test]
 fn another_version_is_rebuilt_and_cancellation_also_stops_a_hit() {
     let (_d, s) = fixture();

@@ -194,7 +194,6 @@
   "Lets an agent such as Claude Code start VRChat on this Mac, go from private instance to private instance and look at its window, through a service on this computer only. On a Mac it cannot walk, click or take 3D pictures yet. Your own keyboard or mouse pauses it.": "Claude Code などのエージェントが、このコンピューターだけのサービスを通じて、この Mac で VRChat を起動し、プライベートインスタンスからプライベートインスタンスへ移動し、そのウィンドウを見られるようにします。Mac ではまだ歩く、クリックする、3D 写真を撮ることはできません。あなた自身のキーボードやマウスの操作で一時停止します。",
   "Library usage": "ライブラリの使用量",
   "Link your VRChat account": "VRChatアカウントをリンク",
-  "Calls require a verified VRChat account": "通話には確認済みの VRChat アカウントが必要です",
   "Listening": "聞き取り中",
   "Listening on port {port}": "ポート{port}で待機中",
   "Listening on port {port}, advertised through OSCQuery": "ポート{port}で待機中、OSCQueryで通知しています",

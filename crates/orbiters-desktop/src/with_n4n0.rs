@@ -18,7 +18,8 @@ pub const NOT_SEEN: &str = mark("No N4N0 seen for {name}. If they use it, they m
 /// Where Orbiters takes verified links alone.
 pub const NOT_SEEN_VERIFIED: &str = mark("No N4N0 seen for {name}. If they use it, their VRChat account may not be linked to Orbiters, or the link isn't verified.");
 /// Call: nobody is said to lack N4N0 because they cannot be rung now (calls off, N4N0 closed, no verified link).
-pub const NO_CALL: &str = mark("{name} can't be called right now. Calls need N4N0 open and a verified VRChat link on both sides.");
+/// Short on purpose: the window over the game draws it on one line after "Call" (the Social sheet's tests measure it).
+pub const NO_CALL: &str = mark("Both of you need N4N0 open and a linked VRChat account.");
 
 /// The "has N4N0" box's list, empty because this side is not ready.
 pub const LIST_CODES_OFF: &str = mark("“Let my VRChat friends find me” is off in Settings, so N4N0 can't tell which friends have it.");

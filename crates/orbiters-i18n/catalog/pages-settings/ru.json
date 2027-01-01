@@ -195,7 +195,6 @@
   "Lets an agent such as Claude Code start VRChat on this Mac, go from private instance to private instance and look at its window, through a service on this computer only. On a Mac it cannot walk, click or take 3D pictures yet. Your own keyboard or mouse pauses it.": "Позволяет агенту, например Claude Code, запускать VRChat на этом Mac, переходить между приватными инстансами и смотреть на его окно через службу только на этом компьютере. На Mac он пока не может ходить, кликать и делать 3D-фото. Твоя клавиатура или мышь ставит его на паузу.",
   "Library usage": "Объём библиотеки",
   "Link your VRChat account": "Свяжи свой аккаунт VRChat",
-  "Calls require a verified VRChat account": "Для звонков нужен подтверждённый аккаунт VRChat",
   "Listening": "Слушаю",
   "Listening on port {port}": "Слушает порт {port}",
   "Listening on port {port}, advertised through OSCQuery": "Слушает порт {port}, объявлен через OSCQuery",

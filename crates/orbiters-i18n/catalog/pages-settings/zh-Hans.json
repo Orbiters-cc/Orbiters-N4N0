@@ -173,7 +173,6 @@
   "Lets an agent such as Claude Code start VRChat on this Mac, go from private instance to private instance and look at its window, through a service on this computer only. On a Mac it cannot walk, click or take 3D pictures yet. Your own keyboard or mouse pauses it.": "让 Claude Code 之类的代理在这台 Mac 上启动 VRChat，在私人房间之间移动并查看其窗口，仅通过这台电脑上的服务。在 Mac 上它暂时不能行走、点击或拍摄 3D 照片。你自己的键盘或鼠标会暂停它。",
   "Library usage": "Library 占用",
   "Link your VRChat account": "关联你的 VRChat 账号",
-  "Calls require a verified VRChat account": "通话需要经过验证的 VRChat 账号",
   "Listening on port {port}": "正在监听端口 {port}",
   "Listening on port {port}, advertised through OSCQuery": "正在监听端口 {port}，通过 OSCQuery 广播",
   "Log": "日志",

@@ -389,12 +389,10 @@ impl SharedRuntime {
     }
 
     /// The friends here changed or it is time: the presence to send (`None`: nothing to send). `account`: the VRChat account in the
-    /// instance, with what the list of linked accounts says of it: one without a proven link has no presence. `here`: the friends'
+    /// instance, with what the list of linked accounts says of it: one whose link is not enough there has no presence. `here`: the friends'
     /// hashes, sorted. They go only once Orbiters took the account's presence, which first goes without them (batch 1297: a
     /// refused one had sent them all the same), and they follow at the next turn.
     fn presence(&mut self, account: Option<(&str, Standing)>, here: Vec<String>, now: Instant) -> Option<Request> {
-        // (A claim is enough for "Want to play with you" at most, never here.)
-        let account = account.map(|(id, standing)| (id, if standing == Standing::Claimed { Standing::Unproven } else { standing }));
         let account = account.filter(|(id, standing)| self.unlinked.wait(id, *standing, now).is_none());
         let Some((vrchat_id, _)) = account else { return self.withdraw() };
         if self.backoff_until.is_some_and(|t| now < t) {
@@ -945,16 +943,17 @@ mod tests {
         assert!(!rt.wants_stream());
     }
 
-    /// Batch 1297: what Orbiters would refuse is not sent. An account without a proven link has no presence at all; the friends here go
-    /// only for an account whose presence was taken; a link made is asked with at once, one that went withdraws once.
+    /// Batch 1297: what Orbiters would refuse is not sent. An account whose link is not enough there (batch 1331: the plain link is,
+    /// between friends) has no presence at all; the friends here go only for an account whose presence was taken; a link made is asked with at once, one that went withdraws once.
     #[test]
-    fn only_a_proven_link_is_named_and_the_friends_here_only_once_it_is_taken() {
+    fn only_a_link_that_is_enough_is_named_and_the_friends_here_only_once_it_is_taken() {
         let t = Instant::now();
         let friends = || vec!["a".to_string(), "b".to_string()];
         let sent = |rt: &mut SharedRuntime, id: &str, standing: Standing| rt.presence(Some((id, standing)), friends(), t);
         let with = |id: &str, here: Vec<String>| Some(Request::Presence { vrchat_id: id.into(), here });
         let mut rt = SharedRuntime::default();
-        for standing in [Standing::Reading, Standing::Unproven, Standing::Claimed] {
+        assert_eq!(sent(&mut SharedRuntime::default(), "usr_a", Standing::Claimed), with("usr_a", vec![]), "the plain link");
+        for standing in [Standing::Reading, Standing::Unproven] {
             assert_eq!(sent(&mut rt, "usr_a", standing), None, "{standing:?}");
             assert_eq!(rt.presence(Some(("usr_a", standing)), friends(), t + UNLINKED_EVERY * 3), None, "{standing:?}, however long");
         }

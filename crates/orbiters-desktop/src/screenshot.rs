@@ -455,6 +455,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1213-social-media") {
         return orbit::b1213_social_media_shots(&out);
     }
+    if only.as_deref() == Some("b1331-links") {
+        return orbit::b1331_link_shots(&out);
+    }
     // Batch 1218: the VRChat link question over the game, headset and desktop overlay, every language.
     if only.as_deref() == Some("b1308-cards") {
         return b1308_launching::cards(&out);

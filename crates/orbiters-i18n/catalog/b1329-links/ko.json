@@ -6,9 +6,12 @@
   "Orbiters says whether {name} has N4N0 only to a verified VRChat account, and yours isn't verified.": "{name} 님이 N4N0을 쓰는지는 확인된 VRChat 계정에만 Orbiters가 알려 주며, 내 계정은 확인되지 않았습니다.",
   "No N4N0 seen for {name}. If they use it, they may still have to press “{yes}” there while VRChat runs, or sign in to VRChat in it.": "{name} 님의 N4N0이 보이지 않습니다. 사용 중이라면 VRChat을 켠 채 그쪽 N4N0에서 “{yes}”을(를) 누르거나 VRChat에 로그인해야 할 수 있습니다.",
   "No N4N0 seen for {name}. If they use it, their VRChat account may not be linked to Orbiters, or the link isn't verified.": "{name} 님의 N4N0이 보이지 않습니다. 사용 중이라면 VRChat 계정이 Orbiters에 연결되지 않았거나 연결이 확인되지 않았을 수 있습니다.",
-  "{name} can't be called right now. Calls need N4N0 open and a verified VRChat link on both sides.": "지금은 {name} 님에게 전화할 수 없습니다. 양쪽 모두 N4N0이 열려 있고 VRChat 연결이 확인되어야 합니다.",
+  "Both of you need N4N0 open and a linked VRChat account.": "두 사람 모두 N4N0을 열고 VRChat 계정을 연결해야 합니다.",
   "“Let my VRChat friends find me” is off in Settings, so N4N0 can't tell which friends have it.": "설정에서 “VRChat 친구가 나를 찾을 수 있게 하기”이(가) 꺼져 있어 어떤 친구가 N4N0을 쓰는지 알 수 없습니다.",
   "Orbiters says which friends have N4N0 only to a verified VRChat account, and yours isn't verified.": "어떤 친구가 N4N0을 쓰는지는 확인된 VRChat 계정에만 Orbiters가 알려 주며, 내 계정은 확인되지 않았습니다.",
   "Your friends with N4N0 then see that you have it too, and you can tell each other you want to play.": "그러면 N4N0을 쓰는 친구가 나도 쓴다는 걸 알게 되고, 서로 함께 놀고 싶다고 알릴 수 있습니다.",
-  "None of your friends has N4N0 with a verified VRChat account yet.": "확인된 VRChat 계정으로 N4N0을 쓰는 친구가 아직 없습니다."
+  "None of your friends has N4N0 with a verified VRChat account yet.": "확인된 VRChat 계정으로 N4N0을 쓰는 친구가 아직 없습니다.",
+  "Yes opens your browser to sign in to Orbiters, and the account is linked when you come back. Your friends with N4N0 then see that you have it too.": "‘예’를 누르면 브라우저에서 Orbiters 로그인이 열리고, 돌아오면 계정이 연결됩니다. 그러면 N4N0을 쓰는 친구들이 나도 쓴다는 것을 볼 수 있습니다.",
+  "Finish signing in to Orbiters in your browser. The account is linked when you come back.": "브라우저에서 Orbiters 로그인을 마치세요. 돌아오면 계정이 연결됩니다.",
+  "Linked by Orbiters: it has your name": "Orbiters가 연결함: 내 이름과 같습니다"
 }

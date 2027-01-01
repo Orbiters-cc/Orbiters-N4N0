@@ -55,6 +55,9 @@ pub struct Status {
     #[serde(default)]
     pub friends_on_claim: bool,
     pub offer: Option<Offer>,
+    /// Nobody is signed in to Orbiters here: Yes opens that sign-in, and the account offered is linked when it is done (batch 1331).
+    #[serde(default)]
+    pub sign_in: bool,
     /// Manual action in Settings after dismissing the automatic offer.
     pub manual_offer: Option<Offer>,
     /// Current VRChat session, used by Projects for local ownership hints only.
@@ -71,7 +74,8 @@ pub struct Status {
 }
 
 /// What the list of linked accounts says of one VRChat account. Orbiters takes what touches other people (messages, "Want to play with
-/// you", a 3D picture looked at together) for a proven link alone, and refuses it for any other account (403 `not_linked`).
+/// you", calls, a 3D view looked at together) for a link alone, a proven one where it says so, and refuses it for any other account (403
+/// `not_linked`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Standing {
     /// The first read is under way, or nobody is signed in.
@@ -81,7 +85,8 @@ pub enum Standing {
     Unknown,
     /// Not in the list, or a claim not proven yet.
     Unproven,
-    /// A claim not proven, where Orbiters says one is enough for "has N4N0" and "Want to play with you": named for those alone.
+    /// A claim not proven, where Orbiters says one is enough between friends ("has N4N0", "Want to play with you", messages, calls, a 3D
+    /// view looked at together): named like a proven one.
     Claimed,
     Proven,
 }

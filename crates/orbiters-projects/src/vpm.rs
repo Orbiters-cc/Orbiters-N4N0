@@ -1137,7 +1137,8 @@ pub(crate) fn settle_stopped(root: &Path, project: &Path) {
 }
 
 /// Whether every file of `copy` is in `at` as it is there; what `at` has more is not looked at. A file of the same length and time
-/// ([`copy_tree`] keeps it) is the same and not read: a quit waits for this.
+/// ([`copy_tree`] keeps it) is the same and not read: a quit waits for this. But a `package.json` is always read: two releases packed with
+/// the same fixed times differ in it at least, and one is never taken for the other.
 fn same_content(copy: &Path, at: &Path) -> std::io::Result<bool> {
     let kind = |p: &Path| match std::fs::symlink_metadata(p) {
         Ok(m) => Ok(Some((m.is_dir() && !is_link(p), m.is_file(), m.len(), m.modified().ok()))),
@@ -1157,7 +1158,7 @@ fn same_content(copy: &Path, at: &Path) -> std::io::Result<bool> {
         }
         return Ok(true);
     }
-    Ok(file && now.1 && now.2 == len && (time.is_some() && now.3 == time || std::fs::read(copy)? == std::fs::read(at)?))
+    Ok(file && now.1 && now.2 == len && (time.is_some() && now.3 == time && copy.file_name().is_none_or(|n| n != "package.json") || std::fs::read(copy)? == std::fs::read(at)?))
 }
 
 /// A plan of this app's stopped halfway in `project` (the app closed or crashed during it), as `journals` record one: settled when what
@@ -1426,6 +1427,23 @@ mod tests {
         }
     }
 
+    /// The computer went off after a quit's round had closed its journal and before its copies were gone: the next round removes them,
+    /// with no change to make.
+    #[test]
+    fn a_round_removes_the_copies_an_ended_one_left() {
+        let temp = tempfile::tempdir().unwrap();
+        let (root, p) = (temp.path().join("vcc"), temp.path().join("Project"));
+        locked_project(&p, &[]);
+        let mut kept = Kept::begin(&p, &plan_journals(&root)).unwrap();
+        kept.take(&[(PathBuf::from("Packages/com.a"), None)], &|| Ok(())).unwrap();
+        kept.closed().unwrap();
+        assert!(kept.dir.exists());
+        let projects = [(p.clone(), "Project".to_string())];
+        crate::runtime().unwrap().block_on(crate::keep::round(&root, &projects, &temp.path().join("done.json"), &|_: &Path| false, &Default::default()));
+        assert!(!kept.dir.exists() && !kept.journal_path.exists());
+        assert!(p.join("Packages/com.a/package.json").is_file());
+    }
+
     /// 60691: what was kept is told apart by length and time, and read where the time differs: an edit of the same length is seen.
     #[test]
     fn an_edit_of_the_same_length_is_no_longer_the_kept_copy() {
@@ -1444,6 +1462,14 @@ mod tests {
         assert!(same_content(&copy, &p).unwrap(), "touched, not changed");
         write("MINE", 1_000_000_100);
         assert!(!same_content(&copy, &p).unwrap());
+        // Another release, packed with the same fixed times.
+        let (old, new) = (temp.path().join("old"), temp.path().join("new"));
+        for (at, version) in [(&old, "1.0.0"), (&new, "1.0.1")] {
+            std::fs::create_dir_all(at).unwrap();
+            std::fs::write(at.join("package.json"), version).unwrap();
+            std::fs::File::options().write(true).open(at.join("package.json")).unwrap().set_modified(std::time::UNIX_EPOCH).unwrap();
+        }
+        assert!(!same_content(&old, &new).unwrap());
     }
 
     /// Verifier round 2: a plan folder that came with a copied or imported project (its old in-project journal, or a journal of this

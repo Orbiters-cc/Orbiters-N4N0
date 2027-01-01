@@ -381,25 +381,21 @@ fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>, ur
     let card = card::of(luid)?;
     let opened = began.elapsed();
     let mut last: Option<eframe::wgpu::SubmissionIndex> = None;
-    let made = if urgent.load(Ordering::Acquire) {
-        Stage::told(&card.device, &card.queue, card.programs.pipes(), &character, &gone)
-    } else {
-        Stage::ahead(&card.device, card.programs.pipes(), &character, &gone, |commands, _bytes| {
-            if gone() || card.lost() {
-                return false;
-            }
-            // Even when the card stalls past the idle timeout, never stack speculative copies.
-            if !urgent.load(Ordering::Acquire) && last.take().is_some_and(|sent| !finished(&card, sent, stop)) {
-                return false;
-            }
-            card.before_upload(urgent, stop);
-            if gone() || card.lost() {
-                return false;
-            }
-            last = Some(card.queue.submit([commands]));
-            true
-        })
-    }.map_err(lacks)?;
+    let made = Stage::ahead(&card.device, card.programs.pipes(), &character, &gone, |commands, _bytes| {
+        if gone() || card.lost() {
+            return false;
+        }
+        // Even when the card stalls past the idle timeout, never stack speculative copies.
+        if !urgent.load(Ordering::Acquire) && last.take().is_some_and(|sent| !finished(&card, sent, stop)) {
+            return false;
+        }
+        card.before_upload(urgent, stop);
+        if gone() || card.lost() {
+            return false;
+        }
+        last = Some(card.queue.submit([commands]));
+        true
+    }).map_err(lacks)?;
     if gone() {
         return Ok(None);
     }

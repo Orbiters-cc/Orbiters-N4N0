@@ -375,9 +375,9 @@ mod squircle_tests {
     }
 
     /// Batch 1214 item 17: with "Show record button in overlay" on, a record button floats above every page, only the bug (batch 1235) further left,
-    /// left of Free space (Enzo's place, img 02): round at rest, its time while a video records; a press is `RecordView`. Off: none.
+    /// left of VRChat's servers: round at rest, its time while a video records; a press is `RecordView`. Off: none.
     #[test]
-    fn record_button_floats_left_of_free_space_when_the_setting_is_on() {
+    fn record_button_floats_left_of_the_servers_when_the_setting_is_on() {
         if !orbiters_core::osc::VRCHAT_RUNS_HERE {
             return;
         }
@@ -390,7 +390,6 @@ mod squircle_tests {
                         desktop,
                         sheet: Some(Sheet::Pictures),
                         sheet_title: "Media".into(),
-                        free_space_bytes: 2_362_232_013,
                         corner: Corner { cpu_percent: Some(3.0), gpu_percent: Some(7.0), ..Default::default() },
                         ..Facts::default()
                     };
@@ -401,10 +400,10 @@ mod squircle_tests {
                         let place = corner_place(&on, 704.0).expect("corner floats");
                         let pills = corner_float_items(&on, place.width(), place.height());
                         let rec = pills.iter().find(|i| i.action == Action::RecordView).expect("record button");
-                        let free = pills.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip");
+                        let servers = pills.iter().find(|i| i.action == Action::ServiceStatus).expect("the servers' pill");
                         assert!(pills.iter().all(|i| matches!(i.action, Action::Problem | Action::VideoMic) || i.rect.left() >= rec.rect.left()), "{lang:?} desktop={desktop}: only the bug and the microphone further left");
                         assert!(pills.iter().any(|i| i.action == Action::VideoMic), "{lang:?} desktop={desktop}: the microphone has its room");
-                        assert!((free.rect.left() - rec.rect.right() - CORNER_GAP).abs() < 0.1, "{lang:?} desktop={desktop}: just left of Free space");
+                        assert!((servers.rect.left() - rec.rect.right() - CORNER_GAP).abs() < 0.1, "{lang:?} desktop={desktop}: just left of the servers'");
                         assert!(rec.rect.left() >= -0.5, "{lang:?} desktop={desktop}: inside its part");
                         if recording {
                             assert!(rec.rect.width() > rec.rect.height() + 4.0, "its time shows while it records");
@@ -417,72 +416,6 @@ mod squircle_tests {
                 }
             });
         }
-    }
-
-    /// Batch 1212 item 1: Free space chip sits in Zone::SheetCorner immediately left of the status chip,
-    /// shows formatted bytes when non-zero (icon-only when zero), drops its amount first on a narrow line
-    /// while keeping the icon, and paints cleanly in rest/hover/active states in both Modern and Retro looks.
-    #[test]
-    fn free_space_chip_above_page_narrow_fallback_and_active_state() {
-        if !crate::controller::vrchat_cache::HERE {
-            return;
-        }
-        use orbiters_core::settings::MenuLook;
-        use orbiters_i18n::{in_language, Language};
-        let _alone = crate::overlay::orbit::flows::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        for lang in Language::ALL {
-            in_language(lang, || {
-                for desktop in [false, true] {
-                    // Normal width with freeable bytes: full pill with amount immediately left of status chip.
-                    let f = Facts {
-                        desktop,
-                        sheet: Some(Sheet::Pictures),
-                        sheet_title: "Media".into(),
-                        free_space_bytes: 2_362_232_013, // ~2.2 GB
-                        corner: Corner { cpu_percent: Some(3.0), gpu_percent: Some(7.0), ..Default::default() },
-                        ..Facts::default()
-                    };
-                    let place = corner_place(&f, 704.0).expect("corner floats");
-                    let pills = corner_float_items(&f, place.width(), place.height());
-                    let fs = pills.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip");
-                    let status = pills.iter().find(|i| i.action == Action::ServiceStatus).expect("status chip");
-                    assert_eq!(fs.look, Look::FreeSpacePill { compact: false }, "{lang:?} desktop={desktop}");
-                    assert!((status.rect.left() - fs.rect.right() - CORNER_GAP).abs() < 0.1);
-                    assert!(fs.rect.width() > fs.rect.height() + 4.0, "shows formatted amount");
-
-                    // Zero bytes: icon-only pill.
-                    let zero = Facts { free_space_bytes: 0, ..f.clone() };
-                    let place_z = corner_place(&zero, 704.0).expect("corner floats");
-                    let pills_z = corner_float_items(&zero, place_z.width(), place_z.height());
-                    let fs_z = pills_z.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip");
-                    assert_eq!(fs_z.look, Look::FreeSpacePill { compact: true }, "{lang:?} desktop={desktop}");
-                    assert!((fs_z.rect.width() - fs_z.rect.height()).abs() < 0.1);
-
-                    // Narrow head width (too short for status + usage + full amount, fits icon-only): drops amount first.
-                    let status_w = status.rect.width();
-                    let mem_w = pills.iter().find(|i| i.action == Action::Footprint).map_or(0.0, |p| p.rect.width() + CORNER_GAP);
-                    let h = head_button(&f).1;
-                    let narrow_head = mem_w + status_w + CORNER_GAP + h + 14.0 + head_button(&f).1;
-                    let place_n = corner_place(&f, narrow_head).expect("narrow corner floats");
-                    let pills_n = corner_float_items(&f, place_n.width(), place_n.height());
-                    let fs_n = pills_n.iter().find(|i| i.action == Action::FreeSpace).expect("Free space chip kept");
-                    assert_eq!(fs_n.look, Look::FreeSpacePill { compact: true }, "{lang:?} desktop={desktop}: drops amount when narrow");
-                    let status_n = pills_n.iter().find(|i| i.action == Action::ServiceStatus).expect("status chip kept");
-                    assert!(!fs_n.rect.intersects(status_n.rect));
-                }
-            });
-        }
-        // Paints cleanly in rest, hover, and active (Sheet::FreeSpace) states in both Modern and Retro looks.
-        for look in [MenuLook::Modern, MenuLook::Retro] {
-            set_style(&OrbitSettings { theme: look, ..Default::default() });
-            for sheet in [Sheet::Pictures, Sheet::FreeSpace] {
-                let f = Facts { desktop: true, sheet: Some(sheet), sheet_title: "Free space".into(), free_space_bytes: 2_362_232_013, ..Facts::default() };
-                let place = corner_place(&f, 704.0).unwrap();
-                let _ = painted(|p| paint(p, Zone::SheetCorner, place.size(), &f, None, None));
-                let _ = painted(|p| paint(p, Zone::SheetCorner, place.size(), &f, Some(1), None));
-            }
-        }
-        set_style(&OrbitSettings::default());
     }
 
     /// Batch 1213: with a purple accent chosen, Worlds in 3D and Fast walk turned purple beside the other tiles, which keep their colours. Every tile, tab and

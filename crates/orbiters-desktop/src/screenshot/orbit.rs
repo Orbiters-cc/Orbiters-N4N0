@@ -5140,7 +5140,7 @@ pub(super) fn b1210_window_review_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Batch 1212: Free space head button and native overlay sheet, persistent Hide with safe Show Orbiters pill
+/// Batch 1212: Free space's native overlay sheet, persistent Hide with safe Show Orbiters pill
 /// placement across wing configurations, and All tools without the Video tile (rendered for the active language).
 pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
     use crate::controller::quick_clean::rows_of;
@@ -5179,7 +5179,7 @@ pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
         ..Default::default()
     };
 
-    // 1. Head row with Free space button (Pictures sheet with full tab row, desktop + VR).
+    // 1. Head row (Pictures sheet with full tab row, desktop + VR).
     let head_desk = Facts { sheet: Some(Sheet::Pictures), sheet_title: "Pictures".into(), ..base.clone() };
     qm_scene("01-head-row-desktop", out, hd, &head_desk, None, Some(Sheet::Pictures))?;
     let head_vr = Facts { desktop: false, vr_close: true, ..head_desk.clone() };
@@ -5256,7 +5256,7 @@ pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
         println!("{}", path.display());
     }
 
-    // 4. All tools without the Video tile (and with the Free space button in the head).
+    // 4. All tools without the Video tile.
     let all_f = Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), ..base };
     qm_scene("04-all-tools-no-video", out, hd, &all_f, None, Some(Sheet::All))?;
     Ok(())
@@ -5324,7 +5324,7 @@ pub fn b1233_fpv_camera_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `--only b1214-fpv-overlay` (batch 1214 item 17): "Show record button in overlay" on: the record button left of Free space
+/// `--only b1214-fpv-overlay` (batch 1214 item 17): "Show record button in overlay" on: the record button left of VRChat's servers
 /// above the Pictures sheet, at rest and recording, on the desktop and in a headset, in English, French and Japanese; and
 /// the top-of-view capsule that says a first-person video records in the headset, at rest and with a laser on it.
 pub fn b1214_fpv_overlay_shots(out: &Path) -> anyhow::Result<()> {
@@ -5337,7 +5337,6 @@ pub fn b1214_fpv_overlay_shots(out: &Path) -> anyhow::Result<()> {
         can_states: true,
         can_light: true,
         recent: recent(),
-        free_space_bytes: 567 << 20,
         sheet: Some(Sheet::Pictures),
         sheet_title: "Pictures".into(),
         ..Default::default()

@@ -202,7 +202,7 @@ pub enum Action {
     ProblemType(char),
     ProblemBackspace,
     ProblemKeysAway,
-    /// Free space shortcut in the sheet's head row (batch 1212): Quick clean and Move VRC pics.
+    /// Free space's page (batch 1212), from its widget on All tools: Quick clean and Move VRC pics.
     FreeSpace,
     /// "Record 1st person video" above the pages (batch 1214): starts one, or stops the video recording.
     RecordView,
@@ -438,7 +438,7 @@ pub enum Sheet {
     ServiceStatus,
     /// What Orbiters takes of the computer, from All tools' memory pill (batch 1201 C round 5).
     Footprint,
-    /// Free space (Quick clean and Move VRC pics), from the sheet's head row (batch 1212).
+    /// Free space (Quick clean and Move VRC pics), from its widget on All tools (batch 1332).
     FreeSpace,
     /// "Report a problem", from the bug over every page (batch 1235).
     Problem,
@@ -1025,7 +1025,7 @@ pub struct Facts {
     pub booster: BoosterFacts,
     /// Free space sheet (Quick clean & Move VRC pics), populated while it shows.
     pub free_space: FreeSpaceFacts,
-    /// Total bytes Quick clean would free with the current choice (for the head button's hover caption).
+    /// What Quick clean would free with the current choice, for Free space's widget; as last said there (`Panels::refresh_free_space_bytes`).
     pub free_space_bytes: u64,
     /// Live translation, for its sheet.
     pub translate: TranslateFacts,

@@ -3694,10 +3694,19 @@ fn hide_persists_across_menu_openings_and_reloads_and_explicit_page_shows() {
     assert!(restarted.panels.all().any(|p| p.zone == Zone::Takeover && p.shown), "requested sheet is visible");
 }
 
-/// Batch 1212 item 1: Free space chip floats above every page in Zone::SheetCorner (both VR laser and desktop mouse),
-/// opens Sheet::FreeSpace with no head tab lit, hides in hidden mode, and never repaints on idle turns.
+/// All tools with Free space put on it, first.
+fn with_free_space(settings: &mut orbiters_core::settings::Settings) {
+    use super::panels::all_tools::{kind_of, usual, KINDS};
+    use orbiters_core::widget_grid::{keep, Widget};
+    let mut page = usual();
+    page.insert(0, Widget::new(kind_of("free-space").expect("a kind"), ""));
+    settings.home.tools = keep(&KINDS, &usual(), &page);
+}
+
+/// Batch 1332 (owner: "Move the free space button in an option All tools widget"): nothing of Free space over a page nor on All tools as it comes, in a headset and on a
+/// screen; put on All tools, its widget opens the page, Back is All tools, and only an amount said otherwise paints it again.
 #[test]
-fn free_space_chip_opens_sheet_in_vr_and_desktop_without_idle_repaints() {
+fn free_space_opens_from_its_widget_of_all_tools_and_nowhere_else() {
     if !crate::controller::vrchat_cache::HERE {
         return;
     }
@@ -3716,75 +3725,42 @@ fn free_space_chip_opens_sheet_in_vr_and_desktop_without_idle_repaints() {
         person.snap = Arc::new(snap);
         person.around = Some(Around::QuickMenu);
         person.turns(3);
-
-        // Open a tabbed page (Pictures) — works in both VR and desktop in every language.
-        person.press(Action::Pictures);
-        person.turns(3);
-        // Head row has NO Free space button (it lives in Zone::SheetCorner above the page).
-        let head = person.panels.all().find(|p| p.zone == Zone::SheetBack).expect("head");
-        assert!(!head.items.iter().any(|i| i.action == Action::FreeSpace), "desktop={desktop}: Free space is not in head row");
-
-        // Zone::SheetCorner has the Free space chip immediately left of the status chip, with the cached amount.
-        let (corner_idx, fs_center) = person
-            .panels
-            .all()
-            .enumerate()
-            .find_map(|(i, p)| {
-                (p.zone == Zone::SheetCorner)
-                    .then(|| p.items.iter().find(|it| it.action == Action::FreeSpace).map(|it| (i, it.rect.center())))
-                    .flatten()
-            })
-            .unwrap_or_else(|| panic!("desktop={desktop}: Free space chip missing in Zone::SheetCorner"));
-        assert_eq!(person.panels.facts.free_space_bytes, 2_362_232_013);
-
-        // Laser/mouse hover hits the chip cleanly.
-        person.panels.hover(Some((corner_idx, fs_center)));
-        person.turn();
-        let corner_panel = person.panels.all().nth(corner_idx).expect("corner");
-        assert_eq!(
-            corner_panel.hover.and_then(|h| corner_panel.items.get(h)).map(|it| it.action),
-            Some(Action::FreeSpace),
-            "desktop={desktop}: hover hits Free space chip"
-        );
-
-        // Click opens Sheet::FreeSpace, lights NO tab in the head row.
-        person.panels.press(&person.snap.clone());
-        person.turn();
-        person.panels.release();
-        person.panels.hover(None);
-        person.turns(2);
-        assert_eq!(person.panels.facts.sheet, Some(Sheet::FreeSpace), "desktop={desktop}: opens Free space sheet");
-        let head_items = person.panels.all().find(|p| p.zone == Zone::SheetBack).unwrap().items.clone();
-        assert!(
-            head_items.iter().all(|it| !matches!(it.look, super::panels::Look::HeadTab { on: true, .. })),
-            "desktop={desktop}: no head tab lit while Free space sheet is open"
-        );
-
-        // Idle turns do NOT repaint Zone::SheetCorner while nothing on it changes.
-        let mut corner_paints = 0usize;
-        for _ in 0..10 {
-            person.panels.follow(&person.snap, 0);
-            person.panels.step_springs(0.05);
-            person.panels.paint(&person.snap, |panel, _| {
-                if panel.zone == Zone::SheetCorner {
-                    corner_paints += 1;
-                }
-            });
+        for page in [Action::Pictures, Action::All] {
+            person.press(page);
+            person.turns(3);
+            assert!(person.panels.all().any(|p| p.zone == Zone::SheetCorner && p.items.iter().any(|i| i.action == Action::ServiceStatus)), "desktop={desktop}: the pills are there");
+            assert!(person.find(Action::FreeSpace).is_none(), "desktop={desktop} {page:?}: Free space is where nobody put it");
         }
-        assert_eq!(corner_paints, 0, "desktop={desktop}: Zone::SheetCorner never repaints at rest");
 
-        // Hidden mode hides Zone::SheetCorner (only Show Orbiters pill stays).
-        person.press(Action::Peek);
-        person.turns(2);
-        let shown: Vec<Zone> = person.panels.all().filter(|p| p.shown).map(|p| p.zone).collect();
-        assert_eq!(shown, vec![Zone::SheetPeek], "desktop={desktop}: hidden mode hides Free space chip");
+        // Somebody puts it on All tools.
+        with_free_space(&mut Arc::make_mut(&mut person.snap).settings);
+        person.turns(3);
+        assert_eq!(person.panels.facts.free_space_bytes, 2_362_232_013, "desktop={desktop}");
+        let (part, _) = person.find(Action::FreeSpace).unwrap_or_else(|| panic!("desktop={desktop}: no widget"));
+        assert_eq!(person.panels.all().nth(part).map(|p| p.zone), Some(Zone::Takeover));
+        let painted = |person: &mut Person, bytes: u64| {
+            Arc::make_mut(&mut person.snap).quick_clean.rows[0].bytes = bytes;
+            let mut paints = 0usize;
+            for _ in 0..6 {
+                person.panels.follow(&person.snap, 0);
+                person.panels.step_springs(0.05);
+                person.panels.paint(&person.snap, |panel, _| paints += usize::from(panel.zone == Zone::Takeover));
+            }
+            paints
+        };
+        person.turns(20);
+        assert_eq!(painted(&mut person, 2_362_232_013), 0, "desktop={desktop}: at rest");
+        assert_eq!(painted(&mut person, 2_362_240_000), 0, "desktop={desktop}: some bytes more are the same words");
+        assert!(painted(&mut person, 4_362_232_013) > 0, "desktop={desktop}: another amount is painted");
 
-        // Unhide and Back returns to Pictures.
-        person.press(Action::Peek);
+        person.press(Action::FreeSpace);
         person.turns(2);
+        assert_eq!(person.panels.facts.sheet, Some(Sheet::FreeSpace), "desktop={desktop}: its page");
+        let head = person.panels.all().find(|p| p.zone == Zone::SheetBack).unwrap().items.clone();
+        assert!(head.iter().all(|it| !matches!(it.look, super::panels::Look::HeadTab { on: true, .. })), "desktop={desktop}: no tab is lit");
         person.press(Action::Back);
         person.turns(2);
-        assert_eq!(person.panels.facts.sheet, Some(Sheet::Pictures), "desktop={desktop}: Back returns to Pictures");
+        assert_eq!(person.panels.facts.sheet, Some(Sheet::All), "desktop={desktop}: Back is All tools");
     }
 }
 
@@ -3813,10 +3789,11 @@ fn the_overlay_s_free_space_amount_follows_what_vrchat_downloads() {
             vrchat_running: true,
             ..Default::default()
         };
+        with_free_space(&mut snap.settings);
         person.snap = Arc::new(snap);
         person.around = Some(Around::QuickMenu);
         person.turns(3);
-        person.press(Action::Pictures);
+        person.press(Action::All);
         person.turns(3);
         assert_eq!(person.panels.facts.free_space_bytes, 0, "desktop={desktop}: right after a clean");
         // People arrive: the live re-measure finds VRChat's downloads grown, nothing else changes.

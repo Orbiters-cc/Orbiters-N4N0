@@ -88,14 +88,14 @@ impl Panels {
         self.facts.sheet = Some(sheet);
         // Best look: the background plays its opening as a page opens.
         ground::replay();
-        if crate::controller::vrchat_cache::HERE {
+        if self.free_space_shows(snap) {
             if snap.quick_clean.state == crate::parts::quick_clean::State::Unknown && !self.free_space_measure_asked && !cfg!(test) {
                 self.free_space_measure_asked = true;
                 self.backend.quick_clean(crate::parts::quick_clean::Ask::Measure);
             }
             self.refresh_free_space_bytes(snap);
         }
-        if [Sheet::FreeSpace, Sheet::Problem].into_iter().any(|s| (prev_sheet == Some(s)) != (sheet == s)) {
+        if (prev_sheet == Some(Sheet::Problem)) != (sheet == Sheet::Problem) {
             for panel in self.list.iter_mut().filter(|p| p.zone == Zone::SheetCorner) {
                 panel.dirty = true;
             }

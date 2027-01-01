@@ -26,7 +26,7 @@ const fn tool(id: &'static str) -> Kind {
 }
 
 /// Everything the page can have, as the list to add from has it.
-pub const KINDS: [Kind; 27] = [
+pub const KINDS: [Kind; 28] = [
     kind("friends", &[(1, 1), (2, 1), (2, 2), (3, 2), (3, 3)], (3, 2)),
     kind("here", &[(1, 1), (2, 1), (2, 2), (3, 2)], (2, 2)),
     Kind { several: true, ..kind("friend", TILE, (2, 1)) },
@@ -53,6 +53,8 @@ pub const KINDS: [Kind; 27] = [
     tool("shot-world"),
     tool("shot-people"),
     tool("ask"),
+    // (No low button of it: there is no room there for how much there is.)
+    kind("free-space", TILE, (2, 1)),
     tool("settings"),
 ];
 
@@ -60,7 +62,7 @@ pub const KINDS: [Kind; 27] = [
 const USUAL: [&str; 16] = ["worlds", "youtube", "instances", "playing", "media", "social", "states", "light", "walk", "vr", "feedback", "suggest", "public-avatars", "translation", "gun", "settings"];
 
 pub fn kind_of(id: &str) -> Option<&'static Kind> {
-    static ALL: [Kind; 27] = KINDS;
+    static ALL: [Kind; 28] = KINDS;
     ALL.iter().find(|k| k.id == id)
 }
 
@@ -110,6 +112,7 @@ pub fn action_of(id: &str) -> Option<Action> {
         "shot-world" => Action::Picture(PhotoMode::World),
         "shot-people" => Action::Picture(PhotoMode::People),
         "ask" => Action::Talk,
+        "free-space" => Action::FreeSpace,
         "settings" => Action::Settings,
         _ => return None,
     })
@@ -145,6 +148,7 @@ pub fn face(id: &str) -> (&'static str, &'static str, Color32) {
         "shot-world" => (tr("3D picture of this world"), icons::IMAGE, tint),
         "shot-people" => (tr("3D picture of people"), icons::USERS, tint),
         "ask" => (tr_ctx("tile", "Ask N4N0"), icons::MICROPHONE, tint),
+        "free-space" => (tr(free_space_sheet::TITLE), icons::BROOM, tint),
         _ => (tr("Settings"), icons::GEAR_SIX, tint),
     }
 }
@@ -156,8 +160,14 @@ pub fn there(id: &str, facts: &Facts, can_record: bool) -> bool {
         "record" => facts.before.is_none() && can_record,
         "shot-world" | "shot-people" => facts.before.is_none() && !facts.no_camera(),
         "ask" => facts.n4n0,
+        "free-space" => crate::controller::vrchat_cache::HERE,
         _ => true,
     }
+}
+
+/// The page somebody arranged has one of `kind`.
+pub fn kept_has(kept: &grid::KeptPage, kind: &str) -> bool {
+    kept.widgets.iter().any(|w| w.kind == kind)
 }
 
 /// It never leaves the page: the way to how the menus look.
@@ -511,6 +521,39 @@ mod tests {
             });
         }
         assert!(cut.is_empty(), "{} cut:\n{}", cut.len(), cut.join("\n"));
+    }
+
+    /// Free space (batch 1332) is for whoever adds it: on no page by itself, neither the one that comes nor one kept before there was such a widget. Added, it opens its
+    /// page and says how much there is to free, whole, in every language and size; with nothing measured, or nothing to free, its name and no figure.
+    #[test]
+    fn free_space_is_added_and_says_how_much() {
+        assert!(usual().iter().all(|w| w.kind != "free-space"));
+        let mut before = usual();
+        before.push(Widget::new(kind_of("clock").unwrap(), ""));
+        let mut kept = grid::keep(&KINDS, &usual(), &before);
+        kept.known.retain(|k| k != "free-space");
+        assert_eq!(arranged(&kept), before, "what somebody arranged stays as it is");
+        assert!(!kept_has(&kept, "free-space"));
+        assert_eq!(there("free-space", &Facts::default(), false), crate::controller::vrchat_cache::HERE);
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                for bytes in [0u64, 2_362_232_013, 999 << 20, 128 << 30] {
+                    let f = Facts { free_space_bytes: bytes, ..facts(WidgetFacts::default()) };
+                    for (widget, rect) in every().into_iter().filter(|(w, _)| w.kind == "free-space") {
+                        let items = laid(&widget, rect, &f);
+                        assert!(items.len() == 1 && items[0].action == Action::FreeSpace, "{items:?}");
+                        let said = texts(|p| paint(p, &widget, rect, &f));
+                        assert!(said.iter().all(|t| !t.2 && rect.expand(1.0).contains_rect(t.1)), "{language:?} {:?}: {said:?}", widget.size);
+                        let name = tr(free_space_sheet::TITLE);
+                        assert!(said.iter().any(|t| t.0.replace('\n', " ") == name), "{language:?} {:?}: {said:?}", widget.size);
+                        match free_space_words(bytes) {
+                            Some(words) => assert!(said.iter().any(|t| t.0.contains(&words)), "{language:?} {:?} {words}: {said:?}", widget.size),
+                            None => assert!(said.iter().all(|t| !t.0.contains(|c: char| c.is_ascii_digit())), "{said:?}"),
+                        }
+                    }
+                }
+            });
+        }
     }
 
     /// The page as it comes fills the sheet and no more; a longer one scrolls to its last row and no further; one nobody arranged is not laid here.

@@ -1171,7 +1171,7 @@ fn tool_tint(action: Action) -> Color32 {
     match action {
         // Their own green, whatever accent was chosen in Settings (batch 1213: Worlds in 3D and Fast walk turned the accent's colour, as if chosen).
         Action::Worlds | Action::Talk | Action::FastWalk => theme::OK,
-        Action::Page(Target::Instances) | Action::Page(Target::Call) | Action::Page(Target::Tracking) => theme::BLUE,
+        Action::Page(Target::Instances) | Action::Page(Target::Call) | Action::Page(Target::Tracking) | Action::FreeSpace => theme::BLUE,
         Action::Page(Target::YouTube) | Action::Page(Target::WorldFeedback) => theme::DANGER,
         Action::Page(Target::Music) => theme::VIOLET,
         Action::Pictures => theme::WARN,
@@ -1484,7 +1484,7 @@ fn sheet_mark(facts: &Facts) -> (&'static str, Color32) {
         Some(Sheet::ServiceStatus) => (icons::CHART_LINE, crate::appearance::service_tone(facts.status.health).color()),
         Some(Sheet::Footprint) => (icons::CPU, look::label()),
         Some(Sheet::Problem) => (icons::BUG, look::label()),
-        Some(Sheet::FreeSpace) => (icons::BROOM, theme::BLUE),
+        Some(Sheet::FreeSpace) => (icons::BROOM, tool_tint(Action::FreeSpace)),
         // A colour of its own too, as every sheet's head has (round 11's judges found it the only grey one): indigo, which no large tile of it has.
         Some(Sheet::All) => (icons::SQUARES_FOUR, theme::INDIGO),
         Some(Sheet::Menu) if facts.sheet_title == "YouTube" => (icons::YOUTUBE_LOGO, tool_tint(Action::Page(Target::YouTube))),

@@ -93,7 +93,7 @@ pub const LIVE_EVERY_IN_GAME: Duration = Duration::from_secs(5);
 pub const LIVE_EVERY: Duration = Duration::from_secs(30);
 
 /// Until when (Unix ms) a surface that shows Quick clean's sizes asked for them: the window's Free space shortcut, its popup and Home's
-/// card while the window shows, the overlay's Free space chip and page while its menus show. Nothing else shows them, so nothing
+/// card while the window shows, the overlay's Free space page, and All tools where its widget is, while they show. Nothing else shows them, so nothing
 /// else has VRChat's caches walked (batch 1215: the walk ran every 5 s in a game and every 30 s at rest, for ever, the window closed).
 static LIVE_WATCHED_UNTIL: AtomicU64 = AtomicU64::new(0);
 /// How long one ask holds the sizes up (the surfaces ask again every two seconds while they show).
@@ -435,7 +435,7 @@ fn made_at(created_utc: &str) -> i64 {
 }
 
 impl Controller {
-    /// A surface shows Quick clean's sizes (the window's Free space shortcut, popup or card; the overlay's Free space chip or page):
+    /// A surface shows Quick clean's sizes (the window's Free space shortcut, popup or card; the overlay's Free space widget or page):
     /// they are measured again while these keep coming, at once when one comes after none (batch 1215).
     pub fn watch_quick_clean(&self) {
         let was = live_watched();

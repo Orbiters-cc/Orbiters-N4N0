@@ -795,6 +795,16 @@ impl Panels {
         snap.settings.quick_clean_choice.clone().unwrap_or_else(|| snap.quick_clean.default_choice())
     }
 
+    /// What can be freed is said on the page open now: Free space's own, All tools with its widget on it, or All tools being arranged, where it can be added.
+    pub(super) fn free_space_shows(&self, snap: &Snapshot) -> bool {
+        crate::controller::vrchat_cache::HERE
+            && match self.facts.sheet {
+                Some(Sheet::FreeSpace | Sheet::Arrange) => true,
+                Some(Sheet::All) => panels::all_tools::kept_has(&snap.settings.home.tools, "free-space"),
+                _ => false,
+            }
+    }
+
     pub(super) fn refresh_free_space_bytes(&mut self, snap: &Snapshot) {
         let now_day_secs = (time::OffsetDateTime::now_utc().unix_timestamp() / 86_400) * 86_400;
         let choice = self.free_space_choice_now(snap);
@@ -807,14 +817,9 @@ impl Panels {
         };
         self.free_space_clean_key = Some(free_space_key(&snap.quick_clean, kept));
         self.free_space_choice_seen = Some(snap.settings.quick_clean_choice.clone());
-        let prev_text = panels::free_space_chip_words(self.free_space_bytes);
-        let next_text = panels::free_space_chip_words(bytes);
-        self.free_space_bytes = bytes;
-        self.facts.free_space_bytes = bytes;
-        if prev_text != next_text {
-            for panel in self.list.iter_mut().filter(|p| p.zone == Zone::SheetCorner) {
-                panel.dirty = true;
-            }
+        // (As it is said: what changes no word of it paints nothing again. The page is, as its facts change.)
+        if panels::free_space_words(self.free_space_bytes) != panels::free_space_words(bytes) {
+            self.free_space_bytes = bytes;
         }
     }
 

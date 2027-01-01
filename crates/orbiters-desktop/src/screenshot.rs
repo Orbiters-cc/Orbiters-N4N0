@@ -649,6 +649,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1332-gallery") {
         return b1332_gallery::shots(&out);
     }
+    if only.as_deref() == Some("b1332-free-space") {
+        return b1332_gallery::free_space_shots(&out);
+    }
     if only.as_deref() == Some("b1214-fpv-overlay") {
         return orbit::b1214_fpv_overlay_shots(&out);
     }
@@ -3891,6 +3894,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // The same Home as the first page of our own Quick Menu, before VRChat has an instance (batch 1291).
     if only.as_deref() == Some("b1291-menus") {
         return b1291_menus::shots(&out, &scenarios);
+    }
+    if only.as_deref() == Some("b1332-free-space-arranging") {
+        return b1314_home::free_space_shots(&out, &scenarios);
     }
     if only.as_deref() == Some("b1314-tools") {
         return b1314_home::tools_shots(&out, &scenarios);

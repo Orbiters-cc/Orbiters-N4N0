@@ -641,7 +641,7 @@ fn one_tab_row_on_every_page() {
             }
         });
     }
-    // Free space opens from the floating chip above the page: no tab in the head row is lit.
+    // Free space opens from its widget on All tools, where somebody put it: no tab in the head row is lit.
     let free_space = Facts { sheet: Some(Sheet::FreeSpace), sheet_title: free_space_sheet::TITLE.into(), ..facts() };
     assert!(HEAD_TOOLS.iter().all(|t| !tab_lit(&free_space, t.0)), "no tab lit while Free space is open");
     // A page reached from All tools lights All tools, and its tab there goes to All tools rather than closing the page; the tool's own tab closes its page.
@@ -1648,7 +1648,7 @@ fn the_status_and_usage_pills_float_over_every_page_and_leave_its_head_to_what_i
                     let at = |what: &str| format!("{look:?} {} desktop {desktop} {pointed:?} {what}", language.tag());
                     let vr = Facts { desktop, sheet: Some(Sheet::All), sheet_title: "All tools".into(), pointed: Some(pointed), corner: Corner { cpu_percent: cpu, gpu_percent: cpu.map(|c| c * 2.0), ..Default::default() }, ..facts() };
                     let head_items = items(Zone::SheetBack, size, &vr);
-                    if head_items.iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill | Look::FreeSpacePill { .. })) {
+                    if head_items.iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill)) {
                         failures.push(at("a pill is still in the head"));
                     }
                     // Floating: over the top edge, ending at the close's right, its pills whole and apart inside it.
@@ -1663,17 +1663,9 @@ fn the_status_and_usage_pills_float_over_every_page_and_leave_its_head_to_what_i
                     let pills = corner_float_items(&vr, place.width(), place.height());
                     let whole = Rect::from_min_size(pos2(0.0, 0.0), place.size());
                     // (Status and the bug, always.)
-                    let expected = 2 + usize::from(cpu.is_some()) + usize::from(crate::controller::vrchat_cache::HERE);
+                    let expected = 2 + usize::from(cpu.is_some());
                     if pills.len() != expected || pills.iter().any(|p| !whole.expand(0.01).contains_rect(p.rect)) || pills.windows(2).any(|w| w[0].rect.intersects(w[1].rect)) {
                         failures.push(at(&format!("its pills {:?} in {whole:?}", pills.iter().map(|p| p.rect).collect::<Vec<_>>())));
-                    }
-                    if crate::controller::vrchat_cache::HERE {
-                        let status = pills.iter().find(|p| p.look == Look::ServicePill);
-                        let free = pills.iter().find(|p| matches!(p.look, Look::FreeSpacePill { .. }));
-                        match (status, free) {
-                            (Some(s), Some(f)) if (s.rect.left() - f.rect.right() - CORNER_GAP).abs() <= 0.05 => {}
-                            pair => failures.push(at(&format!("Free space chip not immediately left of status chip: {pair:?}"))),
-                        }
                     }
                     // The pointed tile's words lie before every button left in the head (Quit everything, the way to VRChat's menus, close). On a screen
                     // they are said in the band under the tabs.
@@ -1712,7 +1704,7 @@ fn the_status_and_usage_pills_float_over_every_page_and_leave_its_head_to_what_i
                             Some(place) if place.bottom() <= -CORNER_LIFT + 0.01 && (place.right() - close.right()).abs() < 0.01 && place.left() >= 0.0 => {}
                             place => failures.push(format!("{look:?} {} desktop {desktop} {sheet:?}: floats at {place:?}", language.tag())),
                         }
-                        if items(Zone::SheetBack, vec2(width, 445.5), &other).iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill | Look::FreeSpacePill { .. })) {
+                        if items(Zone::SheetBack, vec2(width, 445.5), &other).iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill)) {
                             failures.push(format!("{look:?} {} desktop {desktop} {sheet:?}: a pill in the head", language.tag()));
                         }
                     }

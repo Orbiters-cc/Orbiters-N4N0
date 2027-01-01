@@ -353,9 +353,6 @@ pub enum Look {
     HeadDo { does: ArrangeDo, named: bool },
     /// A part of a widget of an arranged All tools ([`super::all_tools`]).
     Widget(all_tools::Piece),
-    /// Free space shortcut pill floating above the page's top-right edge beside the status chip (`Zone::SheetCorner`).
-    /// `compact` draws the broom icon alone (when nothing is freeable or the line is narrow).
-    FreeSpacePill { compact: bool },
     /// The bug, leftmost over every page: "Report a problem", and its page's controls ([`super::problem_sheet`]).
     ProblemPill,
     ProblemWhat(crate::problem_report::What),
@@ -365,7 +362,7 @@ pub enum Look {
     ProblemSend,
     ProblemAgain,
     ProblemKey(char),
-    /// The first-person video's button left of Free space ([`RecordPill`]).
+    /// The first-person video's button left of VRChat's servers ([`RecordPill`]).
     RecordPill,
     /// The videos' microphone (batch 1246): on the camera's Video tile, and beside the record button above the pages.
     VideoMic,
@@ -852,14 +849,13 @@ impl ArrangeDo {
     }
 }
 
-/// What the Free space chip shows when there is something to free (same formatted bytes as the sheet's footer).
-pub fn free_space_chip_words(bytes: u64) -> Option<String> {
+/// What Free space's widget on All tools shows when there is something to free (same formatted bytes as the sheet's footer).
+pub fn free_space_words(bytes: u64) -> Option<String> {
     (bytes > 0).then(|| crate::controller::vrchat_cache::bytes_said(bytes))
 }
 
-/// Floating pills above the page's top-right edge, laid right-to-left: Orbiters' usage when measured, VRChat's servers status,
-/// and immediately left of status, Free space. When `max_width` is too tight for all chips with the Free space amount,
-/// Free space drops its amount first and keeps its broom icon.
+/// Floating pills above the page's top-right edge, laid right-to-left: Orbiters' usage when measured, VRChat's servers status, the record button when it is
+/// chosen and there is room for it in `max_width`, and the bug.
 pub(super) fn corner_pills(facts: &Facts, max_width: f32) -> Vec<(Action, Look, f32)> {
     let font = head_pill_font(facts);
     let (_, h) = head_button(facts);
@@ -870,17 +866,7 @@ pub(super) fn corner_pills(facts: &Facts, max_width: f32) -> Vec<(Action, Look, 
         out.push((Action::Footprint, Look::MemoryPill, (measure(&steady, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil()));
     }
     out.push((Action::ServiceStatus, Look::ServicePill, (measure(facts.corner.service.says(), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil()));
-    if crate::controller::vrchat_cache::HERE {
-        let used: f32 = out.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * out.len() as f32;
-        let full = free_space_chip_words(facts.free_space_bytes)
-            .map(|w| (measure(&w, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
-        let (compact, wide) = match full {
-            Some(w) if used + w <= max_width + 0.5 => (false, w),
-            _ => (true, h),
-        };
-        out.push((Action::FreeSpace, Look::FreeSpacePill { compact }, wide));
-    }
-    // Left of Free space (Enzo's place for it, batch 1214 img 02): round at rest, as wide as its time while a video records.
+    // Left of the servers' (the owner's place for it, batch 1214): round at rest, as wide as its time while a video records.
     if let Some(pill) = facts.corner.record {
         let wide = if pill.recording { (measure(&clock(88 * 60 + 88), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil() } else { h };
         let used: f32 = out.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * out.len() as f32;
@@ -921,7 +907,7 @@ pub fn corner_place(facts: &Facts, head_width: f32) -> Option<Rect> {
     Some(Rect::from_min_max(pos2(close.right() - wide, -CORNER_LIFT - close.height()), pos2(close.right(), -CORNER_LIFT)))
 }
 
-/// The floating pills on their part `w` x `h`, laid from its right end: what Orbiters uses rightmost, VRChat's servers before it, and Free space immediately left of servers.
+/// The floating pills on their part `w` x `h`, laid from its right end: what Orbiters uses rightmost, VRChat's servers before it.
 pub fn corner_float_items(facts: &Facts, w: f32, h: f32) -> Vec<Item> {
     let mut end = w;
     let mut out = Vec::new();
@@ -1273,7 +1259,7 @@ pub fn head_condensed(facts: &Facts) -> bool {
 }
 
 /// The tab that is lit: the open tool's, and All tools' for a page reached from it.
-/// Free space is opened from its floating chip above the page, so no head tab is lit while it is open.
+/// Free space is no tool of the head's: no tab is lit while it is open.
 pub fn tab_lit(facts: &Facts, action: Action) -> bool {
     if tool_is_open(facts, action) {
         return true;

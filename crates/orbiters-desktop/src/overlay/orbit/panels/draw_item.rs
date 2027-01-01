@@ -1471,32 +1471,6 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             };
             widgets::icon(p, rect.center(), icons::BUG, 16.0, ink);
         }
-        Look::FreeSpacePill { compact } => {
-            let active = facts.sheet == Some(Sheet::FreeSpace);
-            let radius = look::radius(rect.height() / 2.0);
-            let ink = if active {
-                if look::retro() {
-                    p.tile_filled(rect, radius, theme::alpha(look::accent(), 0.3));
-                    p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, theme::alpha(look::accent(), 0.8)), egui::StrokeKind::Inside);
-                    look::label()
-                } else {
-                    p.tile_filled(rect, radius, look::solid(look::accent(), look::tone(hovered, pressed)));
-                    look::on(look::accent())
-                }
-            } else {
-                p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
-                look::label()
-            };
-            let words = (!compact).then(|| free_space_chip_words(facts.free_space_bytes)).flatten();
-            if let Some(words) = words {
-                let font = head_pill_font(facts);
-                let lead = pos2(rect.left() + HEAD_PILL_PAD + 8.0, rect.center().y);
-                widgets::icon(p, lead, icons::BROOM, 15.0, ink);
-                p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
-            } else {
-                widgets::icon(p, rect.center(), icons::BROOM, 15.0, ink);
-            }
-        }
         Look::PlayingChip => {
             let drawn = if pressed { rect.shrink(1.5) } else { rect };
             let fill = if facts.playing_link_copied { look::accent() } else if hovered { look::tile_hover() } else { theme::mix(look::tile(), Color32::BLACK, 0.25) };

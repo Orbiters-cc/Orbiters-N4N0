@@ -118,6 +118,7 @@ mod tests {
             memory_mb: Some(40),
             left_mb: None,
             limit_mb: None,
+            holders: None,
             installed: Some(true),
             generation: 3,
             error: None,

@@ -135,10 +135,29 @@ pub fn what_the_setup_left() {
     let _ = std::fs::remove_file(&file);
     for left in text.lines().take(6).filter_map(Left::of) {
         orbiters_core::log_warn!(
-            "the setup's window drawn by {way} {how} {after} ms after it was opened, after {stage}; nothing of its process ran for {idle} ms", // i18n: not shown (the log)
-            way = left.way, how = left.how, after = left.after, stage = left.stage, idle = left.idle
+            "the setup's window drawn by {way} {how} {after} ms after it was opened, after {stage}; nothing of its process ran for {idle} ms; it ended with {code}, its files {work}", // i18n: not shown (the log)
+            way = left.way, how = left.how, after = left.after, stage = left.stage, idle = left.idle, code = ended_with(left.code), work = left.work
         );
     }
+}
+
+/// A process's exit code as the log says it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn ended_with(code: Option<u32>) -> orbiters_core::app_log::Word {
+    orbiters_core::app_log::Word(match code {
+        None => "no code of its own", // i18n: not shown (the log)
+        Some(0) => "code 0", // i18n: not shown (the log)
+        Some(1) => "code 1 (ended from outside, or a failure it saw itself)", // i18n: not shown (the log)
+        Some(101) => "code 101 (a panic)", // i18n: not shown (the log)
+        Some(0xC000_0005) => "0xC0000005 (an access violation)", // i18n: not shown (the log)
+        Some(0xC000_0409) => "0xC0000409 (it ended itself on a fault)", // i18n: not shown (the log)
+        Some(0xC000_00FD) => "0xC00000FD (its stack was full)", // i18n: not shown (the log)
+        Some(0xC000_0374) => "0xC0000374 (its memory was damaged)", // i18n: not shown (the log)
+        Some(0xC000_0135 | 0xC000_0139 | 0xC000_0142) => "a library it needs not there or not starting", // i18n: not shown (the log)
+        Some(0x4001_0004 | 0xC000_013A) => "the word of Windows ending it", // i18n: not shown (the log)
+        Some(0xC000_0000..=0xCFFF_FFFF) => "another fault of Windows' list", // i18n: not shown (the log)
+        Some(_) => "another code", // i18n: not shown (the log)
+    })
 }
 
 /// A line the setup left, in words of the log's own only.
@@ -148,6 +167,10 @@ struct Left {
     way: orbiters_core::app_log::Word,
     after: u64,
     idle: u64,
+    /// What it ended with; none of one that was ended by the setup itself.
+    code: Option<u32>,
+    /// What had become of the files it replaces.
+    work: orbiters_core::app_log::Word,
     stage: orbiters_core::app_log::Word,
 }
 
@@ -155,7 +178,7 @@ impl Left {
     #[cfg_attr(not(windows), allow(dead_code))]
     fn of(line: &str) -> Option<Self> {
         use orbiters_core::app_log::Word;
-        let mut words = line.splitn(5, ' ');
+        let mut words = line.splitn(7, ' ');
         let how = match words.next()? {
             "hung" => Word("hung"), // i18n: not shown (the log)
             "ended" => Word("ended by itself"), // i18n: not shown (the log)
@@ -166,7 +189,13 @@ impl Left {
             _ => "a graphics card", // i18n: not shown (the log)
         });
         let (after, idle) = (words.next()?.parse().ok()?, words.next()?.parse().ok()?);
-        Some(Self { how, way, after, idle, stage: crate::window_up::stage_word(words.next().unwrap_or_default()) })
+        let code = words.next().and_then(|code| u32::from_str_radix(code.strip_prefix("0x")?, 16).ok());
+        let work = Word(match words.next() {
+            Some("worked") => "replaced", // i18n: not shown (the log)
+            Some("failed") => "not replaced, on a failure", // i18n: not shown (the log)
+            _ => "not replaced yet", // i18n: not shown (the log)
+        });
+        Some(Self { how, way, after, idle, code, work, stage: crate::window_up::stage_word(words.next().unwrap_or_default()) })
     }
 }
 
@@ -296,9 +325,13 @@ mod tests {
 
     #[test]
     fn what_the_setup_left_is_said_in_words_of_the_log() {
-        let left = Left::of("hung card 15230 11004 device").unwrap();
-        assert_eq!((left.how.0, left.way.0, left.after, left.idle, left.stage.0), ("hung", "a graphics card", 15230, 11004, "device"));
-        assert_eq!(Left::of("ended software 40 0 C:/Users/somebody").unwrap().stage.0, "another step", "nothing else of the file is said");
+        let left = Left::of("hung card 15230 11004 - worked surface made").unwrap();
+        assert_eq!((left.how.0, left.way.0, left.after, left.idle, left.stage.0), ("hung", "a graphics card", 15230, 11004, "surface made"));
+        assert_eq!((left.code, left.work.0), (None, "replaced"));
+        let left = Left::of("ended card 2084 0 0xc0000005 - pipelines").unwrap();
+        assert_eq!((left.code, left.work.0, left.stage.0), (Some(0xC000_0005), "not replaced yet", "pipelines"));
+        assert_eq!(ended_with(left.code).0, "0xC0000005 (an access violation)");
+        assert_eq!(Left::of("ended software 40 0 - - C:/Users/somebody").unwrap().stage.0, "another step", "nothing else of the file is said");
         assert!(Left::of("anything else").is_none() && Left::of("hung card soon 3 x").is_none() && Left::of("").is_none());
     }
 

@@ -98,15 +98,16 @@ pub fn start_detached(program: &Path, args: &[String]) -> std::io::Result<()> {
         // to theirs by handle, `children::Tie::Job`, which this one is not).
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-        match cmd.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB).spawn() {
-            Ok(_) => return Ok(()),
+        // (one nobody starts again: an antivirus that has the program's file for a moment is waited for)
+        orbiters_update::starts::when_free(orbiters_update::starts::FREE_WITHIN, || true, || match cmd.creation_flags(CREATE_NO_WINDOW | CREATE_BREAKAWAY_FROM_JOB).spawn() {
             // A job that refuses breakaway: started inside it, as the update's setup is.
-            Err(e) if e.raw_os_error() == Some(5) => {
-                cmd.creation_flags(CREATE_NO_WINDOW);
-            }
-            Err(e) => return Err(e),
-        }
+            Err(e) if e.raw_os_error() == Some(5) => cmd.creation_flags(CREATE_NO_WINDOW).spawn(),
+            started => started,
+        })
+        .0
+        .map(drop)
     }
+    #[cfg(not(windows))]
     cmd.spawn().map(drop)
 }
 

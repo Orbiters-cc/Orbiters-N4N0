@@ -1451,7 +1451,6 @@ fn await_steamvr(expected: bool) -> anyhow::Result<Option<vr::Client>> {
         return connect_steamvr();
     }
     use crate::steamvr_start::app_quits;
-    crate::steamvr_start::hear_quit();
     let Some(server) = crate::steamvr_start::arrives(if expected { COMES_WITHIN } else { Duration::ZERO }, app_quits) else { return Ok(None) };
     // (One started for a SteamVR that was there: as it was started.)
     let now = std::time::SystemTime::now();
@@ -1824,12 +1823,17 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     if let Some(memory) = args.iter().position(|a| a == headset::FILE).and_then(|at| args.get(at + 1)) {
         let _ = HEADSET.set(memory.clone());
     }
+    use crate::ipc::{leaving_at, At};
+    // (first of all: whatever is waited for below, a Quit is heard)
+    crate::steamvr_start::hear_quit();
+    leaving_at(At::SteamVr);
     let early = worn::before_steamvr();
     // SteamVR first: an overlay that finds it gone leaves before the app ever counts it connected.
     let Some(steamvr) = await_steamvr(args.iter().any(|a| a == EXPECTED))? else { return Ok(Ended::Retry) };
     orbiters_core::start_trace::stage("steamvr");
     // Before anything else: what an overlay that died left in SteamVR's settings comes back.
     if orbiters_core::here::HERE.steam_vr {
+        leaving_at(At::Booster);
         booster::recover_first(&steamvr);
     }
     // The app quits meanwhile: what it had to put back is back, and SteamVR is let go of as this returns.
@@ -1839,7 +1843,9 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     // Apart from the link to the service, which comes next: "linked" 2 s late could be either (59123).
     orbiters_core::start_trace::stage("restored");
     let server = Server::find();
+    leaving_at(At::Link);
     let client = Client::connect(&endpoint, Role::Overlay)?;
+    leaving_at(At::Loop);
     orbiters_core::start_trace::stage("linked");
     let backend: Ctl = Arc::new(Remote(client.clone()));
     let worn_ahead = worn::ahead(&steamvr, &backend.view(), early);

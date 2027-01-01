@@ -71,6 +71,11 @@ pub fn start(cmd: &mut Command, what: &'static str, tie: Tie) -> std::io::Result
     APP.start(cmd, what, tie)
 }
 
+/// [`start`] for what is of no use later: its program is asked of Windows again for `within` at most while somebody has its file.
+pub fn start_within(cmd: &mut Command, what: &'static str, tie: Tie, within: Duration) -> std::io::Result<Child> {
+    APP.start_within(cmd, what, tie, within)
+}
+
 /// The programs of the app this process started that still run, by their process number and role (the N4N0 page's
 /// footprint names Orbiters' processes by them).
 pub fn running() -> Vec<(u32, &'static str)> {
@@ -216,6 +221,11 @@ impl Family {
     }
 
     pub fn start(&self, cmd: &mut Command, what: &'static str, tie: Tie) -> std::io::Result<Child> {
+        self.start_within(cmd, what, tie, if cfg!(windows) { orbiters_update::starts::FREE_WITHIN } else { Duration::ZERO })
+    }
+
+    /// [`Family::start`], its program asked of Windows again for `within` at most while somebody has its file ([`orbiters_update::starts`]).
+    fn start_within(&self, cmd: &mut Command, what: &'static str, tie: Tie, within: Duration) -> std::io::Result<Child> {
         let mut family = self.0.locked();
         if family.quitting {
             return Err(std::io::Error::other(format!("{what} was not started: the app is quitting"))); // i18n: not shown (a log's line)
@@ -230,7 +240,11 @@ impl Family {
         // the others would wait behind it (batch 1323). Quit either sees this one in the list, or this one sees Quit.
         family.starting += 1;
         drop(family);
-        let started = cmd.spawn();
+        let (started, refused) = orbiters_update::starts::when_free(within, || !self.quitting(), || cmd.spawn());
+        if !refused.is_zero() {
+            let how = Word(if started.is_ok() { "was started once its file was free" } else { "was not started" }); // i18n: not shown (the log)
+            log_info!("{what}: Windows refused its program for {ms} ms, it {how}", what = Word(what), ms = refused.as_millis() as u64, how = how); // i18n: not shown (the log)
+        }
         family = self.0.locked();
         family.starting -= 1;
         if family.quitting {
@@ -575,25 +589,11 @@ pub fn blocked_by_windows(e: &std::io::Error) -> bool {
     matches!(e.raw_os_error(), Some(4551 | 4580..=4583 | 1260 | 225))
 }
 
-/// Windows' ERROR_SHARING_VIOLATION.
-const IN_USE: i32 = 32;
-
-/// Whether the system would not start a program because somebody has its file for itself: an antivirus that looks at it, for seconds.
-pub(crate) fn in_use(e: &std::io::Error) -> bool {
-    cfg!(windows) && (e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(IN_USE))
-}
-
 /// Starts `cmd`, a program written to the disk a moment ago, asked again for as long as `within` while the system denies it: an antivirus that
 /// still looks at a new program has Windows answer "access denied" for it (production 60064: an update's setup, not started and the old
 /// version kept), or "in use by another process" while it holds the file open for itself.
 pub(crate) fn start_new(cmd: &mut Command, within: Duration) -> std::io::Result<Child> {
-    let begun = Instant::now();
-    loop {
-        match cmd.spawn() {
-            Err(e) if (e.kind() == std::io::ErrorKind::PermissionDenied || cfg!(windows) && e.raw_os_error() == Some(IN_USE)) && begun.elapsed() < within => std::thread::sleep(Duration::from_millis(250)),
-            started => return started,
-        }
-    }
+    orbiters_update::starts::when_free(within, || true, || cmd.spawn()).0
 }
 
 /// An app that is not the person's own: a sandboxed one (its own account folders), a harness's or a test's.
@@ -830,7 +830,7 @@ pub(crate) mod tests {
             start_new(&mut cmd, within)
         };
         let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&program).unwrap();
-        assert_eq!(start(Duration::from_millis(300)).unwrap_err().raw_os_error(), Some(IN_USE));
+        assert_eq!(start(Duration::from_millis(300)).unwrap_err().raw_os_error(), Some(32));
         let later = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(400));
             drop(held);

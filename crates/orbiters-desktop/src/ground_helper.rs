@@ -249,7 +249,7 @@ impl Helper {
             const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
             command.creation_flags(CREATE_NO_WINDOW | if watched { 0 } else { BELOW_NORMAL_PRIORITY_CLASS });
         }
-        let mut child = command.spawn()?;
+        let mut child = crate::children::start_new(&mut command, if watched { Duration::ZERO } else { orbiters_update::starts::FREE_WITHIN })?;
         // Ended with this process, even when it is killed or crashes: a helper stuck in its GPU device never reads that its input closed (R2).
         crate::worker::keep_with_service(&child);
         #[cfg(feature = "ram-study")]

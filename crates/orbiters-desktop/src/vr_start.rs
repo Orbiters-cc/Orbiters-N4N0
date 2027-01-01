@@ -554,6 +554,8 @@ enum Why {
     NoSteamVr,
     /// Windows starts it only as administrator, which needs the person's yes: neither SteamVR nor this app can.
     AsAdmin,
+    /// Windows would not start it, however often it was asked: its file is held, or not to be run.
+    Refused,
     /// It was asked to start and is not running.
     NotRunning,
 }
@@ -566,6 +568,7 @@ impl Why {
             Why::NotListed => "SteamVR does not list it", // i18n: not shown (the log)
             Why::NoSteamVr => "SteamVR did not answer", // i18n: not shown (the log)
             Why::AsAdmin => "Windows starts it only as administrator", // i18n: not shown (the log)
+            Why::Refused => "Windows refused to start it", // i18n: not shown (the log)
             Why::NotRunning => "it did not open", // i18n: not shown (the log)
         }
     }
@@ -582,6 +585,7 @@ impl Why {
             Why::NotListed => tr!("{name} (SteamVR does not list it any more)", name = name),
             Why::NoSteamVr => tr!("{name} (SteamVR did not answer)", name = name),
             Why::AsAdmin => tr!("{name} (it needs administrator rights: start it yourself)", name = name),
+            Why::Refused => tr!("{name} (Windows would not let it start)", name = name),
             Why::NotRunning => tr!("{name} (it did not open)", name = name),
         }
     }
@@ -595,9 +599,23 @@ fn why_not(path: &Path, e: &std::io::Error) -> Why {
         Why::Gone
     } else if cfg!(windows) && e.raw_os_error() == Some(ELEVATION_REQUIRED) {
         Why::AsAdmin
+    } else if cfg!(windows) && orbiters_update::starts::in_use(e) {
+        Why::Refused
     } else {
         Why::NotRunning
     }
+}
+
+/// What tells a file that is held from one that is not to be run, for the log: whether `path`, which Windows would not start as a program,
+/// can be read. (60657: both SteamVR and this app were refused, and nothing said by what.)
+fn how_held(path: &Path) -> orbiters_core::app_log::Word {
+    let of_windows = path.components().any(|part| part.as_os_str().eq_ignore_ascii_case("WindowsApps"));
+    orbiters_core::app_log::Word(match std::fs::File::open(path) {
+        _ if of_windows => "it is one of Windows' own apps", // i18n: not shown (the log)
+        Ok(_) => "its file can be read, not run", // i18n: not shown (the log)
+        Err(e) if e.raw_os_error() == Some(32) => "its file is held by another program", // i18n: not shown (the log)
+        Err(_) => "its file cannot be read either", // i18n: not shown (the log)
+    })
 }
 
 /// What SteamVR and Windows said of a program that did not start, for the log ("it did not open" alone said neither).
@@ -606,6 +624,8 @@ struct Said {
     /// SteamVR's `EVRApplicationError`; none: it does not list it, and was not asked.
     steamvr: Option<i32>,
     own: Option<std::io::Error>,
+    /// Of one Windows refused: [`how_held`].
+    held: Option<orbiters_core::app_log::Word>,
 }
 
 impl std::fmt::Display for Said {
@@ -616,7 +636,11 @@ impl std::fmt::Display for Said {
             None => f.write_str("SteamVR does not list it")?, // i18n: not shown (the log)
         }
         match &self.own {
-            Some(e) => write!(f, "; its own program: {}", e.plain()), // i18n: not shown (the log)
+            Some(e) => write!(f, "; its own program: {}", e.plain())?, // i18n: not shown (the log)
+            None => {}
+        }
+        match self.held {
+            Some(held) => write!(f, ", {held}"),
             None => Ok(()),
         }
     }
@@ -681,7 +705,8 @@ pub fn after_start(ctl: &Shared, desktop: bool) {
                         if why.is_no_failure() {
                             log_info!("VR play's tools: {name} did not start: {why} ({e})", name = name, why = orbiters_core::app_log::Word(why.word()), e = e); // i18n: not shown (a log's line)
                         } else {
-                            log_warn!("VR play's tools: {name} did not start: {e}", name = name, e = e); // i18n: not shown (a log's line)
+                            let held = if why == Why::Refused { how_held(&path) } else { orbiters_core::app_log::Word(why.word()) };
+                            log_warn!("VR play's tools: {name} did not start: {e}, {held}", name = name, e = e, held = held); // i18n: not shown (a log's line)
                         }
                         failed.push(why.says(&name));
                     }
@@ -779,6 +804,7 @@ fn start_missing(
                     log_info!("VR play's tools: SteamVR did not start {name} (listed: {listed}, error {code}); its own program is", name = app.name, listed = listed, code = code); // i18n: not shown (a log's line)
                     own(binary, &core::split_args(&app.arguments)).map_err(|e| {
                         let why = why_not(binary, &e);
+                        said.held = (why == Why::Refused).then(|| how_held(binary));
                         said.own = Some(e);
                         why
                     })
@@ -831,14 +857,13 @@ fn start(path: &Path, args: &[String]) -> std::io::Result<std::process::Child> {
     {
         use std::os::windows::process::CommandExt;
         // CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB: it outlives the app; without the breakaway where a job refuses it.
-        command.creation_flags(0x0000_0200 | 0x0100_0000);
-        match command.spawn() {
-            Ok(child) => return Ok(child),
-            Err(_) => {
-                command.creation_flags(0x0000_0200);
-            }
-        }
+        // Somebody may have the file for a moment (60657).
+        orbiters_update::starts::when_free(orbiters_update::starts::FREE_WITHIN, || !crate::children::quitting(), || {
+            command.creation_flags(0x0000_0200 | 0x0100_0000).spawn().or_else(|_| command.creation_flags(0x0000_0200).spawn())
+        })
+        .0
     }
+    #[cfg(not(windows))]
     command.spawn()
 }
 
@@ -1091,7 +1116,10 @@ mod tests {
         let here = std::env::current_exe().unwrap();
         let due = [(steamvr_app("one", Some(&here), true), true)];
         let with = |code: i32| start_missing(&due, |_| false, |_| Err(109), |_, _| Err(std::io::Error::from_raw_os_error(code)), |_| false);
-        assert_eq!(with(5), [Why::NotRunning.says("one")]);
+        assert_eq!(with(31), [Why::NotRunning.says("one")]);
+        // 60657: SteamVR and this app were both denied.
+        assert_eq!(with(5), [if cfg!(windows) { Why::Refused } else { Why::NotRunning }.says("one")]);
+        assert_eq!(how_held(&here).0, "its file can be read, not run");
         let admin = why_not(&here, &std::io::Error::from_raw_os_error(740));
         assert_eq!(admin, if cfg!(windows) { Why::AsAdmin } else { Why::NotRunning });
         assert_eq!(with(740), [admin.says("one")]);
@@ -1099,9 +1127,30 @@ mod tests {
         assert!(Why::AsAdmin.is_no_failure() && Why::Gone.is_no_failure() && !Why::NotRunning.is_no_failure() && !Why::NotListed.is_no_failure());
         // (Access denied: each system has its own number for it.)
         let denied = if cfg!(windows) { 5 } else { 13 };
-        let said = Said { steamvr: Some(109), own: Some(std::io::Error::from_raw_os_error(denied)) };
-        assert_eq!(said.to_string(), format!("SteamVR: error 109; its own program: PermissionDenied (os {denied})"));
+        let said = Said { steamvr: Some(109), own: Some(std::io::Error::from_raw_os_error(denied)), held: Some(how_held(&here)) };
+        assert_eq!(said.to_string(), format!("SteamVR: error 109; its own program: PermissionDenied (os {denied}), its file can be read, not run"));
         assert_eq!(Said::default().to_string(), "SteamVR does not list it");
+    }
+
+    /// 60657: another program had the tool's file for a moment, as an antivirus that looks at it, and it was given up at once.
+    #[cfg(windows)]
+    #[test]
+    fn a_tool_whose_program_is_held_for_a_moment_is_started() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = std::env::temp_dir().join(format!("orbiters-held-tool-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("tool.exe");
+        std::fs::copy(Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32").join("where.exe"), &program).unwrap();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&program).unwrap();
+        assert_eq!(how_held(&program).0, "its file is held by another program");
+        let later = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(700));
+            drop(held);
+        });
+        let started = start(&program, &["cmd".into()]).map(|mut tool| tool.wait());
+        later.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(started.unwrap().unwrap().success());
     }
 
     /// Two seconds after its start SteamVR knew none of its applications yet, and a switch was given up for as long as it ran. It is

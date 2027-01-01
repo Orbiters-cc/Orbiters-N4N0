@@ -492,7 +492,7 @@ fn run_task(args: &Args, payload: Option<&'static [u8]>, progress: &install::Pro
 /// the setup sandbox (the program would be the person's), nor from a folder without one whole version.
 #[cfg(windows)]
 pub(crate) fn prepare_gpu(dir: &std::path::Path) {
-    prepare_gpu_with(dir, system::launch);
+    prepare_gpu_with(dir, system::launch_or_not);
 }
 
 /// [`prepare_gpu`], with what starts a program.

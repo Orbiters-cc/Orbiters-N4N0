@@ -235,6 +235,40 @@ fn quit_and_watch(layout: Layout, window: bool, hang: Option<&str>) -> Duration 
     took
 }
 
+/// 60661: an overlay whose link did not come heard of the Quit and could do nothing about it: what it waits for held its own thread, and the app
+/// waited 7.5 s for it. (The stand-in for SteamVR takes it, and a service that never answers is its link.)
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn an_overlay_that_waits_for_its_link_leaves_as_the_app_quits() {
+    use std::io::Write as _;
+    let root = std::env::temp_dir().join(format!("orbiters-quit-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(root.join("config")).unwrap();
+    let silent = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    silent.set_nonblocking(true).unwrap();
+    let endpoint = crate::ipc::Endpoint { port: silent.local_addr().unwrap().port(), token: "nobody".into() };
+    let mut cmd = Command::new(built("orbiters-desktop"));
+    cmd.arg("--overlay").args(endpoint.args()).arg("--sandbox").arg(&root).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null());
+    sandboxed(&mut cmd, &root, None);
+    cmd.env(crate::overlay::stand_in_bench::VARIABLE, "1");
+    let mut overlay = cmd.spawn().unwrap();
+    let mut link = None;
+    let asked = until(Duration::from_secs(60), || {
+        link = link.take().or_else(|| silent.accept().ok());
+        link.is_some() || matches!(overlay.try_wait(), Ok(Some(_)))
+    });
+    let waits = matches!(overlay.try_wait(), Ok(None));
+    let told = Instant::now();
+    let heard = overlay.stdin.take().unwrap().write_all(b"q");
+    let left = until(Duration::from_secs(8), || matches!(overlay.try_wait(), Ok(Some(_))));
+    let took = told.elapsed();
+    let _ = overlay.kill();
+    let code = overlay.wait().unwrap().code();
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(asked && waits && link.is_some() && heard.is_ok(), "it asks for its link and waits: {code:?}");
+    assert!(left && took < Duration::from_secs(4), "still there after {took:?}");
+    assert_eq!(code.and_then(crate::ipc::held_at), Some(" ended while it waited for its link, after"));
+}
+
 #[test]
 #[ignore = "runs the built programs on an idle computer: see the module's note"]
 fn quit_ends_the_whole_app_with_its_window_open() {

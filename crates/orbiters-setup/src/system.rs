@@ -12,7 +12,7 @@ use windows::Win32::System::Registry::{
     REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::Threading::{
-    OpenEventW, OpenProcess, QueryFullProcessImageNameW, SetEvent, TerminateProcess, WaitForSingleObject, EVENT_MODIFY_STATE, PROCESS_NAME_WIN32,
+    GetExitCodeProcess, OpenEventW, OpenProcess, QueryFullProcessImageNameW, SetEvent, TerminateProcess, WaitForSingleObject, EVENT_MODIFY_STATE, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
 };
 
@@ -49,7 +49,18 @@ pub struct Watched(Owned);
 impl Watched {
     pub fn open(pid: u32) -> Option<Self> {
         // SAFETY: the handle is closed when this goes.
-        unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) }.ok().map(|h| Self(Owned(h)))
+        unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok().map(|h| Self(Owned(h)))
+    }
+
+    /// What it ended with, once it has within `limit`.
+    pub fn code(&self, limit: Duration) -> Option<u32> {
+        let mut code = 0;
+        // SAFETY: a handle of ours, open while this runs, and a number of this frame.
+        unsafe {
+            (WaitForSingleObject(self.0 .0, limit.as_millis() as u32) == WAIT_OBJECT_0).then_some(())?;
+            GetExitCodeProcess(self.0 .0, &mut code).ok()?;
+        }
+        Some(code)
     }
 
     /// Ends it if it is there yet, and gives it a moment to be gone.
@@ -60,6 +71,13 @@ impl Watched {
             let _ = WaitForSingleObject(self.0 .0, 2000);
         }
     }
+}
+
+/// Windows is shutting down, or the person's session ends.
+pub fn windows_ends() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+    // SAFETY: a query.
+    unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) != 0 }
 }
 
 /// A path as Windows compares them: absolute, lower case, `\` between folders.
@@ -214,6 +232,15 @@ pub fn free_space(dir: &Path) -> Option<u64> {
 
 /// Starts `program` on its own (not a child that ends with the setup), from its folder.
 pub fn launch(program: &Path, args: &[&str]) -> std::io::Result<()> {
+    launch_within(program, args, orbiters_update::starts::FREE_WITHIN)
+}
+
+/// [`launch`], for what may as well not start: nobody waits while somebody else has its file.
+pub fn launch_or_not(program: &Path, args: &[&str]) -> std::io::Result<()> {
+    launch_within(program, args, Duration::ZERO)
+}
+
+fn launch_within(program: &Path, args: &[&str], within: Duration) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
     let mut cmd = std::process::Command::new(program);
     cmd.args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
@@ -222,7 +249,8 @@ pub fn launch(program: &Path, args: &[&str]) -> std::io::Result<()> {
     }
     // A new process group: Ctrl+C in a console the setup was started from does not reach it.
     cmd.creation_flags(0x0000_0200);
-    cmd.spawn().map(drop)
+    // (an update's app was written a moment ago: an antivirus that looks at it has Windows refuse it meanwhile)
+    orbiters_update::starts::when_free(within, || true, || cmd.spawn()).0.map(drop)
 }
 
 /// Removes `file` once this program has ended (a program cannot remove itself while it runs): a hidden `cmd` waits a

@@ -395,6 +395,8 @@ pub(crate) fn corners(c: &Character, s: &Skeleton, b: &Bones) -> Vec<Corner> {
 
 pub(crate) struct Measured {
     pub arm_clearance: f32,
+    /// [`lap`].
+    pub lap: f32,
     /// Metres from the soles to the hips, and where the soles are above the avatar's own origin.
     pub unit: f32,
     pub floor: f32,
@@ -405,10 +407,39 @@ pub(crate) struct Measured {
     pub mouth: Vec3,
 }
 
+/// How far beside straight ahead the thighs of one who sits must point for the legs not to go through each other, degrees: they lie
+/// level then and nothing of them gives way. Soft as they are, they may press together a little.
+fn lap(v: &[Corner], hip: (f32, f32), knee: (f32, f32)) -> f32 {
+    const PARTS: usize = 6;
+    // (Above this the legs are one with the trunk, sitting or not.)
+    const FROM: f32 = 0.3;
+    const SOFT: f32 = 0.94;
+    let long = hip.1 - knee.1;
+    if !(long > 1e-4) {
+        return 0.0;
+    }
+    let mut inward: [Vec<f32>; PARTS] = Default::default();
+    for p in v.iter().filter(|p| p.held & THIGH != 0) {
+        let t = (hip.1 - p.at.y) / long;
+        if (FROM..1.0).contains(&t) {
+            inward[((t - FROM) / (1.0 - FROM) * PARTS as f32) as usize].push(hip.0 + (knee.0 - hip.0) * t - p.at.x.abs());
+        }
+    }
+    let mut most = -0.0175f32;
+    for (i, part) in inward.iter_mut().enumerate() {
+        let t = FROM + (1.0 - FROM) * (i as f32 + 0.5) / PARTS as f32;
+        if let Some(thick) = part_of(part, 0.95) {
+            most = most.max((thick * SOFT - hip.0) / (t * long));
+        }
+    }
+    most.clamp(-0.0175, 0.36).asin().to_degrees()
+}
+
 /// Brings the legs of an avatar made with them apart together, as it stands: many are made so, as they are with their arms out, and
 /// nobody stands like that. The feet come under the hips, or as far beside them as thick legs and broad feet ask for, never farther
-/// than in the mesh; the soles stay flat. All else is measured on it standing.
-pub(crate) fn close_legs(c: &Character, s: &mut Skeleton, b: &Bones) {
+/// than in the mesh; the soles stay flat. All else is measured on it standing. Says how far apart they are kept sitting ([`lap`]), where it
+/// had to look.
+pub(crate) fn close_legs(c: &Character, s: &mut Skeleton, b: &Bones) -> Option<f32> {
     let mean = |of: fn(&LegBones) -> usize| {
         let [l, r] = [0, 1].map(|k| s.world_pos(of(&b.legs[k])));
         ((l.x.abs() + r.x.abs()) * 0.5, (l.y + r.y) * 0.5)
@@ -417,7 +448,7 @@ pub(crate) fn close_legs(c: &Character, s: &mut Skeleton, b: &Bones) {
     let long = hip.1 - ankle.1;
     // (Nor one whose legs are not under it: that is told of when it is measured.)
     if !(long > 1e-4 && knee.1 < hip.1 && knee.1 > ankle.1 && ankle.0 - hip.0 > 0.02 * long) {
-        return;
+        return None;
     }
     // How far beside the middle the bones are at a height.
     let beside = |y: f32| {
@@ -429,7 +460,9 @@ pub(crate) fn close_legs(c: &Character, s: &mut Skeleton, b: &Bones) {
     const PARTS: usize = 8;
     let mut inward: [Vec<f32>; PARTS] = Default::default();
     let mut paws = vec![];
-    for p in corners(c, s, b) {
+    let all = corners(c, s, b);
+    let lap = lap(&all, hip, knee);
+    for p in &all {
         let t = (hip.1 - p.at.y) / long;
         if p.held & FOOT != 0 {
             paws.push((p.at.x.abs() - ankle.0).abs());
@@ -456,6 +489,7 @@ pub(crate) fn close_legs(c: &Character, s: &mut Skeleton, b: &Bones) {
             s.rest_rot[i] = s.local_rot[i];
         }
     }
+    Some(lap)
 }
 
 /// How far the surface is from each bone of these tails, most of it, hip heights; and how much of a tail's length has any on it.
@@ -499,7 +533,7 @@ pub(crate) fn thick(c: &Character, s: &Skeleton, tails: &[Vec<usize>], unit: f32
 }
 
 /// `palm` is how far the middle of the palm is from the wrist, metres.
-pub(crate) fn measure(c: &Character, s: &Skeleton, b: &Bones, palm: f32) -> Result<Measured, Missing> {
+pub(crate) fn measure(c: &Character, s: &Skeleton, b: &Bones, palm: f32, apart: Option<f32>) -> Result<Measured, Missing> {
     let mut v = corners(c, s, b);
     if v.is_empty() {
         return Err(Missing::Mesh);
@@ -633,7 +667,12 @@ pub(crate) fn measure(c: &Character, s: &Skeleton, b: &Bones, palm: f32) -> Resu
     let mut sides: Vec<_> = held(THIGH | TRUNK).filter(|p| (p.y - unit).abs() < 0.20 * unit && p.z.abs() < 0.35 * unit).map(|p| p.x.abs() / unit).collect();
     let side = part_of(&mut sides, 0.98).unwrap_or(body.hip_side);
     let arm_clearance = ((side + 0.07 - half) / (body.upper_arm + body.forearm).max(0.1)).clamp(0., 0.38).asin().to_degrees();
+    let mean = |of: fn(&LegBones) -> usize| {
+        let [l, r] = [0, 1].map(|k| at[of(&b.legs[k])]);
+        ((l.x.abs() + r.x.abs()) * 0.5, (l.y + r.y) * 0.5)
+    };
     Ok(Measured {
+        lap: apart.unwrap_or_else(|| lap(&v, mean(|l| l.thigh), mean(|l| l.shin))),
         arm_clearance,
         unit,
         floor,

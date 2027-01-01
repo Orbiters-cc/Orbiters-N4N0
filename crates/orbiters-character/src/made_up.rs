@@ -16,6 +16,10 @@ pub struct Build {
     pub arms: f32,
     pub shoulders: f32,
     pub girth: f32,
+    /// How thick its thighs are.
+    pub thighs: f32,
+    /// How far beside its hips each knee is as it was made, and twice as far its foot, metres.
+    pub apart: f32,
     /// Walks on its toes, with paws and a long middle foot.
     pub digitigrade: bool,
     pub tail: bool,
@@ -46,6 +50,8 @@ impl Build {
         arms: 1.0,
         shoulders: 1.0,
         girth: 1.0,
+        thighs: 1.0,
+        apart: 0.0,
         digitigrade: false,
         tail: false,
         tail_bones: 7,
@@ -414,13 +420,13 @@ pub fn character(b: Build) -> Character {
         let thigh = m.bone(&format!("{side} leg"), hips, q0, pick(H::UpperLegL, H::UpperLegR));
         let wide = g.sqrt();
         if b.digitigrade {
-            let (q1, q2, q3) = (vec3(q0.x, 0.60, 0.10), vec3(q0.x, 0.24, -0.13), vec3(q0.x, 0.055, 0.0));
+            let (q1, q2, q3) = (vec3(q0.x + s * b.apart, 0.60, 0.10), vec3(q0.x + s * b.apart * 2.0, 0.24, -0.13), vec3(q0.x + s * b.apart * 2.0, 0.055, 0.0));
             let shin = m.bone(&format!("{side} knee"), thigh, q1, pick(H::LowerLegL, H::LowerLegR));
             let foot = m.bone(&format!("{side} ankle"), shin, q2, pick(H::FootL, H::FootR));
             let toes = m.bone(&format!("{side} toe"), foot, q3, pick(H::ToesL, H::ToesR));
             m.limb(
                 TROUSERS,
-                &[(thigh, q0 + Vec3::Y * 0.02, vec2(0.085, 0.10) * wide), (shin, q1, vec2(0.058, 0.062) * wide)],
+                &[(thigh, q0 + Vec3::Y * 0.02, vec2(0.085, 0.10) * wide * b.thighs), (shin, q1, vec2(0.058, 0.062) * wide * b.thighs)],
                 (q2, vec2(0.035, 0.04) * wide),
                 Vec3::X,
                 f,
@@ -433,19 +439,19 @@ pub fn character(b: Build) -> Character {
                 f,
             );
         } else {
-            let (q1, q2, q3) = (vec3(q0.x, 0.52, 0.012), vec3(q0.x, 0.085, -0.02), vec3(q0.x, 0.03, 0.085));
+            let (q1, q2, q3) = (vec3(q0.x + s * b.apart, 0.52, 0.012), vec3(q0.x + s * b.apart * 2.0, 0.085, -0.02), vec3(q0.x + s * b.apart * 2.0, 0.03, 0.085));
             let shin = m.bone(&format!("{side} knee"), thigh, q1, pick(H::LowerLegL, H::LowerLegR));
             let foot = m.bone(&format!("{side} ankle"), shin, q2, pick(H::FootL, H::FootR));
             let toes = m.bone(&format!("{side} toe"), foot, q3, pick(H::ToesL, H::ToesR));
             m.limb(
                 TROUSERS,
-                &[(thigh, q0 + Vec3::Y * 0.02, vec2(0.082, 0.09) * wide), (shin, q1, vec2(0.055, 0.058) * wide)],
+                &[(thigh, q0 + Vec3::Y * 0.02, vec2(0.082, 0.09) * wide * b.thighs), (shin, q1, vec2(0.055, 0.058) * wide * b.thighs)],
                 (q2 + Vec3::Y * 0.02, vec2(0.045, 0.05) * wide),
                 Vec3::X,
                 f,
             );
             // A shoe with a flat sole.
-            let ring = |y: f32, z: f32, w: f32, h: f32, held: Held| (vec3(q0.x, y, z), vec2(w, h), held);
+            let ring = |y: f32, z: f32, w: f32, h: f32, held: Held| (vec3(q2.x, y, z), vec2(w, h), held);
             let shoe = m.loft(
                 SHOES,
                 Vec3::X,

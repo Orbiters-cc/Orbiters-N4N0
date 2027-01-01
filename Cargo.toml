@@ -137,5 +137,7 @@ egui-wgpu = { path = "vendor/egui-wgpu" }
 eframe = { path = "vendor/eframe" }
 # vendor/wgpu-hal/ORBITERS.md: the window lists only the GPU it draws on, and keeps what FXC compiled.
 wgpu-hal = { path = "vendor/wgpu-hal" }
+# vendor/wgpu-core/ORBITERS.md: a graphics card that is lost is an error, never a panic.
+wgpu-core = { path = "vendor/wgpu-core" }
 # vendor/iroh/ORBITERS.md: a device that came back is dialled where it is, not where it was.
 iroh = { path = "vendor/iroh" }

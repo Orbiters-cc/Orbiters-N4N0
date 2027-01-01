@@ -648,7 +648,7 @@ fn run(s: Start, shared: &Shared) -> anyhow::Result<()> {
     it.cost.timing.log(Instant::now());
     // (Whatever failed first, a card that is gone is why. It says so a moment later.)
     let since = Instant::now();
-    while ended.is_err() && !it.card.lost() && since.elapsed() < Duration::from_millis(300) {
+    while ended.is_err() && !it.card.is_gone() && since.elapsed() < Duration::from_millis(300) {
         let _ = it.card.device.poll(wgpu::PollType::Poll);
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -876,6 +876,10 @@ impl Running {
         let mut dress = loop {
             if gone() {
                 return Ok(None);
+            }
+            // (It is not to wait here with a card that is over: the avatar is made on the next, which there is once this one is let go of.)
+            if card.is_gone() {
+                return Err(fault(card::LOST, None, card::LOST));
             }
             let avatar = shared.ask.locked().avatar.clone();
             match wardrobe.take(&avatar, &card) {

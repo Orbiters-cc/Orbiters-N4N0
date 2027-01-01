@@ -527,6 +527,12 @@ fn card(steamvr: &vr::Client) -> Option<u64> {
 }
 
 /// What gets ready before SteamVR answers.
+/// The card the avatars are drawn on, where the driver took it and nobody draws: for whoever needs another device of the same card.
+#[cfg(windows)]
+pub(in crate::overlay) fn let_go_of_a_lost_card() {
+    card::let_go_if_lost();
+}
+
 #[derive(Default)]
 pub(in crate::overlay) struct Early {
     /// The last worn avatar's, and the card it is for.

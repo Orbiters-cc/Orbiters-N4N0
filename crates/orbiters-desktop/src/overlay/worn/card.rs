@@ -5,7 +5,8 @@
 //! 2026-12-30 (up to 2.3 s made and 5.4 s let go of, with no SteamVR at all; 62 s once beside it), while files, windows and everything else answered
 //! at once. So no avatar waits for that again, but the first of an overlay that has only just begun.
 //!
-//! The driver may take it away (its update, a reset): whoever draws ends, and the next that asks has it made anew.
+//! The driver may take it away (its update, a reset): whoever draws ends, and the next that asks has it made anew. Only once all that was on the lost
+//! one is gone, though: until then Direct3D has no other for this process ([`render::device_again`]).
 use super::since;
 use crate::overlay::worlds::render;
 use eframe::wgpu;
@@ -85,6 +86,15 @@ impl Card {
         self.lost.load(Ordering::Relaxed)
     }
 
+    /// [`Self::lost`], asked of the card itself: one that rests is told nothing.
+    pub fn is_gone(&self) -> bool {
+        if !self.lost() && crate::gpu::taken_away(&self.device) {
+            crate::gpu::saw_one_taken_away();
+            self.lost.store(true, Ordering::Relaxed);
+        }
+        self.lost()
+    }
+
     fn new(luid: Option<u64>) -> anyhow::Result<Self> {
         // The window keeps them too: compiled at every start they were most of what an avatar took to be on the card.
         if !cfg!(test) {
@@ -92,7 +102,7 @@ impl Card {
         }
         let began = Instant::now();
         wgpu::hal::dx12::next_queue_first();
-        let (adapter, device, queue) = first(|| render::device_with(luid, true))?;
+        let (adapter, device, queue) = first(|| render::device_again(luid, true))?;
         let opened = began.elapsed();
         since::mark(since::Mark::Device, std::time::SystemTime::now());
         let luid = render::adapter_luid(&adapter).ok_or_else(|| fault("the headset's adapter", None, "the headset's adapter"))?; // i18n: not shown (the log)
@@ -103,6 +113,7 @@ impl Card {
         device.set_device_lost_callback(move |why, _words| {
             // (Let go of by this process: nobody asks for it any more.)
             if why != wgpu::DeviceLostReason::Destroyed {
+                crate::gpu::saw_one_taken_away();
                 to.store(true, Ordering::Relaxed);
             }
         });
@@ -163,7 +174,7 @@ fn fits(state: &State, luid: Option<u64>) -> bool {
     match state {
         State::None | State::Failed(_) => false,
         State::Coming(of, _) => luid.is_none() || of.is_none() || *of == luid,
-        State::There(c) => !c.lost() && luid.is_none_or(|l| l == c.luid),
+        State::There(c) => !c.is_gone() && luid.is_none_or(|l| l == c.luid),
     }
 }
 
@@ -176,6 +187,8 @@ pub fn ahead(luid: Option<u64>) {
     let turn = TURN.fetch_add(1, Ordering::Relaxed);
     let was = std::mem::replace(&mut *state, State::Coming(luid, turn));
     let made = std::thread::Builder::new().name("worn-card".into()).spawn(move || {
+        // (One that the driver took goes first: there is no other while it is held.)
+        let was = (!matches!(&was, State::There(card) if card.lost())).then_some(was);
         let made = Card::new(luid).map(Arc::new).map_err(|e| e.to_string());
         let card = made.as_ref().ok().cloned();
         let kept = comes(&mut CARD.locked(), turn, made);
@@ -190,7 +203,7 @@ pub fn ahead(luid: Option<u64>) {
             // needs it says why it cannot be had.)
             drop(first(|| crate::overlay::worlds::interop::OverlaySide::new(card.luid)));
         }
-        // (One that the driver took, or of another adapter: letting go of it may take seconds.)
+        // (Of another adapter: letting go of it may take seconds.)
         drop(was);
     });
     if let Err(e) = made {
@@ -209,6 +222,13 @@ pub fn let_go() {
         log_info!("worn avatar: the card's device is let go of"); // i18n: not shown (the log)
         // (Without a thread it goes here.)
         let _ = std::thread::Builder::new().name("worn-card-goes".into()).spawn(move || drop(card));
+    }
+}
+
+/// [`let_go`], where the driver took it.
+pub fn let_go_if_lost() {
+    if matches!(&*CARD.locked(), State::There(card) if card.is_gone()) {
+        let_go();
     }
 }
 
@@ -283,6 +303,42 @@ mod tests {
         let next = of(Some(first.luid)).unwrap();
         assert!(!Arc::ptr_eq(&first, &next) && !next.lost());
         assert!(Arc::ptr_eq(&next, &of(None).unwrap()));
+    }
+
+    /// The driver takes it while nobody draws and somebody still holds it: whoever asks next has another as soon as that one is let go of. Before, they
+    /// were given the lost one, or none ("no adapter": Direct3D has no second one beside it), and the avatar stayed away.
+    #[test]
+    fn one_the_driver_took_is_made_anew_once_it_is_let_go_of() {
+        use crate::gpu::testing;
+        let _alone = crate::overlay::floating::screen::stand_in::ONE_TEST.locked();
+        let _gpu = testing::lock();
+        let Some((adapter, ..)) = testing::software() else { return };
+        let luid = render::adapter_luid(&adapter);
+        drop(adapter);
+        let first = of(luid).unwrap();
+        crate::gpu::take_away(&first.device);
+        assert!(!first.lost(), "it rests: nobody was told");
+        let holds = first.clone();
+        let (began, holder) = (Instant::now(), std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(700));
+            drop(holds);
+        }));
+        let was = Arc::downgrade(&first);
+        drop(first);
+        let next = of(luid).unwrap();
+        assert!(was.upgrade().is_none() && !next.is_gone() && next.luid == luid.unwrap());
+        assert!(began.elapsed() > Duration::from_millis(600), "there is none beside the lost one");
+        // It draws: what is asked of it is done.
+        next.queue.submit([next.device.create_command_encoder(&Default::default()).finish()]);
+        next.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        assert!(!next.is_gone());
+        holder.join().unwrap();
+        // One that rests and is lost is let go of for whoever needs the card.
+        crate::gpu::take_away(&next.device);
+        drop(next);
+        assert!(render::device_again(luid, false).is_ok());
+        assert!(there().is_none());
+        let_go();
     }
 
     /// Another game has the headset: nothing of it stays, and it is there again for whoever asks.

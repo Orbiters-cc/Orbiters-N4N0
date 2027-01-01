@@ -172,8 +172,9 @@ mod tests {
         for not in ["Empty.app", "notes.txt", "Gone.app"] {
             assert!(super::super::tool_from(&dir.join(not)).is_none(), "{not}");
         }
-        assert_eq!(super::super::why_not(&bundle), super::super::Why::NotRunning, "there, though a folder");
-        assert_eq!(super::super::why_not(&dir.join("Gone.app")), super::super::Why::Gone);
+        let refused = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(super::super::why_not(&bundle, &refused), super::super::Why::NotRunning, "there, though a folder");
+        assert_eq!(super::super::why_not(&dir.join("Gone.app"), &refused), super::super::Why::Gone);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

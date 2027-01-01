@@ -401,7 +401,8 @@ fn the_question_does_not_wait_for_vrchat_to_be_open() {
     l.press(Ask::Link { vrchat_id: KITE.into() }, &fake, &still(seen_now.clone()));
     assert!(fake.called().is_empty(), "no longer the one asked about when the press runs");
     l.press(Ask::Link { vrchat_id: NOVA.into() }, &fake, &still(seen_now));
-    assert_eq!(fake.called(), [format!("preview {NOVA}"), format!("claim {NOVA} Nova")]);
+    // (By the name the session knows it by.)
+    assert_eq!(fake.called(), [format!("preview {NOVA}"), format!("claim {NOVA} Nova Session")]);
 }
 
 /// Nobody signed in to Orbiters: one Yes opens the sign-in and links when it is done. "Not now" and "Don't ask again" hold over the

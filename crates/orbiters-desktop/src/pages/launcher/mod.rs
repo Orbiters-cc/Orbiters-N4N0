@@ -36,7 +36,7 @@ mod ways;
 pub(in crate::pages) mod world;
 
 use orbiters_core::app_log::OrLog as _;
-pub use hero::hero;
+pub use hero::{hero, hero_asking};
 pub use mine::card as mine_card;
 pub use options::show as options_dialog;
 

@@ -1169,7 +1169,7 @@ fn the_link_question_never_lies_on_play() {
                 let before = plays(&h);
                 for (why, popup) in [(false, true), (true, true), (true, false)] {
                     let at = format!("{language:?} {size:?} why {why} popup {popup}");
-                    h.snap.vrchat_link = Status { read: true, open: true, friends_on_claim: why, offer: Some(Offer { vrchat_id: "usr_a".into(), display_name: "Nova Sample".into(), popup, ..Default::default() }), ..Default::default() };
+                    h.snap.vrchat_link = Status { read: true, open: true, friends_on_claim: why, offer: Some(Offer { vrchat_id: "usr_a".into(), display_name: "Nova Sample 1234567".into(), popup, ..Default::default() }), ..Default::default() };
                     settle(&mut h, 12);
                     assert_eq!(plays(&h), before, "{at}: Play does not move");
                     let answers: Vec<Rect> = [card::YES, card::NOT_NOW, card::NEVER].iter().filter_map(|l| find(&h, l)).collect();

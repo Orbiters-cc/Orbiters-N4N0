@@ -7,9 +7,9 @@
 use crate::watch::{self, Way};
 use std::io::Write as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub const FILE: &str = "setup-openings.txt";
 /// Past this it is begun anew.
@@ -39,7 +39,8 @@ fn writable(folder: PathBuf) -> Option<PathBuf> {
 pub fn note(line: &str) {
     let Some((file, begun)) = KEPT.get() else { return };
     let now = time::OffsetDateTime::now_utc();
-    let line = format!("{} {} UTC  {}  process {}, {} ms: {line}\n", now.date(), now.time().replace_nanosecond(0).unwrap_or(now.time()), env!("CARGO_PKG_VERSION"), std::process::id(), begun.elapsed().as_millis()); // i18n: not shown (a file for us)
+    let (hour, minute, second) = now.time().as_hms();
+    let line = format!("{} {hour:02}:{minute:02}:{second:02} UTC  {}  process {}, {} ms: {line}\n", now.date(), env!("ORBITERS_VERSION"), std::process::id(), begun.elapsed().as_millis()); // i18n: not shown (a file for us)
     if let Ok(mut out) = std::fs::OpenOptions::new().append(true).open(file) {
         let _ = out.write_all(line.as_bytes());
     }
@@ -76,6 +77,9 @@ fn windows_number() -> String {
 }
 
 static HOW: OnceLock<(Vec<String>, Way)> = OnceLock::new();
+/// The thread that says it (0: none yet), whether one began to, and whether it has.
+static SAYS: AtomicU32 = AtomicU32::new(0);
+static TAKEN: AtomicBool = AtomicBool::new(false);
 static SAID: AtomicBool = AtomicBool::new(false);
 
 /// A crash of this window's process with nobody watching it is answered by itself: `args` are its own, `way` is how it draws.
@@ -99,20 +103,47 @@ unsafe extern "system" fn crashed(what: *const Exception) -> i32 {
     const CONTINUE_SEARCH: i32 = 0;
     // SAFETY: what Windows gives a filter: a record whose first number is the code.
     let code = unsafe { what.as_ref().and_then(|w| w.record.as_ref()).copied() }.unwrap_or_default();
-    if SAID.swap(true, Ordering::AcqRel) {
+    if watch::hears() {
+        note(&format!("it crashed: {code:#010x}, the watcher goes on from here")); // i18n: not shown (a file for us)
         return CONTINUE_SEARCH;
     }
-    // (on a thread with a stack of its own: this one's may be full)
-    let says = std::thread::Builder::new().spawn(move || last_word(code));
-    if let Ok(says) = says {
+    // The first to crash says it. Another thread that crashes meanwhile would end the process under it, and waits; the one that says it does
+    // not wait for itself.
+    let me = unsafe { GetCurrentThreadId() };
+    if SAYS.compare_exchange(0, me, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        while SAYS.load(Ordering::Acquire) != me && !SAID.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        return CONTINUE_SEARCH;
+    }
+    // On a thread with a stack of its own: this one's may be full. Windows starts none while a library is being loaded: then on this one.
+    let says = std::thread::Builder::new().spawn(move || {
+        if !TAKEN.swap(true, Ordering::AcqRel) {
+            SAYS.store(unsafe { GetCurrentThreadId() }, Ordering::Release);
+            last_word(code);
+        }
+    });
+    let begun = Instant::now();
+    while says.is_ok() && !TAKEN.load(Ordering::Acquire) && begun.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    if !TAKEN.swap(true, Ordering::AcqRel) {
+        last_word(code);
+    } else if let Ok(says) = says {
         let _ = says.join();
     }
+    SAID.store(true, Ordering::Release);
     CONTINUE_SEARCH
 }
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentThreadId() -> u32;
+}
+
 fn last_word(code: u32) {
-    note(&format!("it crashed: {code:#010x}, {}", if watch::hears() { "the watcher goes on from here" } else { "nobody watches" })); // i18n: not shown (a file for us)
-    let Some((args, way)) = HOW.get().filter(|_| !watch::hears()) else { return };
+    note(&format!("it crashed: {code:#010x}, nobody watches")); // i18n: not shown (a file for us)
+    let Some((args, way)) = HOW.get() else { return };
     if !watch::shown() && *way != Way::Boxes {
         let again = watch::again(args, way.next());
         let started = std::env::current_exe().and_then(|me| crate::system::launch(&me, &again.iter().map(String::as_str).collect::<Vec<_>>()));

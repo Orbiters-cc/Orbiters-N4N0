@@ -22,6 +22,10 @@ macro_rules! eprintln {
     }};
 }
 
+#[cfg(all(windows, target_env = "msvc", not(test)))]
+#[path = "../../windows_libraries.rs"]
+mod windows_libraries;
+
 mod audio;
 mod coverage;
 mod performance;

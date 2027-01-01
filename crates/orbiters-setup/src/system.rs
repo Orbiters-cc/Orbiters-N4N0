@@ -32,17 +32,18 @@ fn sandboxed() -> bool {
     orbiters_update::setup_sandbox().is_some()
 }
 
-/// What this process loads by name from now on is Windows' own where Windows has one of that name, not one in this program's folder.
+/// What this process loads by name from now on is Windows' own, not a file of that name beside this program. (The image load policy
+/// `PreferSystem32Images` does the same and is not used: every program started from here would have it too, N4N0 and the games it starts
+/// with it, and those do bring libraries of their own.)
 pub fn windows_libraries_first() {
     #[link(name = "kernel32")]
     extern "system" {
-        fn SetProcessMitigationPolicy(policy: i32, flags: *const u32, length: usize) -> i32;
+        fn SetDefaultDllDirectories(places: u32) -> i32;
     }
-    /// `ProcessImageLoadPolicy`, `PreferSystem32Images`.
-    const IMAGE_LOAD: i32 = 10;
-    const PREFER_SYSTEM32: u32 = 4;
-    // SAFETY: a policy of this process, read from a number of this frame.
-    unsafe { SetProcessMitigationPolicy(IMAGE_LOAD, &PREFER_SYSTEM32, 4) };
+    /// `LOAD_LIBRARY_SEARCH_SYSTEM32`.
+    const SYSTEM32: u32 = 0x800;
+    // SAFETY: a setting of this process, given as a number.
+    unsafe { SetDefaultDllDirectories(SYSTEM32) };
 }
 
 /// A handle closed when it goes.

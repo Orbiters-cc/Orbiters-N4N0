@@ -20,6 +20,10 @@
 //! checkpoint of an earlier one. `--pause-at` and `--pause-in` are the lab's pauses at chosen points of a run: steps, or
 //! shares of the steps under 1 (each start goes on until the next one).
 
+#[cfg(all(windows, target_env = "msvc", not(test)))]
+#[path = "../../windows_libraries.rs"]
+mod windows_libraries;
+
 use anyhow::{bail, Context as _};
 use orbiters_contracts::qoi;
 use orbiters_core::reconstruction::{self as rec, Event, Report, Stage};

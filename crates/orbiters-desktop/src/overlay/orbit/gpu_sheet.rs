@@ -45,7 +45,7 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32_UINT,
     DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SAMPLE_DESC,
 };
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 
 const _: () = assert!(std::mem::size_of::<Vertex>() == 20);
 
@@ -222,7 +222,7 @@ type D3DCompileFn = unsafe extern "system" fn(
 fn d3d_compile_fn() -> Option<D3DCompileFn> {
     static FN: OnceLock<Option<D3DCompileFn>> = OnceLock::new();
     *FN.get_or_init(|| unsafe {
-        let module: HMODULE = LoadLibraryW(w!("d3dcompiler_47.dll")).ok()?;
+        let module: HMODULE = LoadLibraryExW(w!("d3dcompiler_47.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
         let proc = GetProcAddress(module, PCSTR(c"D3DCompile".as_ptr().cast()))?;
         Some(std::mem::transmute::<_, D3DCompileFn>(proc))
     })

@@ -8,10 +8,12 @@
 //! - Where each stands is [`orbiters_core::friend_graph`]'s. While the window is up it says so to the service every [`ASK`] seconds,
 //!   which reads friends only then (`controller/friends_graph.rs`), and draws what is known; those who came in between ease to their
 //!   places. The window says how far that is, and how many stand aside and why.
+//! - Whoever is pointed at has the names of all they know around them ([`super::graph_names`]), and keeps them while the graph is turned.
 //! - A drag turns it, a right drag moves it, the wheel goes nearer; a press on someone opens their profile over it, a circle's chip
 //!   brings it out. Escape, the close button and another page close it.
 //!
 //! Nothing is drawn while nothing moves.
+use super::graph_names::{self, Want};
 use super::{Cx, State};
 use crate::controller::groups::{Failure, Reply, Request};
 use crate::pages::graph3d::gpu::{self, Canvas, Mark};
@@ -55,6 +57,8 @@ const OPENS: (f32, f32) = (0.35, 0.34);
 /// Names shown at once at most, and how quickly they come and go (a second).
 const NAMES: usize = 16;
 const NAME_FADE: f32 = 6.0;
+/// The pictures rest this long (seconds) before names left far from theirs come back to them.
+const SETTLE: f64 = 0.2;
 const HEAD_H: f32 = 104.0;
 const KEY_W: f32 = 330.0;
 
@@ -149,7 +153,30 @@ struct Up {
     fitted: bool,
     focus: Option<u32>,
     names: HashMap<u32, f32>,
+    /// Whom the person points at, or did when they began to turn it; the names around them; and where the words in the corner are.
+    held: Option<usize>,
+    around: Option<Around>,
+    key: Option<Rect>,
+    /// Staged: where each stood in the last frame.
+    stands: Vec<Option<(Pos2, f32, f32)>>,
     canvas: Option<Canvas>,
+}
+
+/// The names of all whom one friend knows, as they were placed last.
+struct Around {
+    of: usize,
+    /// Of these, for these places of their pictures, clear of these.
+    who: Vec<usize>,
+    at: Vec<(Pos2, f32)>,
+    clear: Vec<Rect>,
+    /// How large they are ([`graph_names::SIZES`]), and each one's plate.
+    level: usize,
+    plates: Vec<Vec2>,
+    /// From each picture to its name: where it is to be, and where it is on its way there.
+    to: Vec<Option<Vec2>>,
+    now: Vec<Vec2>,
+    /// The pictures moved since each name had the place nearest to its own: when they did last.
+    loose: Option<f64>,
 }
 
 /// What is known, laid out.
@@ -157,9 +184,8 @@ struct Laid {
     input: Arc<Input>,
     map: Map,
     places: Vec<P3>,
-    /// Each one's node, whom they are joined to in the picture, their size.
+    /// Each one's node, their size.
     node: Vec<Option<u32>>,
-    near: Vec<Vec<u32>>,
     size: Vec<f32>,
     /// How far from the middle those among the others are.
     reach: f32,
@@ -181,24 +207,23 @@ impl Laid {
         let places = fg::places(&map, &start);
         let n = input.friends.len();
         let max = map.graph.nodes.iter().map(|x| x.weight).fold(0.0f32, f32::max);
-        let (mut node, mut near, mut size) = (vec![None; n], vec![Vec::new(); n], vec![AROUND; n]);
+        let (mut node, mut size) = (vec![None; n], vec![AROUND; n]);
         for (k, x) in map.graph.nodes.iter().enumerate() {
             node[x.group as usize] = Some(k as u32);
             if map.standing[x.group as usize] == Standing::Among {
                 size[x.group as usize] = FACE * gx::radius(x.weight, max);
             }
         }
-        for l in &map.graph.links {
-            let (a, b) = (map.graph.nodes[l.a as usize].group, map.graph.nodes[l.b as usize].group);
-            near[a as usize].push(b);
-            near[b as usize].push(a);
-        }
         let reach = places.iter().zip(&map.standing).filter(|(_, s)| **s == Standing::Among).map(|(p, _)| dot(*p, *p).sqrt()).fold(60.0f32, f32::max);
-        Self { input, map, places, node, near, size, reach, fresh }
+        Self { input, map, places, node, size, reach, fresh }
     }
 
     fn community(&self, i: usize) -> Option<u32> {
         self.node[i].map(|k| self.map.graph.nodes[k as usize].community)
+    }
+    /// Whom they know.
+    fn near(&self, i: usize) -> &[u32] {
+        &self.map.knows[i]
     }
     /// How a circle of friends is named: after the one who knows the most of the others.
     fn top(&self, community: usize) -> usize {
@@ -218,7 +243,7 @@ fn soft(t: f64) -> f32 {
 
 impl Up {
     fn new(clock: f64, visit: Option<u64>) -> Self {
-        Self { opened: clock, closing: None, visit, staged: false, asked: None, asking: Job::default(), input: None, failed: false, laying: Job::default(), shown: None, from: None, seats: HashMap::new(), listed: None, fly: None, rows: Vec::new(), last: clock, rig: Rig::default(), fitted: false, focus: None, names: HashMap::new(), canvas: None }
+        Self { opened: clock, closing: None, visit, staged: false, asked: None, asking: Job::default(), input: None, failed: false, laying: Job::default(), shown: None, from: None, seats: HashMap::new(), listed: None, fly: None, rows: Vec::new(), last: clock, rig: Rig::default(), fitted: false, focus: None, names: HashMap::new(), held: None, around: None, key: None, stands: Vec::new(), canvas: None }
     }
 
     /// How far a friend's picture is on its way from the list to its place.
@@ -345,6 +370,8 @@ impl Up {
         }
         // (Looked at by the person from where they chose, it stays there.)
         self.fitted &= self.rig.turned;
+        // (Others may stand under the same numbers now.)
+        (self.held, self.around) = (None, None);
         self.shown = Some(laid);
     }
 
@@ -407,6 +434,14 @@ impl State {
         if let Some(up) = &mut self.graph.up {
             (up.staged, up.input, up.canvas) = (true, Some(Arc::new(input)), Some(canvas));
         }
+    }
+
+    /// The same: a point of the picture of the friend at `i` of the list that nobody stands before, in the graph as it was drawn last.
+    pub(crate) fn stand_in_graph_place(&self, i: usize) -> Option<Pos2> {
+        let up = self.graph.up.as_ref()?;
+        let (at, z, r) = up.stands.get(i).copied().flatten()?;
+        let mut points = (0..60).map(|k| at + Vec2::angled(k as f32 * 2.4) * r * (k as f32 / 60.0).sqrt());
+        points.find(|p| up.stands.iter().flatten().all(|(o, oz, or)| *oz >= z || (*p - *o).length() > or + 2.5))
     }
 
     /// The same: it closes.
@@ -548,7 +583,7 @@ pub(super) fn window(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect) {
     let close_r = Rect::from_min_size(pos2(inner.right() - 32.0, inner.top() - 2.0), vec2(32.0, 32.0));
     let mut close = widgets::activated(&widgets::IconButton::new(icons::X, mark("Close")).size(32.0, 14.0).id_salt("friends-graph-close").show_at(&mut panel, close_r));
     chips(&mut panel, state, &mut up, Rect::from_min_size(pos2(inner.left(), inner.top() + 54.0), vec2(inner.width(), 28.0)));
-    key(&mut panel, cx, &up, body);
+    key(&mut panel, cx, &mut up, body);
 
     // (What is over it has Escape first.)
     let alone = state.modal.is_none() && !state.places.previous.is_up();
@@ -626,27 +661,35 @@ fn picture(ui: &mut Ui, cx: &Cx, state: &State, up: &mut Up, scope: &crate::cont
             Some(Seen { at: from + (to.at - from) * k - vec2(0.0, rise), z: to.z - 1e5 * (1.0 - near), r: seat.r + (to.r - seat.r) * near, far: to.far * near, show })
         })
         .collect();
+    if up.staged {
+        up.stands = seen.iter().map(|v| v.map(|v| (rect.min + v.at, v.z, v.r))).collect();
+    }
     let view = Rect::from_min_size(Pos2::ZERO, rect.size());
     let inside = |v: &Seen| view.expand(v.r).contains(v.at.to_pos2());
 
-    // Who is under the pointer: the nearest one it is on. Nobody while it turns or they fly.
+    // Who is under the pointer: the nearest one it is on. While it turns, who it was on before; nobody while they fly.
     let busy = resp.dragged() || up.rig.busy() || flying;
     let hit = resp.hover_pos().filter(|_| !busy).and_then(|at| {
         let at = at - rect.min;
         let over = seen.iter().enumerate().filter_map(|(i, v)| v.map(|v| (i, v))).filter(|(i, v)| (at - v.at).length() <= v.r + 2.0 && up.focus.is_none_or(|c| s.community(*i) == Some(c)));
         over.min_by(|a, b| a.1.z.total_cmp(&b.1.z)).map(|(i, _)| i)
     });
-    if hit.is_some() {
-        ctx.set_cursor_icon(CursorIcon::PointingHand);
-    } else if resp.dragged() {
+    let hit = if busy { up.held.filter(|_| !flying) } else { hit };
+    up.held = hit;
+    if resp.dragged() {
         ctx.set_cursor_icon(CursorIcon::Grabbing);
+    } else if hit.is_some() {
+        ctx.set_cursor_icon(CursorIcon::PointingHand);
     }
-    let lit = |i: usize| match hit {
-        Some(h) if s.near[h].is_empty() => i == h || up.focus.is_none(),
-        Some(h) => i == h || s.near[h].contains(&(i as u32)),
-        None => up.focus.is_none_or(|c| s.community(i) == Some(c)),
+    let mut lights: Vec<bool> = match hit {
+        Some(h) if s.near(h).is_empty() => vec![up.focus.is_none(); n],
+        Some(_) => vec![false; n],
+        None => (0..n).map(|i| up.focus.is_none_or(|c| s.community(i) == Some(c))).collect(),
     };
-    let lights: Vec<bool> = (0..n).map(lit).collect();
+    if let Some(h) = hit {
+        s.near(h).iter().for_each(|i| lights[*i as usize] = true);
+        lights[h] = true;
+    }
 
     // Their pictures: the largest first, for a list longer than there is room for.
     let friends: Vec<Option<&orbiters_core::launcher::Friend>> = {
@@ -666,9 +709,12 @@ fn picture(ui: &mut Ui, cx: &Cx, state: &State, up: &mut Up, scope: &crate::cont
     let tint = |i: usize| s.community(i).filter(|_| s.map.standing[i] == Standing::Among).map_or(grey, community_color);
     let behind = |lit: bool| if lit { 0.0 } else { 1e6 };
     let mut marks: Vec<(f32, Mark)> = Vec::with_capacity(n + s.map.graph.links.len() + 1);
+    // (Of somebody who knows hundreds, the faces and names are what one sees.)
+    let many = hit.map_or(1.0, |h| (45.0 / s.near(h).len().max(1) as f32).clamp(0.3, 1.0));
     let shown = |i: usize| if flying { up.flown(&s.input.friends[i]).clamp(0.0, 1.0).powi(6) } else { 1.0 };
-    for l in &s.map.graph.links {
-        let (a, b) = (s.map.graph.nodes[l.a as usize].group as usize, s.map.graph.nodes[l.b as usize].group as usize);
+    let strongest = s.map.graph.links.iter().map(|l| (s.map.graph.nodes[l.a as usize].group as usize, s.map.graph.nodes[l.b as usize].group as usize)).filter(|(a, b)| hit.is_none_or(|h| *a != h && *b != h));
+    // (The picture has the strongest links of each; whoever is pointed at, all of theirs.)
+    for (a, b) in strongest.chain(hit.iter().flat_map(|h| s.near(*h).iter().map(|i| (*h, *i as usize)))) {
         let (Some(va), Some(vb)) = (&seen[a], &seen[b]) else { continue };
         let of_hit = hit.is_some_and(|h| a == h || b == h);
         let on = if hit.is_some() { of_hit } else { lights[a] && lights[b] };
@@ -679,7 +725,7 @@ fn picture(ui: &mut Ui, cx: &Cx, state: &State, up: &mut Up, scope: &crate::cont
         let Some((from, to)) = gpu::between(va.at, va.r, vb.at, vb.r) else { continue };
         // (Close by there are few faces and long links: fainter, so that the faces are what one sees.)
         let near = (34.0 / va.r.max(vb.r)).clamp(0.3, 1.0);
-        let strong = near * if of_hit { 0.9 } else if !on { 0.03 } else if together { 0.36 } else { 0.15 } * shown(a).min(shown(b));
+        let strong = near * if of_hit { 0.9 * many } else if !on { 0.03 } else if together { 0.36 } else { 0.15 } * shown(a).min(shown(b));
         let color = if together { tint(a) } else { theme::fg_3() };
         let end = |v: &Seen| theme::alpha(color, strong * (1.0 - v.far)).to_array();
         let wide = |v: &Seen| (if of_hit { 1.1 } else { 0.6 }) * (camera.dist / v.z.max(1.0)).clamp(0.6, 2.0);
@@ -738,8 +784,8 @@ fn picture(ui: &mut Ui, cx: &Cx, state: &State, up: &mut Up, scope: &crate::cont
     }
     if !flying {
         moves |= names(ui, &p, &s, up, &friends, &seen, &lights, hit, rect, body);
-        if let (Some(i), Some(at)) = (hit, resp.hover_pos()) {
-            tip(ui, &p, rect, at, &s, i, friends[i].map_or("", |f| f.name.as_str()));
+        if let Some(tip) = hit.and_then(|i| Some(tip_of(ui, rect, &s, i, friends[i].map_or("", |f| f.name.as_str()), seen[i]?))) {
+            tip.paint(&p);
         }
     }
 
@@ -755,7 +801,7 @@ fn picture(ui: &mut Ui, cx: &Cx, state: &State, up: &mut Up, scope: &crate::cont
     if moves {
         ctx.request_repaint();
     }
-    let pressed = hit.filter(|_| resp.clicked() && up.closing.is_none()).and_then(|i| Some((friends[i]?.id.clone(), Rect::from_center_size(rect.min + seen[i]?.at, Vec2::splat(2.0 * seen[i]?.r)))));
+    let pressed = hit.filter(|_| !busy && resp.clicked() && up.closing.is_none()).and_then(|i| Some((friends[i]?.id.clone(), Rect::from_center_size(rect.min + seen[i]?.at, Vec2::splat(2.0 * seen[i]?.r)))));
     up.shown = Some(s);
     pressed
 }
@@ -850,25 +896,27 @@ fn ball(p: &egui::Painter, c: Pos2, r: f32, body: Color32, ground: Color32, face
     }
 }
 
-/// The names of those who know the most, of those come close to and of those joined to whom is pointed at; whether one still comes.
+/// The names of those who know the most and of those come close to, or of all whom the one pointed at knows; whether one still comes.
 #[allow(clippy::too_many_arguments)]
 fn names(ui: &Ui, p: &egui::Painter, s: &Laid, up: &mut Up, friends: &[Option<&orbiters_core::launcher::Friend>], seen: &[Option<Seen>], lights: &[bool], hit: Option<usize>, rect: Rect, body: Rect) -> bool {
+    if let Some(h) = hit.filter(|h| !s.near(*h).is_empty()) {
+        return all_names(ui, p, s, up, friends, seen, h, rect, body);
+    }
+    up.around = None;
     let live = anim::is_live(ui.ctx());
     let dt = ui.input(|i| i.stable_dt).min(0.05);
     let was = |i: usize| up.names.get(&(i as u32)).is_some_and(|a| *a > 0.5);
     let tops: Vec<usize> = (0..s.map.graph.communities.len()).take_while(|c| s.map.graph.communities[*c].size >= 3).take(8).map(|c| s.top(c)).collect();
-    let mut want: Vec<(bool, bool, u32, usize)> = seen
+    let mut want: Vec<(bool, bool, usize, usize)> = seen
         .iter()
         .enumerate()
-        .filter(|(i, v)| lights[*i] && hit != Some(*i) && v.is_some_and(|v| v.r < 200.0 && (tops.contains(i) || v.r >= 26.0 || hit.is_some() || (up.focus.is_some() && v.r >= 10.0))))
-        .filter(|(i, _)| hit.is_none_or(|h| s.near[h].contains(&(*i as u32))))
-        .map(|(i, _)| (tops.contains(&i), was(i), s.map.knows[i], i))
+        .filter(|(i, v)| lights[*i] && hit != Some(*i) && v.is_some_and(|v| v.r < 200.0 && (tops.contains(i) || v.r >= 26.0 || (up.focus.is_some() && v.r >= 10.0))))
+        .filter(|_| hit.is_none())
+        .map(|(i, _)| (tops.contains(&i), was(i), s.map.knows[i].len(), i))
         .collect();
     want.sort_by(|a, b| (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)).then(a.3.cmp(&b.3)));
     let buttons = zoom_place(body).expand(4.0);
     let within = Rect::from_min_max(pos2(rect.left(), body.top()), rect.max).shrink(8.0);
-    // (About where the words of whom is pointed at are.)
-    let tipped = hit.and(ui.input(|i| i.pointer.hover_pos())).map(|at| Rect::from_min_size(at + vec2(12.0, 12.0), vec2(230.0, 50.0)));
     let mut on: Vec<(usize, Rect, f32)> = Vec::new();
     for (.., i) in want.into_iter().take(220) {
         if on.len() >= NAMES {
@@ -878,9 +926,6 @@ fn names(ui: &Ui, p: &egui::Painter, s: &Laid, up: &mut Up, friends: &[Option<&o
         let w = widgets::text_size(ui, &Txt::new(&f.name, 12.5).weight(weight::SEMIBOLD)).x.min(150.0) + 12.0;
         let r = Rect::from_min_size(rect.min + v.at + vec2(-w / 2.0, v.r + 4.0), vec2(w, 19.0));
         if !within.contains_rect(r) || buttons.intersects(r) || on.iter().any(|(_, b, _)| b.expand(2.0).intersects(r)) || seen.iter().flatten().any(|o| o.z < v.z - 1.0 && (o.at - v.at).length() < o.r) {
-            continue;
-        }
-        if tipped.is_some_and(|t| t.intersects(r)) {
             continue;
         }
         on.push((i, r, v.far));
@@ -900,30 +945,137 @@ fn names(ui: &Ui, p: &egui::Painter, s: &Laid, up: &mut Up, friends: &[Option<&o
     moves
 }
 
+/// The names of all whom `h`, who is pointed at, knows: each where there is room for it, a thread to its picture where that is not beside
+/// it. Whether something moves on.
+#[allow(clippy::too_many_arguments)]
+fn all_names(ui: &Ui, p: &egui::Painter, s: &Laid, up: &mut Up, friends: &[Option<&orbiters_core::launcher::Friend>], seen: &[Option<Seen>], h: usize, rect: Rect, body: Rect) -> bool {
+    let live = anim::is_live(ui.ctx());
+    let (dt, time) = ui.input(|i| (i.stable_dt.min(0.05), i.time));
+    let view = Rect::from_min_max(pos2(rect.left(), body.top()), rect.max).shrink(8.0);
+    let name = |i: usize| friends[i].map_or("", |f| f.name.as_str());
+    let who: Vec<usize> = s.near(h).iter().map(|i| *i as usize).filter(|i| !name(*i).is_empty()).collect();
+    // (Whoever is behind the eye has their name at the foot of the view.)
+    let at: Vec<(Pos2, f32)> = who.iter().map(|i| seen[*i].map_or((view.center_bottom(), 0.0), |v| (rect.min + v.at, v.r))).collect();
+    let mut clear = vec![zoom_place(body).expand(4.0)];
+    clear.extend(up.key.map(|k| k.expand(4.0)));
+    if let Some(v) = seen[h] {
+        clear.push(tip_of(ui, rect, s, h, name(h), v).rect.expand(3.0));
+        clear.push(Rect::from_center_size(rect.min + v.at, Vec2::splat(2.0 * v.r.min(0.2 * view.height()) + 10.0)));
+    }
+    let txt = |i: usize, level: usize| Txt::new(name(i), graph_names::SIZES[level].0).weight(weight::SEMIBOLD);
+    let plates = |who: &[usize], level: usize| -> Vec<Vec2> {
+        let (points, wide) = graph_names::SIZES[level];
+        who.iter().map(|i| graph_names::plate(points, widgets::text_size(ui, &txt(*i, level)).x.min(wide))).collect()
+    };
+    let mut a = up.around.take().filter(|a| a.of == h && a.who == who).unwrap_or_else(|| {
+        let level = graph_names::size_for(who.len());
+        Around { of: h, plates: plates(&who, level), level, to: vec![None; who.len()], now: Vec::new(), at: Vec::new(), clear: Vec::new(), loose: None, who }
+    });
+    // Placed once, and again as the pictures move: by where they were. Once those rest, the ones left far from theirs come back.
+    let moved = a.at != at || a.clear != clear;
+    let settle = !moved && a.loose.is_some_and(|since| !live || time - since >= SETTLE);
+    if settle {
+        for ((to, (at, r)), size) in a.to.iter_mut().zip(&at).zip(&a.plates) {
+            *to = to.filter(|to| graph_names::thread(*at, *r, Rect::from_center_size(*at + *to, *size)).is_none());
+        }
+    }
+    if moved || settle {
+        a.loose = (moved && !a.at.is_empty()).then_some(time);
+        loop {
+            let wants: Vec<Want> = at.iter().zip(&a.plates).zip(&a.to).map(|(((at, r), size), was)| Want { at: *at, r: *r, size: *size, was: *was }).collect();
+            let places = graph_names::place(view, &clear, &wants);
+            if places.iter().any(Option::is_none) && a.level + 1 < graph_names::SIZES.len() {
+                // No room for one: all of them smaller.
+                a.level += 1;
+                a.plates = plates(&a.who, a.level);
+                continue;
+            }
+            a.to = places.iter().zip(&at).map(|(c, (at, _))| c.map(|c| c - *at)).collect();
+            break;
+        }
+        (a.at, a.clear) = (at, clear);
+    }
+    // One that gives way glides there.
+    let k = if live && !a.now.is_empty() { 1.0 - (-14.0 * dt).exp() } else { 1.0 };
+    let mut moves = a.loose.is_some();
+    a.now.resize(a.to.len(), Vec2::ZERO);
+    for (now, to) in a.now.iter_mut().zip(&a.to) {
+        let to = to.unwrap_or_default();
+        *now = if (to - *now).length() < 0.5 { to } else { *now + (to - *now) * k };
+        moves |= *now != to;
+    }
+    let before = std::mem::take(&mut up.names);
+    let shown: Vec<(usize, Rect, f32)> = (0..a.who.len())
+        .filter(|k| a.to[*k].is_some())
+        .map(|k| {
+            let i = a.who[k] as u32;
+            let alpha = before.get(&i).copied().unwrap_or(0.0);
+            let alpha = if live { (alpha + NAME_FADE * dt).min(1.0) } else { 1.0 };
+            moves |= alpha < 1.0;
+            up.names.insert(i, alpha);
+            (k, Rect::from_center_size(a.at[k].0 + a.now[k], a.plates[k]), alpha)
+        })
+        .collect();
+    // (In the colour of their circle, apart from the links; fainter to somebody out of the view.)
+    let threads = p.with_clip_rect(view.expand(8.0).intersect(p.clip_rect()));
+    for (k, r, alpha) in &shown {
+        let (at, radius) = a.at[*k];
+        if let Some(line) = graph_names::thread(at, radius, *r).filter(|_| radius > 0.0) {
+            let color = s.community(a.who[*k]).map_or(theme::fg_2(), |c| theme::mix(community_color(c), theme::fg(), 0.45));
+            threads.line_segment(line, Stroke::new(1.0, theme::alpha(color, if view.contains(at) { 0.8 } else { 0.3 } * alpha)));
+        }
+    }
+    let points = graph_names::SIZES[a.level].0;
+    for (k, r, alpha) in &shown {
+        p.rect_filled(*r, 0.45 * r.height(), theme::alpha(theme::ink_950(), 0.78 * alpha));
+        widgets::text_truncated(p, r.center(), Align2::CENTER_CENTER, &txt(a.who[*k], a.level).color(theme::alpha(theme::fg(), *alpha)), r.width() - 0.8 * points + 1.0);
+    }
+    up.around = Some(a);
+    moves
+}
+
 /// Whom the pointer is on, and what is known of them.
-fn tip(ui: &Ui, p: &egui::Painter, stage: Rect, at: Pos2, s: &Laid, i: usize, name: &str) {
-    let knows = |n: u32| orbiters_i18n::tr_n("Knows {count} of your friends", "Knows {count} of your friends", u64::from(n));
+struct Tip {
+    rect: Rect,
+    name: Txt,
+    line: Txt,
+}
+
+/// Beside their picture `v`, in `stage`.
+fn tip_of(ui: &Ui, stage: Rect, s: &Laid, i: usize, name: &str, v: Seen) -> Tip {
+    let knows = |n: u64| orbiters_i18n::tr_n("Knows {count} of your friends", "Knows {count} of your friends", n);
     let unshared = s.input.refused.contains(&(i as u32));
+    let known = s.near(i).len() as u64;
     let line = match s.map.standing[i] {
-        Standing::Among | Standing::Aside if unshared => orbiters_i18n::tr_n("Named by {count} of your friends; shares nothing", "Named by {count} of your friends; shares nothing", u64::from(s.map.knows[i])),
-        Standing::Among | Standing::Aside => knows(s.map.knows[i]),
+        Standing::Among | Standing::Aside if unshared => orbiters_i18n::tr_n("Named by {count} of your friends; shares nothing", "Named by {count} of your friends; shares nothing", known),
+        Standing::Among | Standing::Aside => knows(known),
         Standing::NoneInCommon => tr("No friend in common with you").to_string(),
         Standing::NotShared => tr("Does not share their friends in common").to_string(),
         Standing::NotAsked => tr("Not read yet").to_string(),
     };
-    let a = Txt::new(name, 13.0).weight(weight::SEMIBOLD);
-    let b = Txt::new(&line, 12.0).color(theme::fg_3());
-    let w = widgets::text_size(ui, &a).x.max(widgets::text_size(ui, &b).x).min(300.0) + 22.0;
-    let mut r = Rect::from_min_size(at + vec2(14.0, 14.0), vec2(w, 46.0));
+    let name = Txt::new(name, 13.0).weight(weight::SEMIBOLD);
+    let line = Txt::new(line, 12.0).color(theme::fg_3());
+    let w = widgets::text_size(ui, &name).x.max(widgets::text_size(ui, &line).x).min(300.0) + 22.0;
+    let (at, off) = (stage.min + v.at, 0.72 * v.r.min(90.0) + 6.0);
+    let mut r = Rect::from_min_size(at + Vec2::splat(off), vec2(w, 46.0));
     if r.right() > stage.right() - 8.0 {
-        r = r.translate(vec2(-w - 28.0, 0.0));
+        r = r.translate(vec2(-w - 2.0 * off, 0.0));
     }
     if r.bottom() > stage.bottom() - 8.0 {
-        r = r.translate(vec2(0.0, -74.0));
+        r = r.translate(vec2(0.0, -46.0 - 2.0 * off));
     }
-    p.rect_filled(r, 12.0, theme::alpha(theme::ink_800(), 0.97));
-    widgets::text_truncated(p, pos2(r.left() + 11.0, r.top() + 15.0), Align2::LEFT_CENTER, &a, w - 22.0);
-    widgets::text_truncated(p, pos2(r.left() + 11.0, r.top() + 32.0), Align2::LEFT_CENTER, &b, w - 22.0);
+    Tip { rect: r, name, line }
+}
+
+impl Tip {
+    fn paint(&self, p: &egui::Painter) {
+        let r = self.rect;
+        // (On a dark ground of its own: their links run under it.)
+        p.rect_filled(r, 12.0, theme::alpha(theme::ink_950(), 0.86));
+        p.rect_filled(r, 12.0, theme::alpha(theme::ink_800(), 0.97));
+        widgets::text_truncated(p, pos2(r.left() + 11.0, r.top() + 15.0), Align2::LEFT_CENTER, &self.name, r.width() - 22.0);
+        widgets::text_truncated(p, pos2(r.left() + 11.0, r.top() + 32.0), Align2::LEFT_CENTER, &self.line, r.width() - 22.0);
+    }
 }
 
 /// The circles found, each by its colour, after the one who knows the most of it: a press brings one out.
@@ -981,7 +1133,8 @@ fn came_from(input: &Input) -> Option<String> {
 }
 
 /// What is in the corner: how far the reading is, what it waits for, and how many stand where and why.
-fn key(ui: &mut Ui, cx: &mut Cx, up: &Up, body: Rect) {
+fn key(ui: &mut Ui, cx: &mut Cx, up: &mut Up, body: Rect) {
+    up.key = None;
     let ctx = ui.ctx().clone();
     // What there is to say, the reading's own first.
     let mut said: Vec<(String, Option<widgets::Tone>)> = Vec::new();
@@ -1048,6 +1201,7 @@ fn key(ui: &mut Ui, cx: &mut Cx, up: &Up, body: Rect) {
         return;
     }
     let r = Rect::from_min_size(pos2(body.left() + 12.0, body.bottom() - 12.0 - h), vec2(w, h));
+    up.key = Some(r);
     let p = ui.painter().clone();
     let pane = orbiters_ui::glass::pane_over(&p, Id::unique("friends-graph-key"), r, 14.0, theme::alpha(theme::surface_strong(), 0.95));
     pane.outline(&p, r, theme::squircle(14.0));
@@ -1174,5 +1328,71 @@ mod tests {
         assert!(!app.home_mut().launcher_mut().graph_up());
         run(&mut app, 2.0, vec![]);
         assert!(app.home_mut().launcher_mut().graph.up.is_none());
+    }
+    /// Somebody who knows 150: pointed at, all of them have their name, each in the view and over no other; turned with the pointer held
+    /// on them they keep them, and the names go with their pictures.
+    #[test]
+    fn all_who_are_known_have_their_names_and_keep_them_while_it_turns() {
+        use crate::screenshot::b1329_common as made;
+        let ctx = egui::Context::default();
+        orbiters_ui::install(&ctx);
+        let snapshot = signed_in(&idle_snapshot(&Default::default(), &[]));
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        ctl.set_snapshot(snapshot);
+        let mut app = App::offline(std::sync::Arc::new(crate::backend::Local::new(ctl)));
+        app.set_page(crate::pages::Page::Home, 0.0);
+        launcher::stand_in(&ctx, &mut app, made::list(223));
+        let mut t = 0.0;
+        let screen = Rect::from_min_max(Pos2::ZERO, pos2(1280.0, 820.0));
+        let mut frame = |app: &mut App, events: Vec<Event>| {
+            t += 1.0 / 60.0;
+            let mut raw = RawInput { screen_rect: Some(screen), time: Some(t), focused: true, events, ..Default::default() };
+            raw.viewports.entry(ViewportId::ROOT).or_default().focused = Some(true);
+            app.logic_offline(&ctx);
+            ctx.run_ui(raw, |ui| app.draw(ui)).textures_delta.clear();
+        };
+        (0..30).for_each(|_| frame(&mut app, vec![]));
+        scene::open(&ctx, &mut app, made::who_knows(223, 150));
+        (0..200).for_each(|_| frame(&mut app, vec![]));
+        // Each name's plate where it is drawn, from its picture, and that it is still on its way.
+        let names = |app: &mut App| -> Vec<(Rect, egui::Vec2, bool)> {
+            let a = app.home_mut().launcher_mut().graph.up.as_ref().unwrap().around.as_ref().expect("somebody is pointed at");
+            (0..a.who.len()).map(|k| { let to = a.to[k].expect("a place"); (Rect::from_center_size(a.at[k].0 + a.now[k], a.plates[k]), a.now[k], a.now[k] != to) }).collect()
+        };
+        let apart = |all: &[(Rect, egui::Vec2, bool)]| {
+            for (i, (r, _, moves)) in all.iter().enumerate().filter(|(_, n)| !n.2) {
+                assert!(screen.contains_rect(*r) && !moves);
+                assert!(all[..i].iter().filter(|o| !o.2).all(|(o, ..)| !o.shrink(0.05).intersects(r.shrink(0.05))), "{i} is over another");
+            }
+        };
+        let at = app.home_mut().launcher_mut().stand_in_graph_place(made::WHO).unwrap();
+        frame(&mut app, vec![Event::PointerMoved(at)]);
+        (0..30).for_each(|_| frame(&mut app, vec![]));
+        let first = names(&mut app);
+        assert_eq!((first.len(), first.iter().filter(|n| n.2).count()), (150, 0));
+        apart(&first);
+        let press = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        frame(&mut app, vec![press(at, true)]);
+        let pictures = |app: &mut App| app.home_mut().launcher_mut().graph.up.as_ref().unwrap().around.as_ref().unwrap().at.clone();
+        let stood = pictures(&mut app);
+        let (mut before, mut jumps) = (names(&mut app), 0);
+        for k in 1..=60 {
+            frame(&mut app, vec![Event::PointerMoved(at + egui::vec2(3.0 * k as f32, 0.0))]);
+            let now = names(&mut app);
+            assert_eq!(now.len(), 150, "while it turns");
+            apart(&now);
+            // (From a picture that leaves the view the name stays behind, at the edge.)
+            jumps += now.iter().zip(&before).filter(|(a, b)| (a.1 - b.1).length() > 24.0).count();
+            before = now;
+        }
+        let turned = pictures(&mut app).iter().zip(&stood).filter(|(a, b)| a.0.distance(b.0) > 24.0).count();
+        assert!(turned > 75, "it turned: {turned}");
+        assert!(jumps < 150 * 60 / 200, "{jumps} jumps in a second");
+        // Held still, those that were left behind are back by their pictures.
+        (0..120).for_each(|_| frame(&mut app, vec![]));
+        let rest = names(&mut app);
+        apart(&rest);
+        let far = |all: &[(Rect, egui::Vec2, bool)]| all.iter().map(|n| n.1.length()).sum::<f32>() / all.len() as f32;
+        assert!(far(&rest) < 1.3 * far(&first), "{} away, {} at first", far(&rest), far(&first));
     }
 }

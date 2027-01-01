@@ -8,8 +8,10 @@
 //! ([`State::wanted_pictures`]).
 
 mod behind;
+mod common;
 pub(in crate::pages) mod flying;
 mod graph;
+mod graph_names;
 pub(crate) mod decor;
 pub mod destinations;
 pub(crate) mod hero;
@@ -105,6 +107,8 @@ struct Modal {
     /// A person who is not on the friend list (met in a room): the name they were shown with. No friend action; what VRChat
     /// says of them, once read ([`Action::OpenPerson`]).
     met_name: Option<String>,
+    /// Who they have in common with the account.
+    common: common::Section,
     /// Their groups (batch 1239).
     groups: person_groups::Section,
     /// What moves of what they wear.
@@ -665,6 +669,7 @@ impl State {
             other,
             met_name: None,
             groups: Default::default(),
+            common: Default::default(),
             worn: Default::default(),
             account: profile_account(&self.data).map(str::to_owned),
             id: id.to_string(),
@@ -1810,6 +1815,7 @@ mod tests {
             other: false,
             met_name: None,
             groups: Default::default(),
+            common: Default::default(),
             worn: Default::default(),
             account: Some("usr_a".into()),
             id: friend.id.clone(),

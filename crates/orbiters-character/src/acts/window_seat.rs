@@ -95,16 +95,21 @@ fn sitting(ctx: &Ctx) -> Pose {
     };
     let a = Arm { shrug: 17.0, reach: 4.0, fwd: 2.0, side: 16.0, elbow: 6.0, fingers: Fingers { thumb: 0.3, spread: 0.2, ..fingers(0.42) }, ..Arm::default() };
     p = p.arms(a);
-    p.leg_l = Leg { fwd: 82.0, side: -1.0, out: 0.0, knee: 78.0, foot: -14.0 };
-    p.leg_r = Leg { fwd: 80.0, side: -1.0, out: 0.0, knee: 82.0, foot: -14.0 };
+    let side = ctx.lap(81.0);
+    p.leg_l = Leg { fwd: 82.0, side, out: 0.0, knee: 78.0, foot: -14.0 };
+    p.leg_r = Leg { fwd: 80.0, side, out: 0.0, knee: 82.0, foot: -14.0 };
     p.tail = Tail::over_edge(-1.0);
     p
 }
-/// Hands on the card's edge beside the hips.
+/// Hands on the card's edge beside the hips, and beside thighs that are thick and so lie apart: never in them.
 fn gripping(ctx: &Ctx, hold: f32) -> [Hand; 2] {
+    // (As far ahead of the hips as the fingers get.)
+    let out = 0.2 * ctx.lap(81.0).max(0.0).to_radians().tan();
     [0, 1].map(|k| {
         let s = if k == 0 { -1.0 } else { 1.0 };
-        hand(ctx, k, Space::Hips, vec3(s * 0.185, -0.115, 0.055), vec3(s * 0.25, -0.35, 0.9), vec3(0.0, -1.0, -0.3), vec3(s, 0.0, -0.7)).held(hold)
+        let mut h = hand(ctx, k, Space::Hips, vec3(s * 0.185, -0.115, 0.055), vec3(s * 0.25, -0.35, 0.9), vec3(0.0, -1.0, -0.3), vec3(s, 0.0, -0.7)).held(hold);
+        h.pos.x += s * out;
+        h
     })
 }
 /// Legs swinging by turns; `x` in swings.

@@ -174,6 +174,13 @@ impl Ctx {
         0.135 * self.rig.wide()
     }
 
+    /// [`crate::pose::Leg::side`] of one who sits with the legs together, a thigh `fwd` degrees ahead: as near as its thighs are thick.
+    pub fn lap(&self, fwd: f32) -> f32 {
+        // (Turned ahead and aside in one, it gets less far aside.)
+        let x = fwd.to_radians().max(0.1);
+        (self.rig.lap() * x / x.sin()).max(-1.0)
+    }
+
     /// How much longer the leg below the knee is than that body's: a seat is so much higher.
     pub fn shin_longer(&self) -> f32 {
         let r = &Body::REFERENCE;

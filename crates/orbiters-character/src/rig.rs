@@ -271,6 +271,7 @@ pub struct Rig {
     jaw: Option<usize>,
     arms: [ArmRig; 2],
     arm_clearance: f32,
+    lap: f32,
     legs: [LegRig; 2],
     pub tails: Vec<Vec<usize>>,
     /// What they are like, one for each.
@@ -351,7 +352,7 @@ impl Rig {
         let mut s = upright(c);
         let bones = Bones::find(c, &s)?;
         crate::feet::put_down(c, &mut s, &bones);
-        close_legs(c, &mut s, &bones);
+        let lap = close_legs(c, &mut s, &bones);
         let w: Vec<Vec3> = (0..s.len()).map(|i| s.world_pos(i)).collect();
         let mut n: Vec<Quat> = s.world_rot.clone();
         let tall = (w[bones.hips].y - w[bones.legs[0].foot].y).abs().max(1e-4);
@@ -387,7 +388,7 @@ impl Rig {
             let lay = way(b.upper, b.fore, down);
             arms[k] = ArmRig { b: b.clone(), finger_dir, palm, lay, laid: Quat::from_rotation_arc(lay, down).inverse() };
         }
-        let m = measure(c, &s, &bones, arms[0].palm.length())?;
+        let m = measure(c, &s, &bones, arms[0].palm.length(), lap)?;
         let view = seen_from(c, &m, bones.head);
         let (unit, w) = (m.unit, m.at);
         let legs = [0, 1].map(|k| {
@@ -429,6 +430,7 @@ impl Rig {
             jaw: c.bone(crate::format::HumanBone::Jaw).filter(|b| *b != bones.head && s.under(*b, bones.head)),
             arms,
             arm_clearance: m.arm_clearance,
+            lap: m.lap,
             legs,
             tails: bones.tails,
             ears: bones.ears.map(|e| e.map(|e| e.1)),
@@ -548,6 +550,10 @@ impl Rig {
     /// Which way thigh and shin lead at rest.
     pub(crate) fn leg_ways(&self, k: usize) -> [Vec3; 2] {
         [self.legs[k].d_thigh, self.legs[k].d_shin]
+    }
+    /// How far beside straight ahead level thighs must point for the legs not to go through each other, degrees.
+    pub(crate) fn lap(&self) -> f32 {
+        self.lap
     }
     /// The hip joints above the soles at rest, hip heights.
     pub(crate) fn hip_joint(&self) -> f32 {

@@ -74,8 +74,8 @@ impl Run {
 
     /// The same with no other run beside it.
     #[cfg(windows)]
-    fn alone() -> Self {
-        Self::start_on(Held::Alone(DESKTOP.write_locked()), Layout::Dev, None, &["--hidden"])
+    fn alone(as_what: &[&str]) -> Self {
+        Self::start_on(Held::Alone(DESKTOP.write_locked()), Layout::Dev, None, as_what)
     }
 
     fn start_on(desktop_of: Held, layout: Layout, hang: Option<&str>, as_what: &[&str]) -> Self {

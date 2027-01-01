@@ -177,7 +177,7 @@ fn can_be_missed(message: &ToClient) -> bool {
         | ToClient::Groups { .. }
         | ToClient::Member { .. }
         | ToClient::Translated { .. }
-        | ToClient::Show
+        | ToClient::Show { .. }
         | ToClient::AreYouUp { .. }
         | ToClient::GivenUp
         | ToClient::ShowPage { .. }
@@ -204,7 +204,7 @@ mod tests {
         assert_eq!(messages.len(), MAX_MESSAGES, "the oldest messages went");
         assert!(matches!(messages[0], ToClient::Library { version: 50 }));
         mailbox.close();
-        assert!(!mailbox.post(ToClient::Show), "a closed mailbox takes nothing");
+        assert!(!mailbox.post(ToClient::Show { wanted: true }), "a closed mailbox takes nothing");
         assert!(mailbox.take().is_none());
     }
 

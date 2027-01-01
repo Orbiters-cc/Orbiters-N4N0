@@ -91,6 +91,24 @@ struct Ready {
     /// another release replaces it or a restart into it works.
     #[serde(default)]
     blocked: bool,
+    /// It was started once the work it had waited for was over, not at a press ([`came_back_by_itself`]).
+    #[serde(default)]
+    waited: bool,
+}
+
+/// The app that an update starts comes back this soon after the update began.
+const COMES_BACK_WITHIN: Duration = Duration::from_secs(600);
+
+/// Whether this start is the one of an update that had waited for running work to end: nobody pressed anything just now, and what fills the
+/// screen may be a game.
+pub fn came_back_by_itself() -> bool {
+    !sandboxed() && came_back_in(&orbiters_update::updates_dir(), std::time::SystemTime::now())
+}
+
+fn came_back_in(dir: &Path, now: std::time::SystemTime) -> bool {
+    let began = std::fs::metadata(dir.join(READY_FILE)).and_then(|m| m.modified());
+    let soon = began.is_ok_and(|at| now.duration_since(at).is_ok_and(|since| since < COMES_BACK_WITHIN));
+    soon && read_ready_in(dir).is_some_and(|r| r.started && r.waited)
 }
 
 // (In `children`, below the controller: the children's starts ask it too; `layers`, batch 1214.)
@@ -802,7 +820,7 @@ impl Controller {
             }
             let waiting = c.view().update.restart_when_idle;
             if waiting && c.busy_with().is_none() {
-                c.restart_to_update(true);
+                c.restart_to_update(true, true);
             }
             let until = next.saturating_duration_since(Instant::now());
             Step::Wait(Some(if waiting { IDLE_POLL.min(until) } else { until }))
@@ -904,7 +922,7 @@ impl Controller {
                 self.updates.locked().asked = true;
                 self.rests.wake("updates");
             }
-            UpdateAction::Restart { now } => self.restart_to_update(now),
+            UpdateAction::Restart { now } => self.restart_to_update(now, false),
             UpdateAction::CancelRestart => {
                 self.update_if(|s| std::mem::replace(&mut s.update.restart_when_idle, false));
             }
@@ -1176,6 +1194,7 @@ impl Controller {
             signed: Some(signed),
             feed: orbiters_update::feed(),
             blocked: false,
+            waited: false,
         };
         // The one writer of this setup, before anything of it is read; a second request joins the first.
         let Some(_writer) = Writer::admit(&version) else {
@@ -1400,8 +1419,8 @@ impl Controller {
     }
 
     /// Restarts into the downloaded update: at once when nothing would be cut short (or `now`), otherwise once the
-    /// running work ends.
-    fn restart_to_update(self: &Shared, now: bool) {
+    /// running work ends. `waited`: that is now.
+    fn restart_to_update(self: &Shared, now: bool, waited: bool) {
         let (version, notes, older) = match self.view().update.state.clone() {
             UpdateState::Restarting { .. } => return,
             UpdateState::Ready { version, notes, older, .. } => (version, notes, older),
@@ -1457,7 +1476,7 @@ impl Controller {
             }
         }
         // Asked for by the person: it goes even when the mark could not be written.
-        let _ = write_ready(&Ready { started: true, ..ready });
+        let _ = write_ready(&Ready { started: true, waited, ..ready });
         let u = self.updates.locked();
         match (&u.restarter, &u.install) {
             (Some(restart), Some(dir)) => {
@@ -1569,6 +1588,7 @@ mod tests {
                 signed: None,
                 feed: "test".into(),
                 blocked: false,
+                waited: false,
             };
             std::fs::write(dir.join(READY_FILE), serde_json::to_vec(&ready).unwrap()).unwrap();
         };
@@ -1906,6 +1926,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// An update told to wait for running work installs itself when that is over, maybe in a game: the app that comes back is no start of the
+    /// person's. One they press Restart for is, and so is one they open later.
+    #[test]
+    fn the_app_an_update_brings_back_by_itself_is_told_from_one_the_person_opens() {
+        let dir = std::env::temp_dir().join(format!("orbiters-came-back-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = std::time::SystemTime::now() + Duration::from_secs(5);
+        assert!(!came_back_in(&dir, now), "no update");
+        for (started, waited) in [(true, true), (true, false), (false, true)] {
+            write_ready_in(&dir, &Ready { started, waited, ..Default::default() }).unwrap();
+            assert_eq!(came_back_in(&dir, now), started && waited);
+        }
+        write_ready_in(&dir, &Ready { started: true, waited: true, ..Default::default() }).unwrap();
+        assert!(!came_back_in(&dir, now + COMES_BACK_WITHIN), "opened later, where its setup never started it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Production 60285: from its disk image, "Restart to update" closed the app for an install that could only fail. (A recording runs
     /// here, so that without the guard the restart waits for it rather than touching this computer's own update.)
     #[test]
@@ -1917,7 +1954,7 @@ mod tests {
             s.update.state = UpdateState::Ready { version: "9.9.9".into(), notes: String::new(), older: false, blocked: false };
             s.capture.state = crate::state::CaptureState::Recording;
         });
-        c.restart_to_update(false);
+        c.restart_to_update(false, false);
         assert!(!c.view().update.restart_when_idle && matches!(c.view().update.state, UpdateState::Ready { .. }));
         assert!(matches!(c.take_notices().as_slice(), [Notice::Toast { kind: NoticeKind::Info, message }] if *message == to_move_notice("9.9.9")));
         // The system's own disk is read-only on every Mac; the folder of temporary files is not.

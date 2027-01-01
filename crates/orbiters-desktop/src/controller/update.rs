@@ -653,7 +653,7 @@ pub fn start_setup_at_quit(setup: &Path, dir: &Path) -> std::io::Result<std::pro
     let mut cmd = std::process::Command::new(setup);
     cmd.args(at_quit_args(dir));
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    cmd.spawn()
+    crate::children::start_new(&mut cmd, orbiters_update::starts::FREE_WITHIN)
 }
 
 /// The Mac's: the application is swapped once this app has gone, and stays closed (`crate::mac_update`).

@@ -819,7 +819,8 @@ impl super::Controller {
     pub(super) fn wake_feedback_listener(&self) {
         let listening = self.world_feedback.locked().listening.take();
         if let Some(at) = listening {
-            let _ = TcpStream::connect_timeout(&at, Duration::from_millis(500));
+            // (answered within a millisecond, or not at all: this computer's own network was silent in 60662. The app quits: nothing is lost)
+            let _ = TcpStream::connect_timeout(&at, Duration::from_millis(100));
         }
     }
 }
@@ -960,6 +961,22 @@ mod tests {
     }
 
     use super::*;
+
+    /// 60662: this computer's own network was silent, and each quit waited half a second for the local address to hear its ring. (A port nobody
+    /// listens at: Windows asks it again for two seconds before it says so.)
+    #[cfg(windows)]
+    #[test]
+    fn a_local_address_that_is_silent_does_not_hold_the_quit() {
+        let ctl = crate::controller::Controller::new(orbiters_core::settings::Settings::default());
+        let nobody = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap();
+        let took = (0..3).map(|_| {
+            ctl.world_feedback.locked().listening = Some(nobody);
+            let begun = std::time::Instant::now();
+            ctl.wake_feedback_listener();
+            begun.elapsed()
+        });
+        assert!(took.min().unwrap() < Duration::from_millis(400));
+    }
 
     const WORLD: &str = "wrld_4432ea9b-729c-46e3-8eaf-846aa0a37fdd";
 

@@ -41,11 +41,12 @@ pub fn app_quits() -> bool {
     QUITS.load(Ordering::Relaxed)
 }
 
-/// An overlay without a link to the service yet hears on its input that the app quits.
+/// An overlay without a link to the service yet hears on its input that the app quits, and is gone in any case once the time to leave is over.
 pub fn hear_quit() {
     std::thread::Builder::new().name("app-quits".into()).spawn(|| {
         if quit_said(&mut std::io::stdin().lock()) {
             QUITS.store(true, Ordering::Relaxed);
+            crate::ipc::overlay_leaves_from_now();
         }
     }).or_log("a thread could not be started");
 }

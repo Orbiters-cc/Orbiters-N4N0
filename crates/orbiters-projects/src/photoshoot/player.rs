@@ -264,7 +264,7 @@ fn start(config: &PlayerConfig) -> anyhow::Result<Running> {
         const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
         cmd.creation_flags(CREATE_NO_WINDOW | ABOVE_NORMAL_PRIORITY_CLASS);
     }
-    let mut child = cmd.spawn().with_context(|| format!("starting {}", config.exe.display()))?; // i18n: not shown (internal)
+    let mut child = orbiters_update::starts::when_free(orbiters_update::starts::FREE_WITHIN, || true, || cmd.spawn()).0.with_context(|| format!("starting {}", config.exe.display()))?; // i18n: not shown (internal)
     super::worker::end_with_app(&child);
     let started = Instant::now();
     loop {

@@ -610,7 +610,8 @@ fn spawn(tools: &super::tools::Installed) -> std::io::Result<std::process::Child
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    command.spawn()
+    // (somebody waits for the video: not for long)
+    crate::children::start_new(&mut command, Duration::from_secs(3))
 }
 
 /// Starts a yt-dlp that waits for its address, if none waits already (the programs must be in place: nothing is fetched).

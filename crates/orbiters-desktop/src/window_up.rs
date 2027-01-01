@@ -607,8 +607,8 @@ fn nudge(seen: &Seen, since: Duration, times: &mut u32) {
 }
 
 /// The steps of a window's start, for the log's own words.
-const STAGES: [&str; 24] = [
-    "main", "prepared", "log", "linked", "viewport", "event loop", "ground", "painter", "instance", "window", "surface made", "adapters", // i18n: not shown (the log)
+const STAGES: [&str; 25] = [
+    "main", "prepared", "log", "linked", "viewport", "event loop", "ground", "painter", "instance", "window", "surface made", "refused", "adapters", // i18n: not shown (the log)
     "device", "renderer", "surface", "app", "fonts", "pipelines", "app made", "page ready", "background later", "frame", "drawn", "presented", // i18n: not shown (the log)
 ];
 

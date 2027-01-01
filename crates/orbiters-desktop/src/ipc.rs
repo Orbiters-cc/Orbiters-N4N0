@@ -1176,7 +1176,7 @@ pub const BACKGROUND_PACE: Duration = Duration::from_millis(200);
 /// is saved ([`Saved`]), and at its limit ([`leave_within`]) in any case.
 fn leave_soon(role: Role, #[cfg(test)] left: Arc<AtomicBool>) {
     let told = Instant::now();
-    leave_when(told, move || leave_within(role, AT.load(Ordering::Acquire) == At::Loop as u8), || *SAVED.locked(), move || {
+    leave_when(told, move || leave_within(role, still_at_work(AT.load(Ordering::Acquire))), || *SAVED.locked(), move || {
         // Tests make links that close: their process stays.
         #[cfg(test)]
         left.store(true, Ordering::Release);
@@ -1184,7 +1184,7 @@ fn leave_soon(role: Role, #[cfg(test)] left: Arc<AtomicBool>) {
         {
             let at = AT.load(Ordering::Acquire);
             log_info!("told to leave {after} ms ago and still here: {at}", after = told.elapsed().as_millis() as u64, at = orbiters_core::app_log::Word(HELD[at as usize].1)); // i18n: not shown (the log)
-            if let Some(say) = SAYS_WHERE.get().filter(|_| at == At::Loop as u8) {
+            if let Some(say) = SAYS_WHERE.get().filter(|_| still_at_work(at)) {
                 say();
             }
             orbiters_core::app_log::flush(Duration::from_millis(100));
@@ -1205,6 +1205,13 @@ pub(crate) fn when_held_say(say: fn()) {
 pub(crate) fn leave_from_now() {
     #[cfg(not(test))]
     leave_soon(Role::Window);
+}
+
+/// The overlay was told on its input that the app quits, linked or not: the same limit as when its link says so. What it waits for (SteamVR, this
+/// computer's own network) may hold it for longer than a Quit lasts (60661).
+pub(crate) fn overlay_leaves_from_now() {
+    #[cfg(not(test))]
+    leave_soon(Role::Overlay);
 }
 
 /// Ends this process at once with `code`. On Windows no library of it is told: a graphics driver that has lost its card can hold that
@@ -1241,10 +1248,19 @@ pub(crate) enum At {
     Threads,
     /// All that is its own is done ([`Saved`]).
     Graphics,
+    /// An overlay that has no link to the service yet: SteamVR is waited for or asked.
+    SteamVr,
+    /// The same: the service is.
+    Link,
+}
+
+/// What a process at `at` is at may be left where it is: nothing of its own is being saved or put back.
+fn still_at_work(at: u8) -> bool {
+    [At::Loop, At::SteamVr, At::Link].iter().any(|one| *one as u8 == at)
 }
 
 /// [`At`], as the service's log says it of a program ([`held_at`]) and as the program's own does.
-const HELD: [(&str, &str); 7] = [
+const HELD: [(&str, &str); 9] = [
     (" ended with its own thread held, after", "its own work is not over"), // i18n: not shown (the log)
     (" ended while it let go of its pages, after", "its state is saved, its pages not let go of yet"), // i18n: not shown (the log)
     (" ended while it put the play space back, after", "the play space is being put back"), // i18n: not shown (the log)
@@ -1252,6 +1268,8 @@ const HELD: [(&str, &str); 7] = [
     (" ended while the booster put its settings back, after", "the booster is putting SteamVR's settings back"), // i18n: not shown (the log)
     (" ended while it waited for its threads, after", "its threads have not ended"), // i18n: not shown (the log)
     (" ended while it let go of the graphics card, after", "all is saved, the graphics card or SteamVR not let go of yet"), // i18n: not shown (the log)
+    (" ended while it waited for SteamVR, after", "SteamVR has not taken it yet"), // i18n: not shown (the log)
+    (" ended while it waited for its link, after", "the service has not answered it yet"), // i18n: not shown (the log)
 ];
 /// The exit code of a process that ended itself where it was held: this and its [`At`] ("LV", nobody else's).
 const HELD_CODE: i32 = 0x4C56_0000;
@@ -1304,7 +1322,7 @@ const TURNS_WITHIN: Duration = Duration::from_millis(1500);
 
 /// [`LEAVE_AFTER`] of a process in `role`. The panels beside VRChat keep nothing of their own (the service ends what their link held,
 /// `service::orbit_gone`): they have a turn of their loop or two, and no more (59530, 59600: every Quit and update waited 3 s for them).
-/// `in_loop`: its own thread has not come to its end yet ([`At::Loop`]).
+/// `in_loop`: its own thread has not come to its end yet ([`still_at_work`]).
 fn leave_within(role: Role, in_loop: bool) -> Duration {
     match role {
         Role::Overlay if in_loop => TURNS_WITHIN,
@@ -2574,7 +2592,9 @@ mod leaving_tests {
     fn what_held_a_program_is_said_by_its_exit_code() {
         assert!(super::held_at(super::HELD_CODE + super::At::Graphics as i32).is_some_and(|w| w.contains("graphics card")));
         assert!(super::held_at(super::HELD_CODE + super::At::Loop as i32).is_some_and(|w| w.contains("thread held")));
-        for other in [0, 1, -1, i32::MIN, 0xC000_0005_u32 as i32, crate::overlay::EXIT_STEAMVR_GONE, super::HELD_CODE + 7] {
+        assert!(super::held_at(super::HELD_CODE + super::At::SteamVr as i32).is_some_and(|w| w.contains("SteamVR")));
+        assert!(super::held_at(super::HELD_CODE + super::At::Link as i32).is_some_and(|w| w.contains("its link")));
+        for other in [0, 1, -1, i32::MIN, 0xC000_0005_u32 as i32, crate::overlay::EXIT_STEAMVR_GONE, super::HELD_CODE + super::HELD.len() as i32] {
             assert_eq!(super::held_at(other), None, "{other:#x}");
         }
     }

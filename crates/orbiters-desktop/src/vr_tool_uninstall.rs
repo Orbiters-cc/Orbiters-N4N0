@@ -132,7 +132,7 @@ fn own_uninstall(exe: &Path) {
     if let Some(folder) = exe.parent() {
         command.current_dir(folder);
     }
-    let Ok(mut child) = command.spawn() else { return };
+    let Ok(mut child) = crate::children::start_new(&mut command, orbiters_update::starts::FREE_WITHIN) else { return };
     let until = Instant::now() + Duration::from_secs(120);
     while Instant::now() < until {
         if !matches!(child.try_wait(), Ok(None)) {

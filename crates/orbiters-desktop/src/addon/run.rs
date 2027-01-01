@@ -88,7 +88,7 @@ fn launch(program: &Path, args: &[&str], folder: &Path) -> std::io::Result<Runni
         use std::os::windows::process::CommandExt as _;
         command.creation_flags(0x0800_0000 | 0x0000_0004); // CREATE_NO_WINDOW | CREATE_SUSPENDED
     }
-    let mut child = command.spawn()?;
+    let mut child = crate::children::start_new(&mut command, orbiters_update::starts::FREE_WITHIN)?;
     // Its ends are its own from here: gone with it.
     drop(command);
     if !is(&child, program) || !crate::worker::keep_with_service(&child) || !resume(&child) {

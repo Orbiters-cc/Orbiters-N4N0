@@ -786,11 +786,66 @@ pub fn lan_addresses() -> Vec<(String, Ipv4Addr)> {
         .unwrap_or_default()
 }
 
+/// A socket a thread of ours waits at, and that may be closed under it: on Windows nothing else wakes a wait without a packet (tried
+/// 2027-01-01: neither cancelling it nor shutting the socket down), and packets to this computer itself did not arrive in 60660.
+struct Ear<S> {
+    socket: std::mem::ManuallyDrop<S>,
+    closed: AtomicBool,
+}
+
+impl<S> Ear<S> {
+    fn new(socket: S) -> Arc<Self> {
+        Arc::new(Self { socket: std::mem::ManuallyDrop::new(socket), closed: AtomicBool::new(false) })
+    }
+}
+
+#[cfg(windows)]
+impl<S: std::os::windows::io::AsRawSocket> Ear<S> {
+    /// Closes it, whoever waits at it: that wait fails. Nobody begins another one: `stop` is set.
+    fn close(&self) {
+        #[link(name = "ws2_32")]
+        extern "system" {
+            fn closesocket(socket: std::os::windows::io::RawSocket) -> i32;
+        }
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            // SAFETY: this one's own socket, closed once: its drop leaves it alone from here on.
+            unsafe { closesocket(self.socket.as_raw_socket()) };
+        }
+    }
+}
+
+#[cfg(not(windows))]
+impl<S> Ear<S> {
+    /// (Elsewhere a wait ends by itself: [`READ_FOR`].)
+    fn close(&self) {}
+}
+
+impl<S> std::ops::Deref for Ear<S> {
+    type Target = S;
+    fn deref(&self) -> &S {
+        &self.socket
+    }
+}
+
+impl<S> Drop for Ear<S> {
+    fn drop(&mut self) {
+        if !*self.closed.get_mut() {
+            // SAFETY: dropped here and nowhere else.
+            unsafe { std::mem::ManuallyDrop::drop(&mut self.socket) };
+        }
+    }
+}
+
+/// A wake-up not heard by then does not arrive: the socket is closed instead ([`Ear::close`]). It takes less than a millisecond.
+const HEARD_WITHIN: Duration = Duration::from_millis(200);
+
 /// Running OSC + OSCQuery service. Dropping it stops everything.
 pub struct OscService {
     /// What it sends from and hears VRChat with. Shared, never copied (`try_clone`): a program started while Windows copies a socket is given
     /// it too, and keeps the port for as long as it runs (measured 2026-12-30: 11 of 53 000 copies, with 16 programs started a second).
-    sender: Arc<UdpSocket>,
+    sender: Arc<Ear<UdpSocket>>,
+    /// The OSCQuery server's, for as long as its thread has it.
+    listener: std::sync::Weak<Ear<TcpListener>>,
     pub osc_port: u16,
     pub query_port: u16,
     /// The address the services listen on (127.0.0.1, or this device's on the network).
@@ -952,6 +1007,7 @@ impl OscService {
             TcpListener::bind(SocketAddr::from((bound, 0)))
         })?;
         let query_port = http.local_addr()?.port();
+        let http = Ear::new(http);
         let stop = Arc::new(AtomicBool::new(false));
         let vrchat_query = Arc::new(Mutex::new(None));
         let last_received = Arc::new(AtomicU64::new(0));
@@ -959,7 +1015,7 @@ impl OscService {
         // Own the sockets and any workers from the first spawn. If a later spawn fails,
         // Drop wakes and joins those already running before the controller retries.
         let mut service = Self {
-            sender: Arc::new(udp), osc_port, query_port, bound, route: route.clone(), stop: stop.clone(),
+            sender: Ear::new(udp), listener: Arc::downgrade(&http), osc_port, query_port, bound, route: route.clone(), stop: stop.clone(),
             mdns: None, browse_mdns: false, wanted: None, announcement: None, sightings: None,
             vrchat_query: vrchat_query.clone(), last_received: last_received.clone(),
             turned_away: turned_away.clone(), handing_over: Arc::default(), threads: Vec::new(),
@@ -1926,16 +1982,33 @@ impl OscService {
         // The receiving thread and the OSCQuery server wait for what comes next: empty datagrams and a connection wake
         // them, to see they are done. One that cannot be woken is left behind rather than holding up the app's end.
         let mut rang = ring();
-        let woken = TcpStream::connect_timeout(&SocketAddr::from((self.bound, self.query_port)), Duration::from_millis(500)).is_ok();
+        let mut woken = TcpStream::connect_timeout(&SocketAddr::from((self.bound, self.query_port)), HEARD_WITHIN).is_ok();
+        if !woken && cfg!(windows) {
+            if let Some(listener) = self.listener.upgrade() {
+                listener.close();
+            }
+            woken = true;
+        }
         let until = (since + limit).max(Instant::now() + limit / 2);
         for t in self.threads.drain(..) {
             match t.thread().name() {
                 Some("oscquery-http") if !woken => continue,
                 // A ring can be lost (a full buffer, whose datagrams wake it too): again until it is heard.
                 Some("osc-receive") => {
+                    let begun = Instant::now();
+                    let mut closed = false;
                     while !t.is_finished() && Instant::now() < until {
-                        rang = ring();
+                        if !closed {
+                            rang = ring();
+                        }
                         std::thread::sleep(Duration::from_millis(1));
+                        // (one that is in the caller's hands is waited for: it waits at nothing of its own)
+                        if cfg!(windows) && !closed && begun.elapsed() > HEARD_WITHIN && !self.handing_over.load(Ordering::Relaxed) {
+                            closed = true;
+                            self.sender.close();
+                            let code = rang.as_ref().err().and_then(|e| e.raw_os_error()).unwrap_or(0);
+                            crate::log_info!("OSC: the receiver did not hear its wake-up within {ms} ms (os {code}): its socket was closed under it", ms = begun.elapsed().as_millis(), code = code); // i18n: not shown (the log)
+                        }
                     }
                     if !t.is_finished() {
                         let said = unheard(self.handing_over.load(Ordering::Relaxed), &rang);
@@ -2245,13 +2318,19 @@ mod tests {
         client.send_to(&msg, ("127.0.0.1", port)).unwrap();
         assert_eq!(svc.stop_within(PATIENCE), None);
         assert_eq!(got.lock().unwrap().len(), 1);
-        // Its wake-up goes elsewhere: it ends by itself (not on Windows, [`READ_FOR`]).
-        #[cfg(not(windows))]
+        // Its wake-up goes elsewhere, as where this computer's own network is silent (60660): it ends by itself, or its socket is closed.
         {
             let mut deaf = OscService::start("Orbiters - N4N0 test", &[], Network::Loopback { vrchat_port: 9 }, false, |_, _| {}).unwrap();
             let elsewhere = UdpSocket::bind("127.0.0.1:0").unwrap();
             deaf.osc_port = elsewhere.local_addr().unwrap().port();
+            let (heard_at, asked_at) = (deaf.sender.local_addr().unwrap(), deaf.listener.upgrade().unwrap().local_addr().unwrap());
+            if cfg!(windows) {
+                let nobody = TcpListener::bind("127.0.0.1:0").unwrap();
+                deaf.query_port = nobody.local_addr().unwrap().port();
+            }
             assert_eq!(deaf.stop_within(Duration::from_secs(10)), None);
+            drop(deaf);
+            assert!(UdpSocket::bind(heard_at).is_ok() && TcpListener::bind(asked_at).is_ok(), "and both ports are free");
         }
     }
 

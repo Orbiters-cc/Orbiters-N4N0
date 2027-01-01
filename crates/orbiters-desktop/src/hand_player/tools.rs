@@ -147,7 +147,7 @@ fn warm_up(program: &Path) {
         command.creation_flags(CREATE_NO_WINDOW);
     }
     let started = std::time::Instant::now();
-    if let Ok(mut child) = command.spawn() {
+    if let Ok(mut child) = crate::children::start_new(&mut command, orbiters_update::starts::FREE_WITHIN) {
         // At most a minute: past it, the first resolve simply waits for the rest.
         while started.elapsed() < Duration::from_secs(60) {
             if !matches!(child.try_wait(), Ok(None)) {

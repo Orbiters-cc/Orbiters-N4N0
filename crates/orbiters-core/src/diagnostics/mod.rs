@@ -46,6 +46,7 @@ pub mod mask;
 pub mod prepared;
 pub mod send;
 pub mod spool;
+pub mod vr_models;
 
 use crate::app_log::Level;
 use crate::locks::*;

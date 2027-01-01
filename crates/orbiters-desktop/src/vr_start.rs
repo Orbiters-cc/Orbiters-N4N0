@@ -312,6 +312,48 @@ pub fn on_steamvr(client: &orbiters_openvr::Client, run: u32, vr: &VrStartSettin
     (headset, on_steamvr_switches(client, run, &vr.steamvr_pending))
 }
 
+/// The models of the headset and of the hands' controllers, and how the headset is reached, for the error reports: what this
+/// connection to SteamVR says now, never a serial number. None without a headset, or with a stand-in of one.
+pub fn models(client: &orbiters_openvr::Client) -> Option<orbiters_core::diagnostics::vr_models::VrModels> {
+    use orbiters_openvr::{prop, ControllerRole, DeviceClass, MAX_DEVICES};
+    if client.device_class(0) != DeviceClass::Hmd {
+        return None;
+    }
+    let text = |device: u32, property: i32| client.string_property(device, property).unwrap_or_default();
+    let (said, actual) = (text(0, prop::TRACKING_SYSTEM_NAME), text(0, prop::ACTUAL_TRACKING_SYSTEM_NAME));
+    let chain = chain(&said, &actual)?;
+    let mut hands: Vec<u32> = [ControllerRole::LeftHand, ControllerRole::RightHand].into_iter().filter_map(|role| client.controller_index(role)).collect();
+    // Just come, a controller has no hand yet.
+    if hands.len() < 2 {
+        hands = (1..MAX_DEVICES as u32).filter(|i| client.device_class(*i) == DeviceClass::Controller).take(2).collect();
+    }
+    let controllers: Vec<String> = hands.into_iter().map(|i| text(i, prop::MODEL_NUMBER)).collect();
+    Some(orbiters_core::diagnostics::vr_models::VrModels::of(&text(0, prop::MANUFACTURER_NAME), &text(0, prop::MODEL_NUMBER), &controllers, chain))
+}
+
+/// How the headset is reached, by the names of its driver: the one it gives as its own, and the one that really serves it.
+/// `Some(None)`: not known. None: a stand-in, not a headset.
+fn chain(said: &str, actual: &str) -> Option<Option<&'static str>> {
+    use crate::calcheck::driver_code;
+    let code = match driver_code(actual) {
+        0 => driver_code(said),
+        code => code,
+    };
+    Some(match code {
+        1 => Some("SteamVR tracking"), // i18n: not shown (a report)
+        // Virtual Desktop's Quest gives Meta's driver as its own.
+        2 if actual.is_empty() => None,
+        2 => Some("Meta Link"), // i18n: not shown (a report)
+        3 => Some("Virtual Desktop"), // i18n: not shown (a report)
+        4 => Some("Steam Link"), // i18n: not shown (a report)
+        5 => Some("ALVR"),
+        6 => Some("Windows Mixed Reality"), // i18n: not shown (a report)
+        7 => Some("Pico Connect"), // i18n: not shown (a report)
+        8 => return None,
+        _ => None,
+    })
+}
+
 pub fn steamvr_report(ctl: &Shared, headset: Option<HeadsetSeen>, told: &[Switch]) {
     ctl.update_settings(|s| {
         if let Some(seen) = headset {
@@ -979,6 +1021,26 @@ pub(crate) fn written_and_read_again(settings: &orbiters_core::settings::Setting
 mod tests {
     use super::*;
     use orbiters_core::vr_start::Applied;
+
+    #[test]
+    fn the_way_to_a_headset_is_said_only_when_it_is_known() {
+        for (said, actual, way) in [
+            ("lighthouse", "lighthouse", Some("SteamVR tracking")),
+            ("oculus", "oculus", Some("Meta Link")),
+            ("oculus", "oculus_virtualdesktop", Some("Virtual Desktop")),
+            // Meta Link or Virtual Desktop: it does not say.
+            ("oculus", "", None),
+            ("vrlink", "vrlink", Some("Steam Link")),
+            ("alvr_server", "", Some("ALVR")),
+            ("holographic", "holographic", Some("Windows Mixed Reality")),
+            ("somebody's own", "", None),
+        ] {
+            assert_eq!(chain(said, actual), Some(way), "{said} {actual}");
+            assert!(way.is_none_or(|way| orbiters_core::diagnostics::vr_models::CHAINS.contains(&way)));
+        }
+        assert_eq!(chain("orbiters_sandbox", "orbiters_sandbox"), None, "a stand-in");
+        assert_eq!(chain("null", ""), None, "SteamVR's own stand-in");
+    }
 
     #[test]
     fn a_late_steamvr_reply_never_erases_a_reversal_or_a_neighbour() {

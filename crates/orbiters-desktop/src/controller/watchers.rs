@@ -481,6 +481,9 @@ pub(super) fn spawn_watchers(ctl: Shared) {
                         s.steamvr.pid = steamvr_pid;
                         // The flight recorder keeps VRChat's camera and tracking messages while SteamVR runs (batch 1207).
                         crate::flight::set_in_vr(steamvr);
+                        if !steamvr {
+                            orbiters_core::diagnostics::vr_models::over();
+                        }
                         c
                     });
                     if let Some(pid) = started {

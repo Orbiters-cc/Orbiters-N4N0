@@ -389,6 +389,172 @@ fn a_window_that_is_well_stays_and_comes_back() {
     assert!(!log(&run).contains("did not come up"), "{}", log(&run));
 }
 
+impl Run {
+    /// Starts the app once more, as the person does (`--page`) or Windows and SteamVR do (`--hidden`), and waits until that start has left.
+    fn start_again(&self, as_what: &[&str]) {
+        let mut cmd = Command::new(&self.exe);
+        cmd.args(as_what).arg("--sandbox").arg(&self.root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        sandboxed(&mut cmd, &self.root, None);
+        assert!(cmd.status().unwrap().success());
+    }
+
+    fn lines(&self, with: &str) -> usize {
+        log(self).lines().filter(|l| l.contains(with)).count()
+    }
+}
+
+/// 60666: the app was started again after its window had been closed, and no line told whether a window was asked for, came, or where it
+/// stood. Each start says so now, and the window comes: none there, one in the taskbar, one that is hidden.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn every_start_of_the_app_says_what_came_of_it() {
+    use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    let run = started();
+    run.start_again(&["--hidden"]);
+    assert!(until(Duration::from_secs(5), || run.lines("a hidden start beside the app that runs") == 1), "{}", log(&run));
+    assert_eq!((run.lines("asks for the window"), window(&run)), (0, None));
+    run.start_again(&["--page", "home"]);
+    assert!(until(Duration::from_secs(30), || run.lines("the window stands") == 1), "{}", log(&run));
+    assert_eq!(run.lines("another start of the app asks for the window: none is there, one is started"), 1, "{}", log(&run));
+    assert_eq!(run.lines("was asked for its window, and heard it"), 1);
+    let pid = window(&run).unwrap();
+    let at = hwnd(pid).unwrap();
+    for (n, (how, said)) in [(SW_MINIMIZE, "in the taskbar"), (SW_HIDE, "hidden")].into_iter().enumerate() {
+        // SAFETY: a window of the process this test started.
+        let _ = unsafe { ShowWindowAsync(at, how) };
+        std::thread::sleep(Duration::from_secs(1));
+        run.start_again(&["--page", "home"]);
+        assert!(until(Duration::from_secs(10), || run.lines("the window stands") == 2 + n), "{said}: {}", log(&run));
+        let asked = log(&run).lines().rfind(|l| l.contains("another start of the app asks")).unwrap().to_string();
+        assert!(asked.contains("one is there for") && asked.contains(said), "{asked}");
+        // SAFETY: queries.
+        assert!(unsafe { IsWindowVisible(at).as_bool() && !IsIconic(at).as_bool() }, "{said}: {}", log(&run));
+    }
+    assert_eq!(window(&run), Some(pid), "the same window all along");
+}
+
+/// Found beside 60666: the window had been told to close as the app was opened again. It was asked, said that it had been closed since (or that
+/// it was there), and nothing came.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn a_window_that_closes_right_as_it_is_asked_for_is_followed_by_another() {
+    let run = started();
+    let old = opened(&run);
+    let at = hwnd(old).unwrap();
+    run.start_again(&["--page", "home"]);
+    // (it has been asked by then, and has not been up for long)
+    std::thread::sleep(Duration::from_millis(300));
+    // SAFETY: posted to a window of the process this test started.
+    unsafe { PostMessageW(Some(at), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
+    another_comes(&run, Some(old), Duration::from_secs(20));
+}
+
+/// A window over the whole desktop that puts itself before the app's, as a program does that fills the screen.
+struct Cover(HWND);
+
+impl Cover {
+    fn new() -> Self {
+        use windows::core::w;
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WS_POPUP, WS_VISIBLE};
+        assert!(!crate::no_window::is_looked_at(), "only on a desktop nobody looks at");
+        // SAFETY: a window of this thread's own, on a desktop nobody sees.
+        Self(unsafe {
+            let size = |n| GetSystemMetrics(n);
+            CreateWindowExW(Default::default(), w!("STATIC"), w!("cover"), WS_POPUP | WS_VISIBLE, size(SM_XVIRTUALSCREEN), size(SM_YVIRTUALSCREEN), size(SM_CXVIRTUALSCREEN), size(SM_CYVIRTUALSCREEN), None, None, None, None).unwrap()
+        })
+    }
+
+    /// Stays before every other window until `done` is over. (That is on a thread: the processes are looked through for longer than a window may
+    /// stand before this one.)
+    fn stays_until<T: Send>(&self, done: impl FnOnce() -> T + Send) -> T {
+        use windows::Win32::UI::WindowsAndMessaging::{HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOMOVE};
+        std::thread::scope(|s| {
+            let done = s.spawn(done);
+            while !done.is_finished() {
+                // (Windows puts no window before another program's that was just opened, unless it was before all for a moment: the app does the same.)
+                for order in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                    // SAFETY: this thread's own window.
+                    unsafe { SetWindowPos(self.0, Some(order), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE).unwrap() };
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            done.join().unwrap()
+        })
+    }
+
+    /// Whether the window `raw` stands before this one.
+    fn is_behind(&self, raw: isize) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_HWNDPREV};
+        // SAFETY: queries: the windows before this one, from it up.
+        unsafe { std::iter::successors(GetWindow(self.0, GW_HWNDPREV).ok(), |w| GetWindow(*w, GW_HWNDPREV).ok()).take(1000).any(|w| w.0 as isize == raw) }
+    }
+}
+
+impl Drop for Cover {
+    fn drop(&mut self) {
+        // SAFETY: this thread's own window.
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0) };
+    }
+}
+
+/// The app's window of `run`, once it is there.
+fn comes(run: &Run) -> isize {
+    let mut at = None;
+    assert!(until(Duration::from_secs(40), || { at = window(run).and_then(hwnd).map(|w| w.0 as isize); at.is_some() }), "no window: {}", log(run));
+    at.unwrap()
+}
+
+/// The same: a new window that Windows lets open behind another one only (something filled the screen) stayed there, and nobody saw it.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn a_new_window_that_opens_behind_another_comes_before_it() {
+    let run = Run::alone();
+    assert!(until(Duration::from_secs(60), || log(&run).contains("ready")), "the service runs: {}", log(&run));
+    let cover = Cover::new();
+    run.start_again(&["--page", "home"]);
+    let at = cover.stays_until(|| {
+        let at = comes(&run);
+        std::thread::sleep(Duration::from_millis(400));
+        at
+    });
+    assert!(until(Duration::from_secs(5), || cover.is_behind(at)), "it stays behind: {}", log(&run));
+    assert!(until(Duration::from_secs(5), || run.lines("the window stands") == 1), "{}", log(&run));
+}
+
+/// The window is asked for again and again until it is seen: one that was up and that the person puts in the taskbar right away stays there.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn a_window_put_in_the_taskbar_right_after_it_came_stays_there() {
+    let run = Run::alone();
+    assert!(until(Duration::from_secs(60), || log(&run).contains("ready")), "the service runs: {}", log(&run));
+    let minimized = |at: isize| {
+        let at = HWND(at as *mut _);
+        // SAFETY: a window of the process this test started.
+        let _ = unsafe { ShowWindowAsync(at, SW_MINIMIZE) };
+        std::thread::sleep(Duration::from_secs(4));
+        // SAFETY: a query.
+        unsafe { IsIconic(at).as_bool() }
+    };
+    // A new one, behind another program's: it is up, and tries to come before that.
+    let cover = Cover::new();
+    run.start_again(&["--page", "home"]);
+    let (at, stays) = cover.stays_until(|| {
+        let at = comes(&run);
+        assert!(until(Duration::from_secs(20), || run.lines("the window stands") == 1), "{}", log(&run));
+        (at, minimized(at))
+    });
+    assert!(stays, "a new one came back: {}", log(&run));
+    drop(cover);
+    // One that was there.
+    for _ in 0..2 {
+        run.start_again(&["--page", "home"]);
+        // SAFETY: a query.
+        assert!(until(Duration::from_secs(5), || unsafe { !IsIconic(HWND(at as *mut _)).as_bool() }), "it comes: {}", log(&run));
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(minimized(at), "one that was there came back: {}", log(&run));
+    }
+}
+
 /// The program this run's service starts its window from ([`Layout::Own`]).
 fn program(run: &Run) -> PathBuf {
     run.root.join("Programs").join("Orbiters - N4N0").join(format!("orbiters-desktop{}", std::env::consts::EXE_SUFFIX))

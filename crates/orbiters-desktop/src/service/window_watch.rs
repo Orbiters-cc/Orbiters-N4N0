@@ -12,6 +12,70 @@ use crate::gpu::On;
 use crate::window_up::{judge, never_links, stood, Stands, Verdict, Why};
 use orbiters_core::settings::WindowGpu;
 
+/// Who asks for the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asks {
+    /// The app was started again.
+    Start,
+    Tray,
+    /// A menu or panel of the app's.
+    Menu,
+    /// The same, for one of its pages: the window does not come before the others for that.
+    Page,
+    App,
+}
+
+impl Asks {
+    pub(super) fn said(self) -> &'static str {
+        match self {
+            Asks::Start => "another start of the app", // i18n: not shown (the log)
+            Asks::Tray => "the tray",                  // i18n: not shown (the log)
+            Asks::Menu => "a menu",                    // i18n: not shown (the log)
+            Asks::Page => "a page",                    // i18n: not shown (the log)
+            Asks::App => "the app itself",             // i18n: not shown (the log)
+        }
+    }
+}
+
+/// What came of asking for a window where none had linked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Came {
+    Started(Draws),
+    /// Windows is at its start since then.
+    BeingStarted(Duration),
+    /// Its process was started that long ago and has not linked.
+    NotLinked(Duration),
+    Linked,
+}
+
+impl std::fmt::Display for Came {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Came::Started(draws) => write!(f, "none is there, one is started, drawn {}", draws.said()), // i18n: not shown (the log)
+            Came::BeingStarted(since) => write!(f, "one is being started since {} ms", since.as_millis()), // i18n: not shown (the log)
+            Came::NotLinked(since) => write!(f, "one was started {} ms ago and has not linked yet", since.as_millis()), // i18n: not shown (the log)
+            Came::Linked => f.write_str("one has just linked"), // i18n: not shown (the log)
+        }
+    }
+}
+
+impl orbiters_core::app_log::Plain for Came {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
+}
+
+/// Where the window of process `pid` stands, in the log's words.
+pub(super) fn where_it_stands(pid: u32) -> &'static str {
+    #[cfg(windows)]
+    return crate::window_place::win::stands(pid);
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        "somewhere" // i18n: not shown (the log)
+    }
+}
+
 /// What a window draws on: each that does not come up is followed by one that starts in the next way.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Draws {
@@ -60,8 +124,10 @@ const LOOK: Duration = Duration::from_millis(100);
 const NOTHING_RAN: Duration = Duration::from_secs(5);
 /// A window that is ended has this long to say where its own thread stands.
 const SAYS_WITHIN: Duration = Duration::from_secs(2);
-/// A window that took this long to be up is said in the log, and one whose program took Windows this long to start.
+/// A window whose program took Windows this long to start is said in the log.
 const WORTH_SAYING: Duration = Duration::from_secs(3);
+/// No window is up by then: how far it is, is in the log, whatever becomes of it (60666 ended before it was judged).
+const LATE: Duration = Duration::from_secs(10);
 /// Windows that has not started the window's program by then is reported: somebody looks at it (an antivirus), and nothing here can end that.
 /// Another start of it would wait for the same.
 const STARTED_WITHIN: Duration = Duration::from_secs(45);
@@ -128,6 +194,8 @@ pub(super) struct Asked {
     times: u64,
     /// The thread that sees to it runs.
     seen_to: bool,
+    /// The window itself was asked for since it was last up, not only a page of it: it may come before the others.
+    pub(super) itself: bool,
     /// The page asked for since the window was last up: a window that replaces the one asked opens on it.
     page: Option<String>,
     /// The link that answered last, when, and what.
@@ -179,8 +247,10 @@ impl orbiters_core::app_log::Plain for Process {
 #[derive(Debug, PartialEq)]
 enum Look {
     Wait,
-    /// Up, or closed by the person: nothing more to do.
-    Done,
+    /// Up: nothing more to do.
+    Up(u32),
+    /// Closed by the person: the same.
+    Closed,
     /// No window is there any more (it ended by itself).
     Gone,
     Stuck { link: Option<u64>, pid: u32, why: Why },
@@ -211,7 +281,7 @@ impl Service {
             let mut asked = svc.asked.locked();
             // Asked for again meanwhile: the window that is up may be the one closed since.
             if asked.times == times || svc.quitting.load(Ordering::Relaxed) {
-                (asked.seen_to, asked.page, asked.said) = (false, None, None);
+                (asked.seen_to, asked.itself, asked.page, asked.said) = (false, false, None, None);
                 return;
             }
         };
@@ -228,7 +298,7 @@ impl Service {
         let (mut tried, mut went_wrong) = (Vec::new(), false);
         let mut sign = crate::no_window::Sign::default();
         let mut idle = Quiet::default();
-        let mut looked = Instant::now();
+        let (mut looked, mut late) = (Instant::now(), false);
         while !self.quitting.load(Ordering::Relaxed) {
             // The computer slept, or nothing ran for a while: what the window did not do meanwhile says nothing of it.
             if std::mem::replace(&mut looked, Instant::now()).elapsed() > NOTHING_RAN {
@@ -246,14 +316,22 @@ impl Service {
             let (why, pid, drew) = match look {
                 Look::Wait => {
                     sign.follow(begun.elapsed(), || self.is_seen());
+                    if begun.elapsed() >= LATE && !std::mem::replace(&mut late, true) {
+                        let process = self.window_process(asked.is_some());
+                        let said = self.asked.locked().said.clone().filter(|s| Some(s.0) == asked.map(|a| a.0)).map(|s| s.2);
+                        let (place, stage, ..) = stood(said.as_ref());
+                        log_info!("no window is up {ms} ms after it was asked for: its process {process}; its own thread is {place}, after {stage}", ms = begun.elapsed().as_millis() as u64, process = &process, place = place, stage = stage); // i18n: not shown (the log)
+                    }
                     std::thread::sleep(LOOK);
                     continue;
                 }
-                Look::Done => {
+                Look::Closed => {
+                    log_info!("the window was closed again {ms} ms after it was asked for", ms = begun.elapsed().as_millis() as u64); // i18n: not shown (the log)
+                    return;
+                }
+                Look::Up(pid) => {
                     let took = begun.elapsed();
-                    if took >= WORTH_SAYING {
-                        log_info!("the window was up {ms} ms after it was asked for", ms = took.as_millis() as u64); // i18n: not shown (the log)
-                    }
+                    log_info!("{stands} {place}, {ms} ms after it was asked for", stands = Word(orbiters_core::diagnostics::WINDOW_STANDS), place = Word(where_it_stands(pid)), ms = took.as_millis() as u64); // i18n: not shown (the log)
                     if !tried.is_empty() {
                         let chosen = self.ctl.view().settings.window_gpu;
                         let mut now = self.asked.locked();
@@ -385,7 +463,7 @@ impl Service {
         // One that ended closed (or failed) since it was asked for: another one opens at once, and nobody waits for its answer.
         if let Some(code) = self.forget_ended_windows() {
             if self.closed_by_the_person(*asked) {
-                return Look::Done;
+                return Look::Closed;
             }
             if code == 0 {
                 let of = asked.map_or(0, |a| a.0);
@@ -399,7 +477,7 @@ impl Service {
                 return Look::Wait;
             }
             if asked.is_some() {
-                return if self.closed_by_the_person(*asked) { Look::Done } else { Look::Gone };
+                return if self.closed_by_the_person(*asked) { Look::Closed } else { Look::Gone };
             }
             let mut window = self.window.locked();
             if let Some((child, started)) = window.as_mut() {
@@ -419,7 +497,7 @@ impl Service {
             Some((asked, at)) if *asked == link => *at,
             // One it had been asked went, and this one came: closed and opened again, or opened anew by itself.
             _ => {
-                mailbox.post(ToClient::AreYouUp);
+                mailbox.post(ToClient::AreYouUp { wanted: self.asked.locked().itself });
                 *asked = Some((link, Instant::now()));
                 return Look::Wait;
             }
@@ -432,7 +510,8 @@ impl Service {
             quiet.of(pid);
         }
         match judge(at.elapsed(), heard, said.map(|s| &s.2)) {
-            Verdict::Up | Verdict::Closed => Look::Done,
+            Verdict::Up => Look::Up(pid),
+            Verdict::Closed => Look::Closed,
             Verdict::Wait => Look::Wait,
             Verdict::End(why) => Look::Stuck { link: Some(link), pid, why },
         }
@@ -480,11 +559,20 @@ impl Service {
 
     /// A window's process, unless one runs or starts; one that has ended, or was ended, is none, whether Windows let go of it yet or not.
     /// It draws as `draws` says, else in the way that worked lately ([`KEPT`]), else as the settings choose.
-    pub(super) fn start_window_if_none(&self, draws: Option<Draws>) {
+    pub(super) fn start_window_if_none(&self, draws: Option<Draws>) -> Came {
         self.forget_ended_windows();
         let mut window = self.window.locked();
-        if self.asked.locked().starting.is_some() || self.linked(Role::Window) > 0 || window.as_mut().is_some_and(|(child, _)| !crate::children::over(child)) {
-            return;
+        let starting = self.asked.locked().starting.map(|(begun, _)| begun.elapsed());
+        if let Some(since) = starting {
+            return Came::BeingStarted(since);
+        }
+        if self.linked(Role::Window) > 0 {
+            return Came::Linked;
+        }
+        if let Some((child, started)) = window.as_mut() {
+            if !crate::children::over(child) {
+                return Came::NotLinked(started.elapsed());
+            }
         }
         let snap = self.ctl.view();
         let known = || self.asked.locked().works.filter(|(_, chosen, at)| *chosen == snap.settings.window_gpu && at.elapsed() < KEPT).map(|(way, ..)| way);
@@ -498,11 +586,15 @@ impl Service {
         // likes. Until this was so nothing was on screen meanwhile and no line in the log (batch 1323).
         let (exe, endpoint, settings) = (self.exe.clone(), self.endpoint.clone(), snap.settings.clone());
         let start = move || start_window(&exe, &endpoint, &settings, draws);
-        let Some(svc) = self.me.upgrade() else { return self.window_started(start()) };
+        let Some(svc) = self.me.upgrade() else {
+            self.window_started(start());
+            return Came::Started(draws);
+        };
         let begun = std::thread::Builder::new().name("window-start".into()).spawn(move || svc.window_started(start()));
         if let Err(e) = begun {
             self.window_started(Err(e));
         }
+        Came::Started(draws)
     }
 
     /// The window's start that [`super::run`] began `begun` has not come back yet: it is followed as one of this service's own.
@@ -566,7 +658,7 @@ mod tests {
         for (code, closed) in [(0, true), (1, false)] {
             let mut held = HeldAtItsEnd::new(code, |cmd| start(cmd, "test", Tie::Own).unwrap());
             assert!(matches!(held.child.try_wait(), Ok(None)), "it is not gone");
-            let list = || service.links.locked().push(Link { id: 900, role: Role::Window, pid: held.child.id(), mailbox: Mailbox::new(true), writes: Default::default() });
+            let list = || service.links.locked().push(Link { id: 900, role: Role::Window, pid: held.child.id(), since: Instant::now(), mailbox: Mailbox::new(true), writes: Default::default() });
             list();
             let mut asked = None;
             assert_eq!(service.look_at_the_window(&mut asked, &mut Quiet::default()), Look::Gone);
@@ -580,6 +672,30 @@ mod tests {
         assert!(crate::service::tests::until(|| service.linked(Role::Window) == 1));
         assert_eq!((service.forget_ended_windows(), service.linked(Role::Window)), (None, 1));
         drop(window);
+    }
+
+    /// Found beside 60666: a new window opened for the person knew nothing of it, and stayed behind what was before it.
+    #[test]
+    fn a_window_asked_for_is_told_so_and_one_for_a_page_is_not() {
+        for (who, wanted) in [(Asks::Start, true), (Asks::Page, false)] {
+            let service = crate::service::tests::service();
+            let mailbox = Mailbox::new(true);
+            // (the start of a window that is held: nothing of it is there yet. Process 0: no process is ended for it, whatever becomes of this)
+            service.asked.locked().starting = Some((Instant::now(), false));
+            service.show_window_for(who);
+            assert!(matches!(service.start_window_if_none(None), Came::BeingStarted(_)));
+            service.links.locked().push(Link { id: 901, role: Role::Window, pid: 0, since: Instant::now(), mailbox: mailbox.clone(), writes: Default::default() });
+            service.asked.locked().starting = None;
+            assert_eq!(service.start_window_if_none(None), Came::Linked);
+            let asks = loop {
+                let said = mailbox.take().expect("it is asked nothing").0;
+                if let Some(wanted) = said.iter().find_map(|m| if let ToClient::AreYouUp { wanted } = m { Some(*wanted) } else { None }) {
+                    break wanted;
+                }
+            };
+            assert_eq!(asks, wanted);
+            service.quitting.store(true, Ordering::Relaxed);
+        }
     }
 
     /// A window that answers nothing: whether somebody stopped it is in the log.

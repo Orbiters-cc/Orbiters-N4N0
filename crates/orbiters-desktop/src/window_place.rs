@@ -315,6 +315,51 @@ pub mod win {
         }
     }
 
+    /// Where the app's window of process `pid` stands, seen from outside, in the log's own words: none of its windows is asked anything.
+    pub fn stands(pid: u32) -> &'static str {
+        use crate::win_cover::{visibility_of, Visibility};
+        use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+        use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible};
+        unsafe extern "system" fn each(hwnd: HWND, out: LPARAM) -> BOOL {
+            // SAFETY: `out` is the triple of the call below, alive while it runs; the rest are queries.
+            unsafe {
+                let (pid, largest, found) = &mut *(out.0 as *mut (u32, i64, isize));
+                let (mut of, mut r) = (0u32, RECT::default());
+                GetWindowThreadProcessId(hwnd, Some(&mut of));
+                if of == *pid && GetWindowTextLengthW(hwnd) > 0 && GetWindowRect(hwnd, &mut r).is_ok() {
+                    let size = i64::from(r.right - r.left) * i64::from(r.bottom - r.top);
+                    if size > *largest {
+                        (*largest, *found) = (size, hwnd.0 as isize);
+                    }
+                }
+            }
+            true.into()
+        }
+        let mut looked = (pid, 0i64, 0isize);
+        // SAFETY: the callback writes only into `looked` while this call runs.
+        unsafe {
+            let _ = EnumWindows(Some(each), LPARAM(&mut looked as *mut (u32, i64, isize) as isize));
+        }
+        let raw = looked.2;
+        let Some(now) = now(raw) else { return "nowhere" }; // i18n: not shown (the log)
+        let hwnd = HWND(raw as *mut _);
+        let mut cloaked = 0u32;
+        // SAFETY: queries of a window.
+        let (shown, first) = unsafe {
+            let _ = DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), size_of::<u32>() as u32);
+            (IsWindowVisible(hwnd).as_bool(), GetForegroundWindow() == hwnd)
+        };
+        match visibility_of(raw) {
+            _ if now.minimized => "in the taskbar",                          // i18n: not shown (the log)
+            _ if !shown => "hidden",                                         // i18n: not shown (the log)
+            _ if cloaked != 0 => "on another of Windows' desktops",          // i18n: not shown (the log)
+            _ if super::lost(&now.rect, now.scale, &screens()) => "where no screen is", // i18n: not shown (the log)
+            Visibility::Occluded => orbiters_core::diagnostics::WINDOW_BEHIND,
+            _ if first => "before the others",                               // i18n: not shown (the log)
+            _ => "on the screen, another one has the keyboard",              // i18n: not shown (the log)
+        }
+    }
+
     /// The window to the taskbar (a made-up fault: `window_up::test_word`).
     pub fn minimize(hwnd: isize) {
         use windows::Win32::UI::WindowsAndMessaging::SW_MINIMIZE;

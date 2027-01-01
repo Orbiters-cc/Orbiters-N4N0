@@ -59,6 +59,12 @@ fn may_speak() -> bool {
     !crate::children::sandboxed()
 }
 
+/// Somebody may be looking at where this process shows its windows: a test's are on a desktop nobody sees, and may come before the others.
+#[cfg(windows)]
+pub fn is_looked_at() -> bool {
+    win::desktop().is_none_or(|name| name == "Default") // i18n: not shown (a name of Windows')
+}
+
 /// Something fills the person's screen: nothing is put over it. (A test's app is not on that screen, `may_speak`.)
 fn in_the_way() -> bool {
     !crate::children::sandboxed() && crate::away::full_screen()
@@ -203,6 +209,9 @@ impl Left {
 #[derive(Default)]
 pub struct Sign {
     given: bool,
+    /// Something filled the screen, and that is in the log.
+    #[cfg(windows)]
+    kept_back: bool,
     #[cfg(windows)]
     notice: Option<orbiters_ui::first_window::Notice>,
     #[cfg(windows)]
@@ -218,7 +227,13 @@ impl Sign {
                 return;
             }
             self.looked = waited + Duration::from_secs(1);
-            if seen() || !may_speak() || in_the_way() {
+            if seen() || !may_speak() {
+                return;
+            }
+            if in_the_way() {
+                if !std::mem::replace(&mut self.kept_back, true) {
+                    orbiters_core::log_info!("no window after {ms} ms, and no notice of it: something fills the screen", ms = waited.as_millis() as u64); // i18n: not shown (the log)
+                }
                 return;
             }
             self.given = true;

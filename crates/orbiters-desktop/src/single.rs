@@ -24,7 +24,18 @@ pub enum Instance {
     /// First instance; keep the guard alive. Requests from other launches arrive on a background thread.
     First(Guard),
     /// Another instance runs (and was asked to show itself, unless this launch was hidden).
-    Other,
+    Other(Asked),
+}
+
+/// What became of asking the one that runs for its window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    /// A hidden launch asks for nothing.
+    Nothing,
+    /// It took it after so long.
+    Heard(std::time::Duration),
+    /// It had not within so long.
+    NotHeard(std::time::Duration),
 }
 
 #[cfg(windows)]
@@ -32,7 +43,7 @@ pub use win::{acquire, running, signal, Guard};
 
 #[cfg(windows)]
 mod win {
-    use super::{Instance, Request};
+    use super::{Asked, Instance, Request};
     use std::time::{Duration, Instant};
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, WAIT_OBJECT_0};
@@ -83,8 +94,8 @@ mod win {
     /// window and left, and none came. One that does not take what it was asked is looked at for so long, whether it goes.
     const GOES_WITHIN: Duration = Duration::from_secs(3);
 
-    /// Asks the one that runs for its window: whether it does that, or may yet ([`GOES_WITHIN`] after `since`). Not once it is gone.
-    fn is_shown_by(instance: &HSTRING, show: &HSTRING, since: Instant) -> bool {
+    /// Asks the one that runs for its window: whether it does that, or may yet ([`GOES_WITHIN`] after `since`). None once it is gone.
+    fn is_shown_by(instance: &HSTRING, show: &HSTRING, since: Instant) -> Option<Asked> {
         let mut event = None;
         let shown = loop {
             // SAFETY: an event by its name, closed below.
@@ -95,17 +106,17 @@ mod win {
                 }
                 std::thread::sleep(Duration::from_millis(5));
                 if !runs(instance) {
-                    break false;
+                    break None;
                 }
                 // It is no more set as soon as somebody took it: whoever runs does so at once. Still set, it is set again.
                 match event {
-                    Some(e) if WaitForSingleObject(e, 0) != WAIT_OBJECT_0 => break true,
+                    Some(e) if WaitForSingleObject(e, 0) != WAIT_OBJECT_0 => break Some(Asked::Heard(since.elapsed())),
                     Some(e) => _ = SetEvent(e),
                     None => {}
                 }
             }
             if since.elapsed() > GOES_WITHIN {
-                break true;
+                break Some(Asked::NotHeard(since.elapsed()));
             }
             std::thread::sleep(Duration::from_millis(25));
         };
@@ -128,12 +139,12 @@ mod win {
                 // (Its name is there for as long as anybody holds it: this process does not.)
                 let _ = CloseHandle(mutex);
                 if !show {
-                    return Ok(Instance::Other);
+                    return Ok(Instance::Other(Asked::Nothing));
                 }
                 // This process was started by the person and may give the foreground away; the one that runs may not take it.
                 let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
-                if is_shown_by(&instance, &show_name, since) {
-                    return Ok(Instance::Other);
+                if let Some(asked) = is_shown_by(&instance, &show_name, since) {
+                    return Ok(Instance::Other(asked));
                 }
             };
             let show = CreateEventW(None, false, false, PCWSTR(show_name.as_ptr()))?;
@@ -170,14 +181,14 @@ mod win {
                 // SAFETY: the handle made above.
                 unsafe { CloseHandle(HANDLE(going as *mut _)).unwrap() };
             });
-            assert!(matches!(acquire_as(&suffix, false, |_| ()).unwrap(), Instance::Other), "a hidden start never waits");
+            assert!(matches!(acquire_as(&suffix, false, |_| ()).unwrap(), Instance::Other(Asked::Nothing)), "a hidden start never waits");
             let (asked, asks) = std::sync::mpsc::channel();
             assert!(matches!(acquire_as(&suffix, true, move |r| _ = asked.send(r)).unwrap(), Instance::First(_)));
             ends.join().unwrap();
             assert!(asks.try_recv().is_err(), "nobody asked this one yet");
             // (Its handles stay for the life of the process, as the app's do: it is one that stays now, and answers.)
             let since = Instant::now();
-            assert!(matches!(acquire_as(&suffix, true, |_| ()).unwrap(), Instance::Other));
+            assert!(matches!(acquire_as(&suffix, true, |_| ()).unwrap(), Instance::Other(Asked::Heard(_))));
             assert!(since.elapsed() < Duration::from_secs(2), "one that answers is not waited for: {:?}", since.elapsed());
             assert_eq!(asks.recv_timeout(Duration::from_secs(2)), Ok(Request::Show));
         }
@@ -189,7 +200,7 @@ pub use unix::{acquire, running, signal, Guard};
 
 #[cfg(unix)]
 mod unix {
-    use super::{Instance, Request};
+    use super::{Asked, Instance, Request};
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::PathBuf;
@@ -224,7 +235,7 @@ mod unix {
     pub fn acquire(show: bool, on_request: impl Fn(Request) + Send + 'static) -> anyhow::Result<Instance> {
         let other = if show { signal(Request::Show) } else { UnixStream::connect(socket_path()).is_ok() };
         if other {
-            return Ok(Instance::Other);
+            return Ok(Instance::Other(if show { Asked::Heard(std::time::Duration::ZERO) } else { Asked::Nothing }));
         }
         // Nobody answered: a stale socket from a crash.
         let path = socket_path();

@@ -90,6 +90,8 @@ pub struct Seen {
     face_before: Vec<Shape>,
     /// How fast the fastest place goes, pixels a second: up at once, down by and by.
     pub speed: f32,
+    /// It has something with it, a phone, a cup: each look at that is a picture.
+    holds: bool,
 }
 /// What nobody sees of a movement this slow and this small, pixels.
 const STEP: f32 = 0.5;
@@ -131,7 +133,8 @@ impl Seen {
         self.face_before.clone_from(&face);
         // (Or nearer to that now than at the next look.)
         let gone = gone + 0.5 * far.min(gone);
-        let still = f.props.is_empty() && f.meshes.is_empty() && f.fx.is_empty() && f.backs.is_empty()
+        self.holds = !(f.props.is_empty() && f.meshes.is_empty() && f.fx.is_empty() && f.backs.is_empty());
+        let still = !self.holds
             && gone < STEP
             && apart(&face, &self.face) < 0.1;
         if !still {
@@ -141,8 +144,9 @@ impl Seen {
     }
     /// How long until the next look at it, seconds: `calm` as [`crate::buddy::Buddy::rate`] has it, and `beat` the display's own. It is never
     /// longer, however little moves: what begins meanwhile, a leg that swings out, would be seen to jump.
+    /// (With something in its hands it is drawn at every look: thirty a second is enough of those.)
     pub fn wait(&self, calm: Option<f32>, beat: f32) -> f32 {
-        1.0 / calm.filter(|_| self.speed < QUICK).unwrap_or(beat).min(beat)
+        1.0 / calm.filter(|_| self.holds || self.speed < QUICK).unwrap_or(beat).min(beat)
     }
 }
 

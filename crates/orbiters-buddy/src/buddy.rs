@@ -2256,6 +2256,30 @@ mod tests {
             }
         }
     }
+    /// What it holds is drawn at every look: thirty of those a second are enough, however fast a hand goes. A leg that swings has them all.
+    #[test]
+    fn with_something_in_its_hands_it_is_drawn_thirty_times_a_second() {
+        let fastest = |plan: Plan| {
+            let mut t = with_a_tail(Build::DIGITIGRADE);
+            t.b.pointer = None;
+            t.b.at_once(plan);
+            t.go(30.0);
+            let (mut seen, mut gone, mut least) = (crate::draw::Seen::default(), 0.0, 1.0f32);
+            seen.differs(&t.p, t.b.drawn(), t.b.base(), t.b.grounded(), 1.0);
+            while gone < 64.0 {
+                let dt = seen.wait(t.b.rate(), 60.0);
+                (least, gone) = (least.min(dt), gone + dt);
+                t.b.pointer(None, dt);
+                t.b.tick(&mut t.p, dt);
+                seen.differs(&t.p, t.b.drawn(), t.b.base(), t.b.grounded(), dt);
+            }
+            (1.0 / least).round()
+        };
+        for hobby in ["eyes-on-phone", "first-sip"] {
+            assert_eq!(fastest(Plan::Stand { hobby: Some(hobby), secs: 900.0 }), 30.0, "{hobby}");
+        }
+        assert_eq!(fastest(Plan::Sit { secs: 900.0 }), 60.0);
+    }
     /// Pictures it asks for in a minute of this with nobody near, asked as the overlay asks.
     fn drawn(b: Build, plan: Plan) -> f32 {
         let mut t = with_a_tail(b);

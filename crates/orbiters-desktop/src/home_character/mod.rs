@@ -432,6 +432,11 @@ fn read_for_vr(avatar: String, user: Option<String>, heard: Option<Option<Parts>
                 let hidden = d.choice.hidden(&d.parts);
                 Ok((d.character, hidden))
             }
+            // (60690: the person had no body at all.)
+            Found::Failed(why) if stands_in && why.is::<orbiters_projects::character::Gone>() => {
+                log_info!("the avatar in the headset is no longer in its project's scene: a plain figure stands in for it"); // i18n: not shown (the log)
+                Ok((stand_in::character(), vec![]))
+            }
             // (With its own reason: "it could not be read" was all three people's reports said, 60213.)
             Found::Failed(why) => Err(said(why)),
             Found::Nowhere if stands_in => {

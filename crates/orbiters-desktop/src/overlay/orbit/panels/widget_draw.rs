@@ -95,7 +95,7 @@ fn small(p: &Painter, rect: Rect, icon: &str, name: &str, tint: Color32) {
 /// In one cell, what a glance is for: a figure beside the icon, and what it is of under them.
 fn figure(p: &Painter, rect: Rect, icon: &str, figure: &str, of: &str, tint: Color32) {
     let c = rect.center();
-    let (figure, font) = fitted(p, figure, 27.0, weight::BOLD, rect.width() - 34.0 - 10.0, 13.0);
+    let (figure, font) = fitted(p, figure, 27.0, weight::BOLD, rect.width() - 34.0 - 20.0, 13.0);
     let wide = p.layout_no_wrap(figure.clone(), font.clone(), look::label()).size().x;
     let x = c.x - (wide + 34.0) / 2.0;
     widgets::icon(p, pos2(x + 13.0, c.y - 13.0), icon, 26.0, look::bright(tint));

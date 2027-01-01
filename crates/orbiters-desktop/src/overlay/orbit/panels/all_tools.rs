@@ -544,6 +544,9 @@ mod tests {
                         assert!(items.len() == 1 && items[0].action == Action::FreeSpace, "{items:?}");
                         let said = texts(|p| paint(p, &widget, rect, &f));
                         assert!(said.iter().all(|t| !t.2 && rect.expand(1.0).contains_rect(t.1)), "{language:?} {:?}: {said:?}", widget.size);
+                        // (A figure of one cell, clear of its edges.)
+                        let figure = said.iter().filter(|t| widget.size == (1, 1) && Some(&t.0) == free_space_words(bytes).as_ref());
+                        assert!(figure.clone().all(|t| t.1.right() <= rect.right() - 9.0), "{language:?} {bytes}: {said:?}");
                         let name = tr(free_space_sheet::TITLE);
                         assert!(said.iter().any(|t| t.0.replace('\n', " ") == name), "{language:?} {:?}: {said:?}", widget.size);
                         match free_space_words(bytes) {

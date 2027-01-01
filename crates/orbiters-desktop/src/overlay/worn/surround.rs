@@ -15,6 +15,8 @@ pub type Sight = (MirrorSource, Option<u32>);
 /// Where they looked that nobody saw yet is looked at so soon after the last look; and all of it again now and then, as what is there may change.
 const SOON: Duration = Duration::from_secs(2);
 const AGAIN: Duration = Duration::from_secs(30);
+/// SteamVR had no picture to look at: until it has, the avatar keeps the light it has.
+const LATER: Duration = Duration::from_secs(10);
 /// SteamVR draws into a picture that is asked for from its next frames on.
 const DRAWN_IN: Duration = Duration::from_millis(80);
 /// The rows, shares of the picture's height from the top, and how many places of each.
@@ -61,13 +63,47 @@ type Seen = Vec<(Vec3, [u8; 3])>;
 pub struct Surround {
     asks: Option<Sender<Look>>,
     looks: Receiver<Seen>,
+    /// The last look found no picture.
+    none: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
     last: Option<Instant>,
 }
 
-/// So many looks in a row without a picture are worth a report.
+/// So many looks in a row without a picture are worth a report; and if SteamVR says that it has none now, so long.
 const UNSEEN_LOOKS: u32 = 3;
+const NONE_FOR: Duration = Duration::from_secs(120);
+
+/// The looks in a row that saw nothing.
+#[derive(Default)]
+struct Unseen {
+    looks: u32,
+    since: Option<Instant>,
+    said: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Say {
+    Nothing,
+    /// SteamVR has no picture now: known in the log, no fault.
+    NoneNow,
+    Fault,
+}
+
+impl Unseen {
+    /// One more, at `now`. `none_now`: SteamVR has no picture ([`orbiters_openvr::compositor::has_none_now`]).
+    fn another(&mut self, none_now: bool, now: Instant) -> Say {
+        self.looks += 1;
+        let since = *self.since.get_or_insert(now);
+        // (Right after its start SteamVR may have no picture yet: that is over by the next look.)
+        let long = self.looks >= UNSEEN_LOOKS && (!none_now || now.saturating_duration_since(since) >= NONE_FOR);
+        match () {
+            _ if long && !std::mem::replace(&mut self.said, true) => Say::Fault,
+            _ if none_now && self.looks == 1 => Say::NoneNow,
+            _ => Say::Nothing,
+        }
+    }
+}
 
 /// Why the eyes could not be read ([`orbiters_openvr::mirror`]'s words), for the log: which call, and its code.
 fn unseen(words: &str) -> orbiters_core::app_log::Reason<'_> {
@@ -79,43 +115,54 @@ fn unseen(words: &str) -> orbiters_core::app_log::Reason<'_> {
     orbiters_core::app_log::Reason { words, phrases: PHRASES }
 }
 
+/// So long after the last look comes the next one. `none`: that one found no picture.
+fn after(new: bool, none: bool) -> Duration {
+    match (new, none) {
+        (_, true) => LATER,
+        (true, _) => SOON,
+        _ => AGAIN,
+    }
+}
+
 impl Surround {
     pub fn start(from: Sight) -> std::io::Result<Self> {
         let ((asks, asked), (seen, looks)) = (channel::<Look>(), channel());
         let stop = Arc::new(AtomicBool::new(false));
         let stops = stop.clone();
+        let none = Arc::new(AtomicBool::new(false));
+        let nothing = none.clone();
         let thread = std::thread::Builder::new().name("worn-light".into()).spawn(move || {
             crate::controller::social::lower_priority();
-            let (mut said, mut failed) = (false, 0);
+            let (mut said, mut unseen_looks) = (false, Unseen::default());
             for look in asked {
                 let began = Instant::now();
-                match see(from, &look, &stops) {
+                let saw = see(from, &look, &stops);
+                nothing.store(saw.is_err(), Ordering::Relaxed);
+                match saw {
                     Ok(Some((all, waited))) => {
                         if !std::mem::replace(&mut said, true) {
                             log_info!("worn avatar: its light is of what is round the person, a look takes {ms} ms on a thread of its own, {waited} of them waiting for SteamVR to draw it", ms = began.elapsed().as_millis(), waited = waited.as_millis()); // i18n: not shown (the log)
                         }
-                        failed = 0;
+                        unseen_looks = Unseen::default();
                         if seen.send(all).is_err() {
                             return;
                         }
                     }
                     Ok(None) => {}
-                    Err(e) => {
-                        failed += 1;
-                        // (Right after its start SteamVR may have no picture yet: that is over by the next look.)
-                        if failed == UNSEEN_LOOKS {
-                            log_warn!("worn avatar: what is round the person cannot be seen: {e}", e = unseen(&e)); // i18n: not shown (the log)
-                        }
-                    }
+                    Err(e) => match unseen_looks.another(orbiters_openvr::compositor::has_none_now(&e), Instant::now()) {
+                        Say::Nothing => {}
+                        Say::NoneNow => log_info!("worn avatar: SteamVR has no picture of what is round the person now: it keeps its light, and looks again"), // i18n: not shown (the log)
+                        Say::Fault => log_warn!("worn avatar: what is round the person cannot be seen: {e}", e = unseen(&e)), // i18n: not shown (the log)
+                    },
                 }
             }
         })?;
-        Ok(Self { asks: Some(asks), looks, stop, thread: Some(thread), last: None })
+        Ok(Self { asks: Some(asks), looks, none, stop, thread: Some(thread), last: None })
     }
 
     /// Now is the time for a look. `new`: they look where nobody saw anything yet.
     pub fn due(&self, new: bool, now: Instant) -> bool {
-        self.last.is_none_or(|l| now.saturating_duration_since(l) >= if new { SOON } else { AGAIN })
+        self.last.is_none_or(|l| now.saturating_duration_since(l) >= after(new, self.none.load(Ordering::Relaxed)))
     }
 
     pub fn look(&mut self, look: Look, now: Instant) {
@@ -187,6 +234,28 @@ mod tests {
         use orbiters_core::app_log::Plain;
         let told = orbiters_core::app_log::redacted(&unseen("GetMirrorTextureD3D11: compositor error 102").plain()); // i18n: not shown (a test)
         assert_eq!(told, "GetMirrorTexture 102");
+    }
+
+    /// 60595: SteamVR had no picture of the eye for a moment, and three looks within seconds were a report.
+    #[test]
+    fn a_moment_without_a_picture_is_no_fault_and_a_long_one_is() {
+        use orbiters_openvr::compositor::has_none_now;
+        let words = |code| format!("GetMirrorTextureD3D11: compositor error {code}"); // i18n: not shown (a test)
+        assert!(has_none_now(&words(102)));
+        assert!(!has_none_now(&words(1)) && !has_none_now(&words(1020)) && !has_none_now("Map: 102")); // i18n: not shown (a test)
+        let begun = Instant::now();
+        let at = |s| begun + Duration::from_secs(s);
+        let mut none = Unseen::default();
+        assert_eq!(none.another(true, at(0)), Say::NoneNow);
+        for s in [10, 20, 30, 110] {
+            assert_eq!(none.another(true, at(s)), Say::Nothing, "{s}");
+        }
+        assert_eq!(none.another(true, at(120)), Say::Fault, "it does not come back");
+        assert_eq!(none.another(true, at(300)), Say::Nothing, "said once");
+        // Anything else is a fault as before.
+        let mut wrong = Unseen::default();
+        assert_eq!([0, 2, 4, 6].map(|s| wrong.another(false, at(s))), [Say::Nothing, Say::Nothing, Say::Fault, Say::Nothing]);
+        assert!(after(true, true) > after(true, false) && after(false, true) < after(false, false));
     }
 
     #[test]

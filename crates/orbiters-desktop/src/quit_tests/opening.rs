@@ -198,33 +198,31 @@ fn a_window_minimized_before_its_first_frame_is_brought_back() {
     assert!(!log(&run).contains("did not come up"), "{}", log(&run));
 }
 
-/// Found here, in no report: the process of the window that was ended is there for seconds more (a graphics driver lets go of it), was taken
-/// for the second window, and no other one started. A debugger that holds its last event keeps it there.
-#[test]
-#[ignore = "runs the built programs on an idle computer: see the module's note"]
-fn another_window_opens_though_the_process_of_the_first_is_not_gone() {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use windows::Win32::Foundation::DBG_CONTINUE;
-    use windows::Win32::System::Diagnostics::Debug::{ContinueDebugEvent, DebugActiveProcess, DebugSetProcessKillOnExit, WaitForDebugEvent, DEBUG_EVENT, EXIT_PROCESS_DEBUG_EVENT};
-    let run = started();
-    word(&run, "silent");
-    run.ask("--show");
-    assert!(until(Duration::from_secs(30), || !run.root.join("window-word").exists()), "it starts");
-    let old = window(&run).unwrap();
-    let (held, over) = (std::sync::Arc::new(AtomicBool::new(false)), std::sync::Arc::new(AtomicBool::new(false)));
-    let holds = {
-        let (held, over) = (held.clone(), over.clone());
-        std::thread::spawn(move || {
+/// Keeps the process `pid` from being gone once it ended, as a graphics driver does for seconds: its debugger holds its last event.
+struct Holds {
+    held: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Holds {
+    fn the(pid: u32) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows::Win32::Foundation::DBG_CONTINUE;
+        use windows::Win32::System::Diagnostics::Debug::{ContinueDebugEvent, DebugActiveProcess, DebugSetProcessKillOnExit, WaitForDebugEvent, DEBUG_EVENT, EXIT_PROCESS_DEBUG_EVENT};
+        let (held, over) = (std::sync::Arc::new(AtomicBool::new(false)), std::sync::Arc::new(AtomicBool::new(false)));
+        let (holds, lets_go) = (held.clone(), over.clone());
+        let thread = std::thread::spawn(move || {
             // SAFETY: the debugger of a process this test's app started; every event is answered on the thread that asked for it.
             unsafe {
-                DebugActiveProcess(old).unwrap();
+                DebugActiveProcess(pid).unwrap();
                 let _ = DebugSetProcessKillOnExit(false);
                 let mut event = DEBUG_EVENT::default();
                 while WaitForDebugEvent(&mut event, 60_000).is_ok() {
                     let last = event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT;
                     if last {
-                        held.store(true, Ordering::Release);
-                        while !over.load(Ordering::Acquire) {
+                        holds.store(true, Ordering::Release);
+                        while !lets_go.load(Ordering::Acquire) {
                             std::thread::sleep(Duration::from_millis(50));
                         }
                     }
@@ -234,15 +232,67 @@ fn another_window_opens_though_the_process_of_the_first_is_not_gone() {
                     }
                 }
             }
-        })
-    };
+        });
+        Self { held, over, thread: Some(thread) }
+    }
+
+    /// It ended, and is still there.
+    fn has_it(&self) -> bool {
+        self.held.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl Drop for Holds {
+    fn drop(&mut self) {
+        self.over.store(true, std::sync::atomic::Ordering::Release);
+        let _ = self.thread.take().map(std::thread::JoinHandle::join);
+    }
+}
+
+/// Found here, in no report: the process of the window that was ended is there for seconds more (a graphics driver lets go of it), was taken
+/// for the second window, and no other one started.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn another_window_opens_though_the_process_of_the_first_is_not_gone() {
+    let run = started();
+    word(&run, "silent");
+    run.ask("--show");
+    assert!(until(Duration::from_secs(30), || !run.root.join("window-word").exists()), "it starts");
+    let old = window(&run).unwrap();
+    let holds = Holds::the(old);
     let new = || window_other_than(&run, old).is_some_and(|pid| hwnd(pid).is_some());
     let came = until(Duration::from_secs(75), new);
-    let was_held = held.load(Ordering::Acquire);
-    over.store(true, Ordering::Release);
-    let _ = holds.join();
-    assert!(was_held, "the first one's process was still there (precondition)");
+    assert!(holds.has_it(), "the first one's process was still there (precondition)");
+    drop(holds);
     assert!(came, "no other window: {:?}\n{}", tree(run.service.id()), log(&run));
+}
+
+/// 60607: the window was closed, and Windows had yet to let go of its process, so that its link to the service was there. The app opened again
+/// asked it for 20 s whether it was up; nothing answered, and a report was sent. Now another one opens at once, as the settings choose.
+#[test]
+#[ignore = "runs the built programs on an idle computer: see the module's note"]
+fn a_window_closed_and_opened_again_does_not_wait_for_the_first_to_be_gone() {
+    let run = started();
+    let old = opened(&run);
+    let drawn = |pid: u32| tree(run.service.id()).remove(&pid).unwrap_or_default();
+    let gpu = |line: String| line.split("--gpu ").nth(1).and_then(|l| l.split(' ').next()).map(str::to_string);
+    let chosen = gpu(drawn(old));
+    let holds = Holds::the(old);
+    // SAFETY: posted to a window of the process this test started.
+    unsafe { PostMessageW(hwnd(old), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
+    assert!(until(Duration::from_secs(20), || holds.has_it()), "it closes, and is not gone");
+    let asked = Instant::now();
+    run.ask("--show");
+    let new = || window_other_than(&run, old).filter(|pid| hwnd(*pid).is_some());
+    let came = until(Duration::from_secs(40), || new().is_some());
+    let took = asked.elapsed();
+    let other = new().map(drawn);
+    drop(holds);
+    assert!(came, "no other window: {:?}\n{}", tree(run.service.id()), log(&run));
+    eprintln!("another window {took:?} after the app was opened again");
+    assert!(took < Duration::from_secs(12), "{took:?}: {}", log(&run));
+    assert_eq!(other.and_then(gpu), chosen);
+    assert!(!log(&run).contains("did not come up"), "{}", log(&run));
 }
 
 fn window_other_than(run: &Run, old: u32) -> Option<u32> {

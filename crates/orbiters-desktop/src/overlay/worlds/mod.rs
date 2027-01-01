@@ -1695,7 +1695,7 @@ fn keep_an_eye_frame(steamvr: &vr::Client, n: u32) {
         self.pane_triggers_were = self.small_triggers;
         if wanted.is_some() && self.pane.is_none() {
             self.pane = small_pane::SmallPane::new(overlay, &self.key)
-                .map_err(|e| if super::slots::all_taken(&e) { orbiters_core::log_info!("{e:#}", e = e) } else { log_warn!("{e:#}", e = e) })
+                .map_err(|e| if !super::slots::is_full(&e) { log_warn!("{e:#}", e = e) })
                 .ok();
         }
         // Not pressed while SteamVR shows an older picture of it: asked of the picture the person saw, before it changes for the let-go.

@@ -51,6 +51,15 @@ pub fn all_taken(e: &anyhow::Error) -> bool {
     orbiters_core::app_log::fault_of(e).and_then(|f| f.code) == Some(i64::from(LIMIT_EXCEEDED))
 }
 
+/// The same, with a line of the log that says how many of them are ours. What else `e` is, the caller says.
+pub fn is_full(e: &anyhow::Error) -> bool {
+    let full = all_taken(e);
+    if full {
+        orbiters_core::log_info!("SteamVR has no room for another overlay, {held} of its 128 are ours: {e:#}", held = vr::overlays_held(), e = e); // i18n: not shown (the log)
+    }
+    full
+}
+
 /// `key`'s overlay, made. One this process left under that key is let go first and made anew; one of another process's is not
 /// touched (SteamVR does not let it go), and its `KEY_IN_USE` is the answer.
 pub fn create(slots: &dyn Slots, key: &str, name: &str) -> Result<vr::OverlayHandle, i32> {
@@ -217,6 +226,16 @@ mod tests {
         }
         assert_eq!(create_all(&us, &keys(12), "x").map(|h| h.len()), Ok(12));
         assert_eq!(world.borrow().free(), 0);
+    }
+
+    /// What the avatar's, the fireworks' and the panels' refusals look like: a full SteamVR is told from a fault, with more said round it too.
+    #[test]
+    fn a_full_steamvr_is_told_from_a_fault() {
+        let fault = |code: i32| orbiters_core::app_log::fault("SteamVR overlay error", Some(i64::from(code)), "SteamVR overlay error");
+        for full in [failed("the computer screen: SteamVR overlay error", LIMIT_EXCEEDED), fault(LIMIT_EXCEEDED), fault(LIMIT_EXCEEDED).context("the avatar")] {
+            assert!(is_full(&full), "{full:#}");
+        }
+        assert!(!is_full(&fault(KEY_IN_USE)) && !is_full(&anyhow::anyhow!("something else")));
     }
 
     /// The app was started again while its old process was not gone yet (2026-12-30): the watch and the panels round VRChat's menus were refused

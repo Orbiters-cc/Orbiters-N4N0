@@ -1097,8 +1097,10 @@ mod tests {
         assert_eq!(with(740), [admin.says("one")]);
         assert_eq!(why_not(Path::new("Z:/nowhere/gone.exe"), &std::io::Error::from_raw_os_error(740)), Why::Gone);
         assert!(Why::AsAdmin.is_no_failure() && Why::Gone.is_no_failure() && !Why::NotRunning.is_no_failure() && !Why::NotListed.is_no_failure());
-        let said = Said { steamvr: Some(109), own: Some(std::io::Error::from_raw_os_error(5)) };
-        assert_eq!(said.to_string(), "SteamVR: error 109; its own program: PermissionDenied (os 5)");
+        // (Access denied: each system has its own number for it.)
+        let denied = if cfg!(windows) { 5 } else { 13 };
+        let said = Said { steamvr: Some(109), own: Some(std::io::Error::from_raw_os_error(denied)) };
+        assert_eq!(said.to_string(), format!("SteamVR: error 109; its own program: PermissionDenied (os {denied})"));
         assert_eq!(Said::default().to_string(), "SteamVR does not list it");
     }
 

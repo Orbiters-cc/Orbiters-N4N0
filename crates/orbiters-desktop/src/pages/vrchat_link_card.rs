@@ -134,15 +134,16 @@ fn on_home_id() -> Id {
 }
 
 /// Home's section: the question while there is one, then what Yes came to (until the account played changes). It has its place in the page,
-/// under Play, and the page makes room for it: floating over Home it covered Play in Desktop in a small window (batch 1331).
-pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
+/// under Play, and the page makes room for it: floating over Home it covered Play in Desktop in a small window (batch 1331). Answers
+/// whether there was something to draw.
+pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) -> bool {
     let status = cx.snap.vrchat_link.clone();
     if let Some(offer) = &status.offer {
         question(ui, cx, index, &status, offer);
-        return;
+        return true;
     }
     // (That another Orbiters account holds it is said, and reported, in Settings alone: the owner, 2026-12-31.)
-    let Some(outcome) = status.said.as_ref().filter(|s| !matches!(s, Said::Unlinked { .. } | Said::Elsewhere { .. })).map(said) else { return };
+    let Some(outcome) = status.said.as_ref().filter(|s| !matches!(s, Said::Unlinked { .. } | Said::Elsewhere { .. })).map(said) else { return false };
     let w = ui.available_width();
     let text_w = (w - 64.0 - 24.0).max(160.0);
     let measured = ui.painter().layout_job(Txt::new(&outcome, 12.5).line_height(17.5).job(text_w)).size().y;
@@ -155,6 +156,7 @@ pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
     p.rect_filled(chip, theme::radius(10.0), theme::alpha(theme::accent(), 0.14));
     widgets::icon(&p, chip.center(), icons::LINK_SIMPLE, 15.0, theme::accent());
     words(&p, pos2(chip.right() + 14.0, rect.top() + 22.0), &outcome, 12.5, theme::fg_2(), text_w);
+    true
 }
 
 /// The question in one row: the account's picture, the words, the answers at the right, or under the words where the page is too narrow for

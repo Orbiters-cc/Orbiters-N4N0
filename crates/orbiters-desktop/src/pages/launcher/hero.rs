@@ -34,13 +34,28 @@ fn invite(state: &State) -> Option<Invite> {
 /// Home's Play part as block `index`; nothing while there is nothing to play. The Play buttons stay whatever runs, with the
 /// profile choice; an invite's card follows them, then, on a Mac, what there is to say of its engine.
 pub fn hero(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
+    hero_of(ui, cx, state, index, &mut false);
+}
+
+/// The same with the question to link the VRChat account right under the Play buttons, over the rows of their choices: in the smallest
+/// window those end at its foot, and the question under them was out of sight (batch 1332). Without the buttons it comes last.
+pub fn hero_asking(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) {
+    let mut asks = true;
+    hero_of(ui, cx, state, index, &mut asks);
+    if asks {
+        super::super::vrchat_link_card::card(ui, cx, index + 1);
+    }
+}
+
+/// `asks`: the question is still to be drawn.
+fn hero_of(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, asks: &mut bool) {
     if !VR_HERE {
         super::mac_vr::turn(ui, cx, state);
     }
     if !state.shown() {
         return;
     }
-    let (play, mut index) = hero_profiles(ui, cx, state, index);
+    let (play, mut index) = hero_profiles(ui, cx, state, index, asks);
     // A private place on its way to the VRChat started without it, or why it was not delivered: nothing of another account's.
     if let Some(on_its_way) = state.data.joining.clone().filter(|_| !state.stale()) {
         super::super::block(ui, cx, index, LINE_H, |ui, rect| joining(ui, cx, state, rect, &on_its_way));
@@ -478,7 +493,7 @@ fn one_at_a_time(game: &Game) -> Option<&'static str> {
 }
 
 /// The Play buttons and the profile choice, as blocks from `index`: what Play can do, and the next block's index.
-fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (PlayState, usize) {
+fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize, asks: &mut bool) -> (PlayState, usize) {
     let offered = states::profiles(&state.data, state.added_profile);
     let next = states::next_here(&offered, state.chosen_profile);
     let play = making(state, states::play_here(&state.data, &offered, next));
@@ -544,10 +559,8 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
     }
     let tools_h = super::vr_start::height(ui, cx, ui.available_width());
     let headset = super::vr_start::favourite_name(&super::vr_start::read(ui.ctx(), cx), &cx.snap.settings.vr_start);
-    let height = PLAY_H + tools_h + CHOICE_TOP + chips_h.max(CHIP_H) + hint_h;
-    super::super::block(ui, cx, index, height, |ui, rect| {
-        let clock = anim::time(ui.ctx());
-        let row = Rect::from_min_size(rect.min, vec2(rect.width(), PLAY_H));
+    let clock = anim::time(ui.ctx());
+    super::super::block(ui, cx, index, PLAY_H, |ui, row| {
         let gap = 12.0;
         let w = (row.width() - gap) * 0.5;
         let vr = Rect::from_min_size(row.min, vec2(w, row.height()));
@@ -586,11 +599,21 @@ fn hero_profiles(ui: &mut Ui, cx: &mut Cx, state: &mut State, index: usize) -> (
                 }
             }
         }
+    });
+    // (What follows the buttons has its own room over it, in place of the page's.)
+    let between = ui.spacing().item_spacing.y;
+    ui.add_space(-between);
+    if std::mem::take(asks) {
+        ui.add_space(CHOICE_TOP);
+        let drawn = super::super::vrchat_link_card::card(ui, cx, index + 1);
+        ui.add_space(if drawn { -between } else { -CHOICE_TOP });
+    }
+    super::super::block(ui, cx, index, tools_h + CHOICE_TOP + chips_h.max(CHIP_H) + hint_h, |ui, rect| {
         if tools_h > 0.0 {
-            super::vr_start::row(ui, cx, Rect::from_min_size(pos2(rect.left(), row.bottom()), vec2(rect.width(), tools_h)));
+            super::vr_start::row(ui, cx, Rect::from_min_size(rect.min, vec2(rect.width(), tools_h)));
         }
         // The profile choice.
-        let top = row.bottom() + tools_h + CHOICE_TOP;
+        let top = rect.top() + tools_h + CHOICE_TOP;
         widgets::text(ui.painter(), pos2(rect.left() + 2.0, top + CHIP_H * 0.5), Align2::LEFT_CENTER, &caption);
         let x0 = rect.left() + caption_w;
         for (i, at) in places.iter().enumerate() {

@@ -690,4 +690,10 @@ fn the_shapes_of_a_tracked_face_are_kept_by_their_own_names() {
     let used: std::collections::HashSet<_> = faces.used().collect();
     assert!([(0, 0), (0, 1), (0, 3), (0, 4)].iter().all(|s| used.contains(s)) && !used.contains(&(0, 2)));
     assert!(!faces.by_itself().used().any(|s| s == (0, 0)), "Home moves no jaw forward");
+    // Its face's file gone wrong, then gone: the log can say which (60669).
+    fs::write(dir.join("Tri.asset"), "%YAML 1.1\n").unwrap();
+    let why = |s: &_| load(s, &Limits::default()).err().and_then(|e| e.downcast_ref::<&'static str>().copied());
+    assert_eq!(why(&s), Some("Could not read the avatar's face mesh: its mesh file was not understood"));
+    fs::remove_file(dir.join("Tri.asset.meta")).unwrap();
+    assert_eq!(why(&s), Some("Could not read the avatar's face mesh: its file is not in the project"));
 }

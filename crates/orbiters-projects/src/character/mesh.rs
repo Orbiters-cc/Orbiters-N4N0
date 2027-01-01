@@ -162,7 +162,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
             Err(e) if scene::not_now(&e) => return Err(e),
             Err(e) => {
                 if k == id(d.get("VisemeSkinnedMesh")) || k == id(eye.get("eyelidsSkinnedMesh")) {
-                    return Err(e).context("Could not read the avatar's face mesh");
+                    return Err(e).context(no_face(loader, source));
                 }
                 loader.missing.push(format!("Mesh of {}: {e:#}", c.skeleton.names[o]));
                 unreadable.insert(k);
@@ -777,5 +777,25 @@ mod tests {
             m[0].shapes.pop().unwrap().offsets
         };
         assert_eq!(ears(vec![lift(2, 1.), lift(2, 1.)]), ears(vec![]));
+    }
+}
+
+/// Why the mesh its face is on could not be read, in words of the source alone: what the log can say (production 60669 said no more than that).
+fn no_face(loader: &Loader, source: &MeshSource) -> &'static str {
+    let guid = match source {
+        MeshSource::Model { guid, .. } => Some(guid.as_str()),
+        MeshSource::Asset(r) => r.guid.as_deref(),
+        MeshSource::None => return "Could not read the avatar's face mesh: none is set",
+    };
+    let Some(guid) = guid else { return "Could not read the avatar's face mesh: it is saved in the scene" };
+    let Some(path) = loader.assets.path(guid) else { return "Could not read the avatar's face mesh: its file is not in the project" };
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        _ if !path.is_file() => "Could not read the avatar's face mesh: its file is gone",
+        "fbx" | "obj" => "Could not read the avatar's face mesh: its model file was not understood",
+        "asset" | "mesh" => "Could not read the avatar's face mesh: its mesh file was not understood",
+        "prefab" | "unity" => "Could not read the avatar's face mesh: it is saved in a prefab",
+        e if prefab::only_unity_reads(e) => "Could not read the avatar's face mesh: only Unity reads its file",
+        _ => "Could not read the avatar's face mesh: its file is of another kind",
     }
 }

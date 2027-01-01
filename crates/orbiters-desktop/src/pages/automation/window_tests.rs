@@ -70,6 +70,17 @@ impl Window {
         }
     }
 
+    /// It asks for no frame by itself once `what` stands; if it does, who asked is said.
+    fn stands(&mut self, what: &str) {
+        let rests = self.rests_for;
+        if rests < std::time::Duration::from_secs(1) {
+            // (Egui knows who asked for a frame in that frame.)
+            self.frame(Vec::new());
+            let who: Vec<_> = self.ctx.repaint_causes().iter().map(|c| format!("{}:{} {}", c.file, c.line, c.reason)).collect();
+            panic!("{what}: {rests:?}, asked for by {who:?}");
+        }
+    }
+
     pub fn key(&mut self, key: Key) {
         for pressed in [true, false] {
             self.frame(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }]);
@@ -213,20 +224,19 @@ fn how_a_try_went_comes_into_view() {
 /// Nothing moves once it stands: the empty page, the list, and the editor on a flow each ask for no frame.
 #[test]
 fn the_page_rests_once_it_stands() {
-    let second = std::time::Duration::from_secs(1);
     let (mut snap, me) = signed_in();
     let mut w = Window::new(snap.clone());
     w.settle();
-    assert!(w.rests_for >= second, "empty: {:?}", w.rests_for);
+    w.stands("empty");
     snap.automations.account = Some(me.clone());
     snap.automations.flows = vec![flow(1, &me), Flow { on: false, ..flow(2, &me) }];
     let mut w = Window::new(snap);
     w.settle();
-    assert!(w.rests_for >= second, "the list: {:?}", w.rests_for);
+    w.stands("the list");
     w.state.stage(Rect::from_center_size(egui::pos2(640.0, 300.0), vec2(600.0, 72.0)), Some(flow(2, &me)));
     w.settle();
     w.settle();
-    assert!(w.rests_for >= second, "the editor: {:?}", w.rests_for);
+    w.stands("the editor");
 }
 
 /// Deleted by key: the keyboard is on its Undo, which puts the same one back; left alone it goes by itself, and takes no press then.
@@ -267,7 +277,7 @@ fn what_was_deleted_can_be_undone_for_a_while() {
     }
     assert!(w.state.gone.is_none());
     assert!(w.said().is_empty());
-    assert!(w.rests_for >= std::time::Duration::from_secs(1), "{:?}", w.rests_for);
+    w.stands("the page");
 }
 
 /// "And if" is "Or if" a press later, and "Otherwise" asks what to do: by key, kept with Save as every change of a flow there already is.

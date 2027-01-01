@@ -67,6 +67,13 @@ fn app(w: &World, token: &str, account: &str, friends: &[&str], keys: &Scratch) 
 
 /// One app: a controller playing `account` with `friends`, signed in to the test's Orbiters with `token`, its key in `keys`.
 fn app_asked(w: &World, token: &str, account: &str, friends: &[&str], keys: &Scratch, yes: bool) -> Shared {
+    let ctl = app_by_hand(w, token, account, friends, keys, yes);
+    ctl.start_social_messages();
+    ctl
+}
+
+/// The same without its messages' thread: its turns are the test's ([`Controller::messages_tick`]).
+fn app_by_hand(w: &World, token: &str, account: &str, friends: &[&str], keys: &Scratch, yes: bool) -> Shared {
     let ctl = Controller::new(Settings::default());
     let list: Vec<orbiters_core::launcher::Friend> = friends.iter().map(|id| orbiters_core::launcher::Friend { id: id.to_string(), name: format!("Friend {}", &id[4..8]), ..Default::default() }).collect();
     let account = account.to_string();
@@ -80,7 +87,6 @@ fn app_asked(w: &World, token: &str, account: &str, friends: &[&str], keys: &Scr
     });
     ctl.messages_for_tests(w.api.clone(), token, keys.0.clone());
     ctl.update(|s| s.settings.consent.friends = yes);
-    ctl.start_social_messages();
     ctl
 }
 
@@ -287,7 +293,10 @@ fn every_message_on_its_way_ends_sent_or_not_sent_with_why() {
     fake.lock().unwrap().closed = true;
     a.messages_ask_gate_now();
     write(&a, &b_id, "Queued as it shuts");
-    until("not sent: off", 10, || pending_of(&a) == vec![("Queued as it shuts".to_string(), Some(orbiters_i18n::tr("Orbiters messages are off right now.").to_string()))]);
+    until("not sent, as it is off", 30, || pending_of(&a).iter().all(|(_, why)| why.is_some()));
+    assert_eq!(pending_of(&a), [("Queued as it shuts".to_string(), Some(orbiters_i18n::tr("Orbiters messages are off right now.").to_string()))]);
+    // (What that turn had begun is over.)
+    turns(&a, 1, || ());
     let before = (asked(&w, wren, "PUT /n4n0/messages/device"), asked(&w, wren, "GET /n4n0/messages/inbox"), asked(&w, wren, "GET /n4n0/messages/events"), asked(&w, wren, "POST /n4n0/messages"));
     // Written while it is shut: kept at once, not sent.
     write(&a, &b_id, "Written while shut");
@@ -312,6 +321,49 @@ fn every_message_on_its_way_ends_sent_or_not_sent_with_why() {
         stop(ctl);
     }
     forget_logs(&w.ids);
+}
+
+/// Messages are turned off on Orbiters while this app is in the middle of a turn, past its question whether they are on: what was on its way
+/// says that they are off, not that Orbiters could not be reached (its report refused) or did not take it (the message itself).
+#[test]
+fn a_message_that_meets_the_gate_as_it_shuts_says_they_are_off() {
+    for at in ["PUT /n4n0/messages/device", "POST /n4n0/messages"] {
+        let w = world(false);
+        let fake = w.fake.clone().unwrap();
+        let [a_id, b_id, _] = w.ids.clone();
+        forget_logs(&w.ids);
+        let (a_keys, b_keys) = (Scratch::new("a"), Scratch::new("b"));
+        let a = app_by_hand(&w, &w.tokens[0], &a_id, &[&b_id], &a_keys, true);
+        let b = app_by_hand(&w, &w.tokens[1], &b_id, &[&a_id], &b_keys, true);
+        // (Each goes alone first, then with its friends; then they know of each other.)
+        for _ in 0..3 {
+            for ctl in [&a, &b] {
+                ctl.messages_due_now();
+                ctl.messages_tick();
+            }
+        }
+        assert!(a.view().social.orbiters.reachable.contains(&b_id));
+        fake.lock().unwrap().shuts_at = Some(at);
+        a.messages_due_now();
+        write(&a, &b_id, "As it shuts");
+        assert_eq!(pending_of(&a), [("As it shuts".to_string(), None)], "on its way");
+        a.messages_tick();
+        assert_eq!(pending_of(&a), [("As it shuts".to_string(), Some(orbiters_i18n::tr("Orbiters messages are off right now.").to_string()))], "{at}");
+        assert!(!a.view().social.orbiters.open, "{at}");
+        // On again: Retry sends it.
+        (fake.lock().unwrap().shuts_at, fake.lock().unwrap().closed) = (None, false);
+        a.messages_ask_gate_now();
+        a.messages_due_now();
+        a.messages_tick();
+        a.social_command(Command::Retry { op: a.view().social.orbiters.pending[0].op.clone() });
+        a.messages_due_now();
+        a.messages_tick();
+        assert!(pending_of(&a).is_empty() && !fake.lock().unwrap().mail.is_empty(), "{at}");
+        for ctl in [&a, &b] {
+            ctl.quitting.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        forget_logs(&w.ids);
+    }
 }
 
 /// Review 1204 #8: the member switches to another VRChat account while Orbiters fails: its report is tried again after

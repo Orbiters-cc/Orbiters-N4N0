@@ -562,7 +562,7 @@ pub(crate) fn panic_consent() -> Option<u128> {
 /// nothing). It is written only while that very consent holds, under the queue's lock if it is free at once
 /// ([`spool::write_crash_under`]); the trail only if its lines were kept under that consent. `static_message`: the payload when
 /// it is a text of the source. One raised while reporting is not reported.
-pub(crate) fn panicked(consent: Option<u128>, thread: &str, message: Option<&str>, location: &str, backtrace: &str) {
+pub(crate) fn panicked(consent: Option<u128>, thread: &str, message: Option<&str>, location: &str, places: &str, backtrace: &str) {
     if quiet() {
         return;
     }
@@ -583,7 +583,7 @@ pub(crate) fn panicked(consent: Option<u128>, thread: &str, message: Option<&str
             thread: keep(thread, 64),
             place: crate::app_log::source_file(location),
             message: message.map_or_else(|| PANIC_TEXT_WITHHELD.to_string(), |m| keep(m, 500)),
-            frames: frames(backtrace),
+            frames: format!("{places}{}", frames(backtrace)),
             trail,
             generation: consent,
         };
@@ -592,6 +592,24 @@ pub(crate) fn panicked(consent: Option<u128>, thread: &str, message: Option<&str
         }
     }));
     QUIET.with(|q| q.set(false));
+}
+
+/// Where the program was at a panic, as numbers from its start: a member's computer has no symbols, and every frame of a backtrace there is
+/// `<unknown>` (production 60535), while that version's own turn these into names. Nothing where there are none.
+pub(crate) fn places() -> String {
+    #[cfg(windows)]
+    return said_places(&big_blocks::callers());
+    #[cfg(not(windows))]
+    String::new()
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn said_places(callers: &[usize]) -> String {
+    if callers.is_empty() {
+        return String::new();
+    }
+    let places: Vec<String> = callers.iter().map(|c| format!("{c:x}")).collect();
+    format!("the program's own places: {}\n", places.join(" ")) // i18n: not shown (a report)
 }
 
 /// A backtrace's frames, each its function and its file from its crate on (`orbiters-desktop/src/x.rs:12:5`,
@@ -1110,6 +1128,8 @@ mod unseen;
 mod crash_log;
 #[cfg(target_os = "macos")]
 mod mac_crash;
+#[cfg(windows)]
+pub use crash_log::Recorded;
 #[cfg(windows)]
 pub mod witness;
 

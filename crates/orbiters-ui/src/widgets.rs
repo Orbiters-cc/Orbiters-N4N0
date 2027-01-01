@@ -1481,12 +1481,27 @@ pub fn slider_for(
     value_width: f32,
     format: impl Fn(f32) -> String,
 ) -> bool {
+    slider_in(ui, id_salt, value, range, step, SLIDER_BAR - 12.0, value_width, format)
+}
+
+/// The same with a bar of this length.
+#[allow(clippy::too_many_arguments)]
+pub fn slider_in(
+    ui: &mut Ui,
+    id_salt: impl egui::AsIdSalt,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f32,
+    bar_width: f32,
+    value_width: f32,
+    format: impl Fn(f32) -> String,
+) -> bool {
     mark_control(&salt_key(&id_salt), "slider", Rect::NOTHING);
     let id = ui.scope_id().with(id_salt);
     let (min, max) = (*range.start(), *range.end());
     let (rect, _) = ui.allocate_exact_size(vec2(SLIDER_BAR + value_width, 28.0), Sense::hover());
     set_last_mark(rect);
-    let track_rect = Rect::from_min_size(rect.min, vec2(192.0, 28.0));
+    let track_rect = Rect::from_min_size(rect.min, vec2(bar_width, 28.0));
     let resp = ui.interact(track_rect, id, Sense::click_and_drag());
     if resp.drag_stopped() || (resp.clicked() && !resp.dragged()) {
         note_field_press();

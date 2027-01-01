@@ -5,6 +5,7 @@ pub use crate::scene::Limits;
 pub use cache::Keep;
 pub use game::Wearing;
 pub use orbiters_character::parts::Part;
+pub use shapes::{shapes, Set, Settable, Shapes};
 mod bc7;
 mod cache;
 mod components;
@@ -25,6 +26,7 @@ pub(crate) mod paint;
 mod pictures;
 mod quick;
 mod rig;
+mod shapes;
 pub(crate) mod rims;
 mod shop;
 mod soft;
@@ -97,7 +99,7 @@ pub fn load(source: &Source, limits: &Limits) -> Result<Arc<Character>> {
 
 /// The same as it is worn, kept as it was read.
 pub fn load_as(source: &Source, wearing: &Wearing, limits: &Limits) -> Result<Loaded> {
-    let mut loaded = read(source, wearing, &hurried(limits), None)?;
+    let mut loaded = read(source, wearing, &hurried(limits), None, None)?;
     if let Some(Err(e)) = loaded.keep.take().map(Keep::write) {
         Arc::make_mut(&mut loaded.character).left_out.push(format!("Could not cache this avatar: {e}"));
     }
@@ -121,7 +123,7 @@ pub fn prepare(source: &Source, wearing: &Wearing, limits: &Limits) -> Result<bo
         return Ok(false);
     }
     let limits = Limits { background: true, threads: 2, ..limits.clone() };
-    if let Some(keep) = read(source, wearing, &limits, None)?.keep {
+    if let Some(keep) = read(source, wearing, &limits, None, None)?.keep {
         keep.write()?;
     }
     Ok(true)
@@ -130,16 +132,17 @@ pub fn prepare(source: &Source, wearing: &Wearing, limits: &Limits) -> Result<bo
 /// The same, with the writing left to the caller: someone waits for the character. `first` is given what can be shown before that
 /// ([`Sooner`]), once at the most.
 pub fn load_first(source: &Source, wearing: &Wearing, limits: &Limits, first: First) -> Result<Loaded> {
-    read(source, wearing, &hurried(limits), Some(first))
+    read(source, wearing, &hurried(limits), Some(first), None)
 }
 
 fn hurried(limits: &Limits) -> Limits {
     Limits { background: true, threads: threads(), ..limits.clone() }
 }
 
-fn read(source: &Source, wearing: &Wearing, limits: &Limits, mut first: Option<First>) -> Result<Loaded> {
+/// `sliders`: only what somebody can set of it is read, all of it from the project, and nothing is kept.
+fn read(source: &Source, wearing: &Wearing, limits: &Limits, mut first: Option<First>, mut sliders: Option<&mut Shapes>) -> Result<Loaded> {
     limits.check("reading the avatar")?;
-    if let Some((character, files, parts)) = cache::read(source, wearing, limits) {
+    if let Some((character, files, parts)) = sliders.is_none().then(|| cache::read(source, wearing, limits)).flatten() {
         limits.check("reading cached avatar")?;
         return Ok(Loaded { character: Arc::new(character), parts, files, keep: None });
     }
@@ -153,7 +156,7 @@ fn read(source: &Source, wearing: &Wearing, limits: &Limits, mut first: Option<F
     limits.lower_priority();
     limits.check("reading avatar files")?;
     // It was kept, and something of it changed: what did not is used again.
-    let mut parts = cache::Parts::before(source, wearing, limits);
+    let mut parts = if sliders.is_some() { cache::Parts::default() } else { cache::Parts::before(source, wearing, limits) };
     let started = std::time::SystemTime::now();
     let imports = {
         let (project, limits) = (source.project.clone(), limits.clone());
@@ -212,7 +215,11 @@ fn read(source: &Source, wearing: &Wearing, limits: &Limits, mut first: Option<F
     rig::attach(&mut c, &mut rig, &mut components)?;
     components::read(&mut c, &rig, &components, &descriptor);
     t = after(t, "read: meshes and pictures");
-    let listed = mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader, &mut parts, &listed, first)?;
+    let listed = mesh::read(&mut c, &rig, &graph, &descriptor, &mut loader, &mut parts, &listed, &wearing.shapes, first, sliders.as_deref_mut())?;
+    if let Some(sliders) = sliders {
+        sliders.meshes = std::mem::take(&mut c.meshes);
+        return Ok(Loaded { character: Arc::new(c), parts: listed, files: None, keep: None });
+    }
     t = after(t, "read: checked");
     ensure!(
         !c.meshes.is_empty(),
@@ -320,3 +327,5 @@ mod parts_tests;
 mod quick_tests;
 #[cfg(test)]
 mod worn_tests;
+#[cfg(test)]
+mod shapes_tests;

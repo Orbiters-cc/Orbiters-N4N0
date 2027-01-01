@@ -114,6 +114,50 @@ pub struct Following {
     launcher_seen: bool,
     /// Since when the launcher is gone again.
     gone_for: Duration,
+    saw: Saw,
+}
+
+/// What was seen of a start that came to nothing, for the log: "launcher ended without VRChat" alone left open what had stopped it (production
+/// 60548, 60561).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Saw {
+    /// Its launcher was there for so long.
+    launcher: Duration,
+    /// The launcher's own log of this start: none, begun, or that it was let into VRChat.
+    log: Log,
+    /// A VRChat was there for a while.
+    vrchat: bool,
+    driver: Driver,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Log {
+    #[default]
+    None,
+    Begun,
+    Loaded,
+}
+
+impl std::fmt::Display for Saw {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let log = match self.log {
+            Log::None => "its log has nothing of this start", // i18n: not shown (the log)
+            Log::Begun => "its log has no end of this start", // i18n: not shown (the log)
+            Log::Loaded => "its log says it was let into VRChat", // i18n: not shown (the log)
+        };
+        let vrchat = if self.vrchat { "a VRChat was there and went" } else { "no VRChat was seen" }; // i18n: not shown (the log)
+        let driver = match self.driver {
+            Driver::Gone => "its driver is not loaded", // i18n: not shown (the log)
+            Driver::Loaded => "its driver is loaded", // i18n: not shown (the log)
+            Driver::Stuck => "its driver waits for a restart of the computer", // i18n: not shown (the log)
+        };
+        write!(f, "the launcher was there for {} s, {log}, {vrchat}, {driver}", self.launcher.as_secs()) // i18n: not shown (the log)
+    }
+}
+
+impl crate::app_log::Plain for Saw {
+    fn plain(&self) -> String {
+        self.to_string()
+    }
 }
 
 /// What a look says of the start.
@@ -130,10 +174,25 @@ impl Following {
         Self { asked, before, ..Default::default() }
     }
 
+    /// What the looks saw of it so far.
+    pub fn saw(&self) -> Saw {
+        self.saw
+    }
+
     /// The start after one more look, `since_last` after the one before.
     pub fn look(&mut self, look: &Look, since_last: Duration) -> Said {
         // Only this start's own: the log is made anew by each launcher (its clock gives whole seconds).
-        let finished = look.logged.as_ref().filter(|l| l.opened + 2 >= self.asked).and_then(|l| l.finished.clone());
+        let logged = look.logged.as_ref().filter(|l| l.opened + 2 >= self.asked);
+        let finished = logged.and_then(|l| l.finished.clone());
+        let here = look.vrchats.iter().any(|pid| !self.before.contains(pid));
+        self.saw.launcher += if look.launcher { since_last } else { Duration::ZERO };
+        self.saw.vrchat |= here;
+        self.saw.driver = look.driver;
+        match (&finished, logged) {
+            (Some((LOADED, _)), _) => self.saw.log = Log::Loaded,
+            (None, Some(_)) => self.saw.log = Log::Begun,
+            _ => {}
+        }
         match &finished {
             Some((code, words)) if *code != LOADED => {
                 return Said::Failed(Failure { kind: kind_of(words), code: look.title_code.or(Some(*code)), words: words.clone() });
@@ -144,7 +203,6 @@ impl Following {
         if let Some(code) = look.title_code.filter(|_| finished.is_none() && self.launcher_seen) {
             return Said::Failed(Failure { kind: if look.driver == Driver::Stuck { Kind::Restart } else { Kind::Refused }, code: Some(code), words: String::new() });
         }
-        let here = look.vrchats.iter().any(|pid| !self.before.contains(pid));
         if here && (finished.is_some() || !look.launcher) {
             return Said::Up;
         }
@@ -390,6 +448,32 @@ mod tests {
         assert_eq!(f.look(&Look { launcher: true, ..Default::default() }, ONE), Said::Wait);
         assert_eq!(f.look(&Look::default(), ONE), Said::Wait);
         assert!(matches!(f.look(&Look::default(), GONE_FOR), Said::Failed(Failure { kind: Kind::Closed, .. })));
+    }
+
+    /// Production 60548, 60561: a start whose launcher ended and that brought no VRChat says how far it came, each case its own.
+    #[test]
+    fn a_start_that_came_to_nothing_says_how_far_it_came() {
+        let logged = |end: Option<u32>| Some(Logged { opened: ASKED, finished: end.map(|c| (c, "ok".to_string())) });
+        let ended = |looks: &[Look]| {
+            let mut f = Following::new(ASKED, vec![7]);
+            let last = looks.iter().map(|l| f.look(l, Duration::from_secs(4))).last();
+            assert_eq!(last, Some(Said::Wait));
+            let left = Look { driver: looks.last().unwrap().driver, launcher: false, vrchats: vec![7], ..Default::default() };
+            assert!(matches!(f.look(&left, GONE_FOR), Said::Failed(Failure { kind: Kind::Closed, .. })));
+            f.saw().to_string()
+        };
+        let at_work = Look { launcher: true, vrchats: vec![7], ..Default::default() };
+        assert_eq!(ended(&[at_work.clone()]), "the launcher was there for 4 s, its log has nothing of this start, no VRChat was seen, its driver is not loaded");
+        let begun = Look { logged: logged(None), driver: Driver::Loaded, ..at_work.clone() };
+        assert_eq!(ended(&[at_work.clone(), begun.clone()]), "the launcher was there for 8 s, its log has no end of this start, no VRChat was seen, its driver is loaded");
+        let loaded = Look { logged: logged(Some(LOADED)), driver: Driver::Stuck, launcher: false, ..at_work.clone() };
+        assert_eq!(
+            ended(&[at_work.clone(), Look { vrchats: vec![7, 9], ..begun }, loaded]),
+            "the launcher was there for 8 s, its log says it was let into VRChat, a VRChat was there and went, its driver waits for a restart of the computer"
+        );
+        // The log of the start before is not this one's.
+        let older = Look { logged: Some(Logged { opened: ASKED - 60, finished: Some((LOADED, "ok".into())) }), ..at_work };
+        assert!(ended(&[older]).contains("its log has nothing of this start"));
     }
 
     #[test]

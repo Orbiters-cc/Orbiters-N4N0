@@ -192,7 +192,7 @@ impl Controller {
                     match following.look(&look, gap) {
                         Said::Wait => {}
                         Said::Up => return,
-                        Said::Failed(why) => return ctl.anticheat_failed(&machine, errand, &before, why, claim, again),
+                        Said::Failed(why) => return ctl.anticheat_failed(&machine, errand, &before, (why, following.saw()), claim, again),
                     }
                 }
             })
@@ -200,7 +200,7 @@ impl Controller {
     }
 
     /// The start did not happen: it is over (Play is free at once), said, and made once more where waiting is all it needs.
-    pub(in crate::controller) fn anticheat_failed(self: &Shared, machine: &Arc<dyn Machine>, errand: Errand, before: &[u32], mut why: Failure, claim: u64, again: bool) {
+    pub(in crate::controller) fn anticheat_failed(self: &Shared, machine: &Arc<dyn Machine>, errand: Errand, before: &[u32], (mut why, saw): (Failure, anticheat::Saw), claim: u64, again: bool) {
         // The VRChat it brought (none of those `before` it) was closed by "Quit everything": no failure to tell the person (60339). What Easy
         // Anti-Cheat itself says stopped it stays said.
         if why.kind == Kind::Closed && self.launcher.locked().eac.closed.iter().any(|pid| !before.contains(pid)) {
@@ -208,6 +208,8 @@ impl Controller {
         }
         if why.kind == Kind::Cancelled {
             orbiters_core::log_info!("VRChat did not start: cancelled by the person"); // i18n: not shown (the log)
+        } else if why.kind == Kind::Closed {
+            orbiters_core::log_warn!("VRChat did not start: {kind} ({saw})", kind = orbiters_core::app_log::Word(why.kind.word()), saw = saw); // i18n: not shown (the log)
         } else {
             orbiters_core::log_warn!("VRChat did not start: {kind} {code} {words}", kind = orbiters_core::app_log::Word(why.kind.word()), code = why.code.unwrap_or(0), words = orbiters_core::app_log::Word(orbiters_core::anticheat::known_words(&why.words))); // i18n: not shown (the log)
         }

@@ -309,7 +309,7 @@ fn is_for(request: &Request, answer: Option<&Answered>, name: &str, scene: &str)
 /// installations, its ledger (which keeps what a newer installation took out of the record), and the avatar as last built.
 /// Only once every avatar the person kept has it for certain: told by the ids of the saved scene, never by a name alone.
 fn on_the_avatars(built: &Path, project: &Path, request: &Request, answer: Option<&Answered>, jobs: &[Job]) -> Option<String> {
-    use crate::avatars::Holders;
+    use crate::avatars::{scene_guid, Holders};
     if answer.is_some_and(|a| a.unreadable) {
         return None;
     }
@@ -337,7 +337,7 @@ fn on_the_avatars(built: &Path, project: &Path, request: &Request, answer: Optio
         let here: Vec<_> = scene_guid(project, scene).map(|guid| done.iter().filter(|(_, avatar, _)| avatar.split('-').nth(2) == Some(&guid)).collect()).unwrap_or_default();
         let built = || crate::gallery_updates::built_since(built, project, &request.avatar.id, scene, item, since).filter(|v| places.len() == 1 && enough(v));
         let built = if here.is_empty() { Some(built()?) } else { None };
-        let holders = holders(&project.join(scene))?;
+        let holders = Holders::of(&project.join(scene))?;
         let its = match place.key.as_deref() {
             Some(key) => holders.keyed(key),
             None => holders.upload(&request.avatar.id),
@@ -349,29 +349,7 @@ fn on_the_avatars(built: &Path, project: &Path, request: &Request, answer: Optio
         };
         version.get_or_insert(found);
     }
-    return version;
-
-    fn scene_guid(project: &Path, scene: &str) -> Option<String> {
-        let meta = std::fs::read_to_string(project.join(format!("{scene}.meta"))).ok()?;
-        Some(meta.lines().find_map(|l| l.strip_prefix("guid: "))?.trim().to_owned())
-    }
-    /// A scene's holders, read again only once it was saved (this is asked every second, and a scene may weigh a gigabyte).
-    fn holders(scene: &Path) -> Option<std::sync::Arc<Holders>> {
-        use orbiters_core::locks::Locked;
-        type Read = (std::path::PathBuf, std::time::SystemTime, u64, Option<std::sync::Arc<Holders>>);
-        static LAST: std::sync::Mutex<Vec<Read>> = std::sync::Mutex::new(Vec::new());
-        let now = std::fs::metadata(scene).ok()?;
-        let (modified, len) = (now.modified().ok()?, now.len());
-        if let Some(read) = LAST.locked().iter().find(|r| r.0 == scene && r.1 == modified && r.2 == len) {
-            return read.3.clone();
-        }
-        let read = Holders::read(scene).map(std::sync::Arc::new);
-        let mut last = LAST.locked();
-        last.retain(|r| r.0 != scene);
-        last.truncate(3);
-        last.insert(0, (scene.to_owned(), modified, len, read.clone()));
-        read
-    }
+    version
 }
 
 /// How `request` stands in `project` now.

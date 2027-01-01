@@ -2,11 +2,12 @@
 //! under whose feet its button is. First what of the animation can be theirs ([`super::own`]), where there is something; then (batch
 //! 1260) the avatar's parts, each to switch off and on again, so that one takes off a jacket or an accessory, or puts on what is off in
 //! the game or starts off (`orbiters_character::starts_off`): those come below, and are read when they are switched on. What the pointer
-//! is over in the list is lit on the avatar. What is switched is kept for each avatar on this computer (`crate::home_character`), and
+//! is over in the list is lit on the avatar. Below those it wears its shapes ([`super::shapes`], batch 1317). What is switched is kept for each avatar on this computer (`crate::home_character`), and
 //! changes nothing of the avatar itself.
 
 use super::super::Cx;
 use super::own::{self, Kind};
+use crate::home_character::sliders::Shown;
 use crate::home_character::view::Lane;
 use crate::home_character::{Host, Part};
 use egui::{pos2, vec2, Align2, CursorIcon, Id, Key, Modifiers, Order, Rect, Sense, Ui};
@@ -42,6 +43,9 @@ pub struct State {
     open: bool,
     closing: bool,
     pub own: own::State,
+    pub shapes: super::shapes::State,
+    /// How far down its list is to be (the screenshot review).
+    to: Option<f32>,
     /// How tall what is in it was.
     tall: f32,
 }
@@ -51,25 +55,40 @@ impl State {
         self.open
     }
     pub fn open(&mut self) {
-        (self.open, self.closing, self.tall) = (true, false, 0.0);
+        (self.open, self.closing, self.tall, self.shapes) = (true, false, 0.0, Default::default());
     }
     pub fn close(&mut self, host: &mut Host) {
         if std::mem::take(&mut self.open) {
             self.closing = true;
             host.point_at(None);
+            host.let_go_of_shape();
             self.own.settle(host);
         }
+    }
+    pub fn goes_to(&mut self, down: f32) {
+        self.to = Some(down);
+    }
+    /// The same where nothing of it is drawn any more.
+    pub fn leave(&mut self, host: &mut Host) {
+        self.close(host);
+        host.leave_shapes();
     }
     fn gone(&mut self, host: &mut Host) {
         self.closing = false;
         self.own.show(None, host);
+        host.leave_shapes();
     }
 }
 
 /// There is something to take off this avatar.
 pub fn offers(host: &Host) -> bool {
     let parts = host.parts();
-    parts.len() > 1 || parts.iter().any(|p| !p.worn)
+    parts.len() > 1 || parts.iter().any(|p| !p.worn) || has_shapes(host)
+}
+
+/// Its shapes can be set here: it is of a project of this computer, or that is said.
+fn has_shapes(host: &Host) -> bool {
+    host.source().is_some() || !matches!(host.shapes(), Shown::Closed)
 }
 
 /// What the button does, in full, where the animation that plays has `kind` to change.
@@ -111,8 +130,12 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
     let of = |worn: bool| host.parts().iter().filter(move |p| p.worn == worn).map(|p| (p.clone(), host.is_on(p)));
     let parts: Vec<(Part, bool)> = if offers(host) { of(true).chain(of(false)).collect() } else { vec![] };
     let others = parts.iter().position(|p| !p.0.worn);
+    let shapes = !parts.is_empty();
+    if on && shapes {
+        host.look_at_shapes(&ctx, cx.snap, state.shapes.open);
+    }
     let foot = if !parts.is_empty() && host.is_changed() { FOOT } else { 0.0 };
-    let all = parts.len() as f32 * (ROW_H + ROW_GAP) + if others.is_some() { GROUP } else { 0.0 };
+    let all = parts.len() as f32 * (ROW_H + ROW_GAP) + if others.is_some() { GROUP } else { 0.0 } + if shapes { 8.0 + ROW_H } else { 0.0 };
     let most = area.height() - 24.0 - 2.0 * PAD - HEAD - foot;
     // (What it is in all is known once it was drawn.)
     let list = (if state.tall > 0.0 { state.tall } else { all + if kind.is_some() { 150.0 } else { 0.0 } }).min(most);
@@ -144,7 +167,11 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
         close = widgets::activated(&IconButton::new(icons::X, mark("Close")).size(30.0, 13.0).id_salt("home-clothes-close").show_at(ui, corner));
         let rows = Rect::from_min_max(pos2(inner.left(), inner.top() + HEAD), pos2(inner.right(), inner.bottom() - foot));
         let mut rows_ui = ui.new_child(egui::UiBuilder::new().max_rect(rows).id_salt("home-clothes-rows"));
-        let drawn = egui::ScrollArea::vertical().id_salt("home-clothes-rows").auto_shrink([false, false]).max_height(rows.height()).show(&mut rows_ui, |ui| {
+        let mut list = egui::ScrollArea::vertical().id_salt("home-clothes-rows").auto_shrink([false, false]).max_height(rows.height());
+        if let Some(down) = state.to.take() {
+            list = list.vertical_scroll_offset(down.min(state.tall - rows.height()).max(0.0));
+        }
+        let drawn = list.show(&mut rows_ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             if both {
                 heading(ui, kind.map_or("", Kind::title));
@@ -156,6 +183,11 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
             }
             for (i, (part, is_on)) in parts.iter().enumerate() {
                 if others == Some(i) {
+                    // (Before the parts that are off: an avatar can have dozens of those.)
+                    if shapes {
+                        ui.add_space(4.0);
+                        state.shapes.show(ui, host);
+                    }
                     heading(ui, tr(OFF));
                 }
                 let (hovered, pressed) = row(ui, id.with(i), i, part, *is_on);
@@ -168,6 +200,10 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
                 if i + 1 < parts.len() {
                     ui.add_space(ROW_GAP);
                 }
+            }
+            if shapes && others.is_none() {
+                ui.add_space(8.0);
+                state.shapes.show(ui, host);
             }
         });
         let tall = drawn.content_size.y.ceil();

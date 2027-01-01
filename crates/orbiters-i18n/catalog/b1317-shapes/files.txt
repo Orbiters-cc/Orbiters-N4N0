@@ -1,0 +1,2 @@
+# Batch 1317, the body shapes of the avatar on Home ("Customize").
+crates/orbiters-desktop/src/pages/home/shapes.rs

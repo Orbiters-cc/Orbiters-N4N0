@@ -649,6 +649,8 @@ fn a_conversation_under_way_opens_from_the_bar_and_stays_across_pages() {
 #[test]
 fn a_streamed_answer_flows_in_and_the_window_rests_after() {
     let mut w = Window::new(ready(), 1280.0);
+    // (On New Year's Day fireworks rise over every background, and the window does not rest.)
+    w.backend.set(|s| s.settings.new_year.want(false));
     w.key(Key::J, Modifiers::COMMAND);
     w.type_text("tell me");
     w.key(Key::Enter, Modifiers::NONE);

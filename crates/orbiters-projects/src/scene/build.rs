@@ -953,13 +953,15 @@ fn model_slot(loader: &mut Loader, guid: &str, k: usize, shader_names: &mut Hash
             }
         }
     }
-    // The model's own material: Standard with its colour and its texture.
-    let mut look = Look { material: file::Material { name: mm.name.clone(), color: mm.color, ..Default::default() }, ..Default::default() };
+    // The model's own material: Standard with its colour and its texture, see-through where the model says so: a lens before an eye
+    // is no wall before it.
+    let alpha = if mm.color[3] < 0.999 { file::Alpha::Blend } else { file::Alpha::Opaque };
+    let mut look = Look { material: file::Material { name: mm.name.clone(), color: mm.color, alpha, ..Default::default() }, ..Default::default() };
     if let Some(t) = mm.texture.as_deref() {
         if let Some(p) = loader.assets.named(t, Some(&dir)).into_iter().next() {
             look.main_texture = super::assets_guid_of_file(&p);
             if look.main_texture.is_some() {
-                look.material.color = [1.0; 4];
+                look.material.color = [1.0, 1.0, 1.0, mm.color[3]];
             }
         }
     }
@@ -1397,6 +1399,35 @@ mod tests {
     const BODY_MODEL: &str = "abab0000000000000000000000000001";
     const MISC_MAT: &str = "abab0000000000000000000000000002";
     const BODY_MAT: &str = "abab0000000000000000000000000003";
+
+    /// The eye of a model that wears its own materials, in a project Unity has no import of: a white lens stands before the iris. It is as
+    /// thin as the model says, and not drawn solid; one with a whole 1 for it is no glass at all.
+    #[test]
+    fn a_models_own_lens_is_seen_through() {
+        use crate::scene::model::tests::RIG;
+        const EYE: &str = "abab0000000000000000000000000004";
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("Assets");
+        std::fs::create_dir_all(&a).unwrap();
+        let lens = |through: &str| {
+            let (from, color) = ("Material::Red", "P: \"DiffuseColor\", \"Color\", \"\", \"A\",1,0,0");
+            assert!(RIG.contains(from) && RIG.contains(color), "the rig changed");
+            let text = RIG.replace(from, "Material::Lens").replace(color, &format!("P: \"DiffuseColor\", \"Color\", \"\", \"A\",1,1,1\n\t\t\tP: \"TransparencyFactor\", \"Number\", \"\", \"A\",{through}"));
+            std::fs::write(a.join("Eye.fbx"), text).unwrap();
+            std::fs::write(a.join("Eye.fbx.meta"), format!("fileFormatVersion: 2\nguid: {EYE}\nModelImporter:\n  materials:\n    materialImportMode: 2\n    materialLocation: 1\n")).unwrap();
+            let mut assets = Assets::empty(dir.path());
+            assets.insert(EYE, a.join("Eye.fbx"));
+            let limits = Limits::default();
+            let m = resolve_material(&mut Loader::new(&assets, &limits), &MatSource::Model { guid: EYE.into(), material: 0 }, &mut HashMap::new()).unwrap().material;
+            (m.name, m.alpha, m.color)
+        };
+        let (name, alpha, color) = lens("0.904");
+        assert!(name == "Lens" && alpha == file::Alpha::Blend && (color[3] - 0.096).abs() < 0.001, "{name} {alpha:?} {color:?}");
+        for whole in ["0", "1"] {
+            let (_, alpha, color) = lens(whole);
+            assert!(alpha == file::Alpha::Opaque && color == [1.0; 4], "{whole}: {alpha:?} {color:?}");
+        }
+    }
 
     /// A project never opened in Unity: the model whose first face is its second slot's ([`FIRST_FACE_MISC`]), with this
     /// `.meta`, two materials of the project, and a scene placing the model with these overrides of its renderer.

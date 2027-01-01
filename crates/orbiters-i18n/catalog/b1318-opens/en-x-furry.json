@@ -6,8 +6,12 @@
   "Smart App Control, or a policy of this computer, stopped it. Whoever manages this computer can allow it.": "Smart App Control, or a policy of this computer, caught it by the tail. Whoever looks after this computer can allow it.",
   "The graphics card did not open this window, so it is drawn without it, slower. Restart this computer; if it happens again, update the driver of the graphics card.": "The graphics card didn't open this window, so it's drawn without it, on slower paws. Restart this computer; if it happens again, update the graphics card's driver.",
   "The setup of Orbiters - N4N0 is opening. This takes longer than usual.": "The setup of Orbiters - N4N0 is stretching its paws. This takes longer than usual.",
+  "The setup of Orbiters - N4N0 stopped on a fault. Open it again.": "The setup of Orbiters - N4N0 tripped over its own tail. Open it again.",
+  "The setup's own window could not open on this computer, so Windows asks you instead.": "The setup's own window could not open its den on this computer, so Windows asks you instead.",
   "The setup's window could not open: {error}": "The setup's window couldn't open: {error}",
   "The window of Orbiters - N4N0 could not open.": "Orbiters - N4N0's window couldn't open its eyes.",
+  "This file is not whole: its download broke off. Delete it, download the setup again from orbiters.cc/n4n0, and open the new file.": "This file is not whole: its download broke off mid-pounce. Delete it, download the setup again from orbiters.cc/n4n0, and open the new file.",
   "Try again now?": "Try again now?",
+  "What happened is in this file, which helps us if you send it: {file}": "What happened is in this file, which helps us if you toss it our way: {file}",
   "Without the graphics card: slower": "Without the graphics card: slower paws"
 }

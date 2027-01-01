@@ -32,6 +32,19 @@ fn sandboxed() -> bool {
     orbiters_update::setup_sandbox().is_some()
 }
 
+/// What this process loads by name from now on is Windows' own where Windows has one of that name, not one in this program's folder.
+pub fn windows_libraries_first() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetProcessMitigationPolicy(policy: i32, flags: *const u32, length: usize) -> i32;
+    }
+    /// `ProcessImageLoadPolicy`, `PreferSystem32Images`.
+    const IMAGE_LOAD: i32 = 10;
+    const PREFER_SYSTEM32: u32 = 4;
+    // SAFETY: a policy of this process, read from a number of this frame.
+    unsafe { SetProcessMitigationPolicy(IMAGE_LOAD, &PREFER_SYSTEM32, 4) };
+}
+
 /// A handle closed when it goes.
 struct Owned(HANDLE);
 

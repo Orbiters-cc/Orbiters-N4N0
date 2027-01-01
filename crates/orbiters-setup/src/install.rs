@@ -867,6 +867,7 @@ const OWN_LOGS: &[&str] = &[
     "n4n0-app",
     // What this setup leaves of a window that did not come up (watch.rs).
     crate::watch::LOG,
+    crate::opening::FILE,
 ];
 
 /// N4N0's own entries in `root` (the shared `%LOCALAPPDATA%\Orbiters`), each by name ([`OWN_DATA`], [`OWN_LISTS`], [`OWN_LOGS`],

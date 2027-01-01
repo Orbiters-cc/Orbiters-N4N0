@@ -6,8 +6,12 @@
   "Smart App Control, or a policy of this computer, stopped it. Whoever manages this computer can allow it.": "스마트 앱 컨트롤 또는 이 컴퓨터의 정책이 막았어요. 이 컴퓨터를 관리하는 사람이 허용할 수 있어요.",
   "The graphics card did not open this window, so it is drawn without it, slower. Restart this computer; if it happens again, update the driver of the graphics card.": "그래픽 카드가 이 창을 열지 못해서 그래픽 카드 없이 더 느리게 그려요. 이 컴퓨터를 다시 시작하세요. 또 그러면 그래픽 카드 드라이버를 업데이트하세요.",
   "The setup of Orbiters - N4N0 is opening. This takes longer than usual.": "Orbiters - N4N0 설치 프로그램을 여는 중이에요. 평소보다 오래 걸려요.",
+  "The setup of Orbiters - N4N0 stopped on a fault. Open it again.": "Orbiters - N4N0 설치 프로그램이 오류로 멈췄어요. 다시 열어 주세요.",
+  "The setup's own window could not open on this computer, so Windows asks you instead.": "이 컴퓨터에서 설치 프로그램 창을 열 수 없어서 Windows가 대신 물어봐요.",
   "The setup's window could not open: {error}": "설치 프로그램 창을 열 수 없었어요: {error}",
   "The window of Orbiters - N4N0 could not open.": "Orbiters - N4N0 창을 열 수 없었어요.",
+  "This file is not whole: its download broke off. Delete it, download the setup again from orbiters.cc/n4n0, and open the new file.": "이 파일은 완전하지 않아요. 다운로드가 중간에 끊겼어요. 삭제하고 orbiters.cc/n4n0에서 설치 프로그램을 다시 다운로드한 뒤 새 파일을 열어 주세요.",
   "Try again now?": "지금 다시 시도할까요?",
+  "What happened is in this file, which helps us if you send it: {file}": "무슨 일이 있었는지 이 파일에 적혀 있어요. 보내 주시면 도움이 돼요: {file}",
   "Without the graphics card: slower": "그래픽 카드 없이: 더 느려요"
 }

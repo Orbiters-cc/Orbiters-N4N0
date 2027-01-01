@@ -6,8 +6,12 @@
   "Smart App Control, or a policy of this computer, stopped it. Whoever manages this computer can allow it.": "スマート アプリ コントロール、またはこのパソコンのポリシーによって止められました。このパソコンの管理者が許可できます。",
   "The graphics card did not open this window, so it is drawn without it, slower. Restart this computer; if it happens again, update the driver of the graphics card.": "グラフィックカードでこのウィンドウを開けなかったため、使わずに描画しています。動作は遅くなります。このパソコンを再起動し、また起きる場合はグラフィックカードのドライバーを更新してください。",
   "The setup of Orbiters - N4N0 is opening. This takes longer than usual.": "Orbiters - N4N0のセットアップを開いています。いつもより時間がかかっています。",
+  "The setup of Orbiters - N4N0 stopped on a fault. Open it again.": "Orbiters - N4N0のセットアップが不具合で止まりました。もう一度開いてください。",
+  "The setup's own window could not open on this computer, so Windows asks you instead.": "このコンピューターではセットアップのウィンドウを開けなかったので、代わりにWindowsが確認します。",
   "The setup's window could not open: {error}": "セットアップのウィンドウを開けませんでした：{error}",
   "The window of Orbiters - N4N0 could not open.": "Orbiters - N4N0のウィンドウを開けませんでした。",
+  "This file is not whole: its download broke off. Delete it, download the setup again from orbiters.cc/n4n0, and open the new file.": "このファイルは完全ではありません。ダウンロードが途中で切れています。削除して、orbiters.cc/n4n0からセットアップをもう一度ダウンロードし、新しいファイルを開いてください。",
   "Try again now?": "今すぐもう一度試しますか？",
+  "What happened is in this file, which helps us if you send it: {file}": "何が起きたかはこのファイルに書かれています。送ってもらえると助かります: {file}",
   "Without the graphics card: slower": "グラフィックカードなし：動作が遅くなります"
 }

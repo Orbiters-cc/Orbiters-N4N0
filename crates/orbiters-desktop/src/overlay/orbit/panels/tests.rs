@@ -821,12 +821,15 @@ fn a_3d_picture_s_tile_gets_its_buttons_under_the_laser_and_the_one_showing_is_l
     let share = acts_on(&screen, 1);
     assert_eq!(share.iter().map(|a| a.0).collect::<Vec<_>>(), [TileAct::Share]);
     assert!(tile.contains_rect(share[0].1) && share[0].1.height() >= 44.0 && share[0].1.bottom() <= tile.bottom() - 52.0);
-    // Beside its badge, in every language.
+    // Beside its badge, in every language: a word too long for that is away while the picture is pointed at.
     for language in orbiters_i18n::Language::ALL {
         orbiters_i18n::in_language(language, || {
             for kind in [RecentKind::Capture, RecentKind::NoView, RecentKind::Picture] {
+                let f = Facts { recent: [Recent { kind, ..Default::default() }].into_iter().collect(), gallery_pointed: Some(0), ..screen.clone() };
                 let badge = tile.left() + BADGE_IN + BADGE_MORE + measure(kind_word(kind), &badge_font());
-                assert!(badge + 6.0 <= share[0].1.left(), "{language:?} {kind:?}: the badge ends at {badge}, Share begins at {}", share[0].1.left());
+                assert_eq!(badge_shows(tile, &f, 0), badge + 6.0 <= share[0].1.left(), "{language:?} {kind:?}: the badge ends at {badge}, Share begins at {}", share[0].1.left());
+                assert!(kind == RecentKind::NoView || badge_shows(tile, &f, 0), "{language:?} {kind:?}");
+                assert!(badge_shows(tile, &Facts { gallery_pointed: None, ..f }, 0));
             }
         });
     }

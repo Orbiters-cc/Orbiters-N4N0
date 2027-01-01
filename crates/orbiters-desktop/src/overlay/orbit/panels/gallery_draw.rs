@@ -67,7 +67,7 @@ pub(super) fn draw_capture(p: &Painter, rect: Rect, n: usize, facts: &Facts, hov
     paint_fit(&clip, pos2(rect.left() + 14.0, rect.bottom() - 15.0), Align2::LEFT_CENTER, state, font, room, theme::fg_2());
     let showing = tile_showing(facts, n);
     // On Only 3D a 3D mark on every tile says nothing (round 11's judges): it shows where kinds mix.
-    if facts.gallery_filter != GalleryFilter::Captures && !acting {
+    if facts.gallery_filter != GalleryFilter::Captures && badge_shows(rect, facts, n) {
     // In one gallery with VRChat's pictures, every tile says what it is in the same place (round 8's judges: only some had a badge, so the rest had to be guessed).
     let (glyph, tint) = match recent.kind {
         RecentKind::Capture => (icons::CUBE, look::accent()),
@@ -121,6 +121,18 @@ pub(super) fn kind_word(kind: RecentKind) -> &'static str {
         RecentKind::NoView => tr_ctx("a kind of picture", "Recording"),
         RecentKind::Picture => tr_ctx("a kind of picture", "Photo"),
         RecentKind::Video => tr_ctx("a kind of picture", "Video"),
+    }
+}
+
+/// Whether tile `n` at `rect` says what it is in its corner: not under its buttons, and not where Share alone has no room beside that word (a recording's in
+/// some languages).
+pub(super) fn badge_shows(rect: Rect, facts: &Facts, n: usize) -> bool {
+    if facts.gallery_pointed != Some(n) {
+        return true;
+    }
+    match (tile_acts(facts, n).len(), facts.recent.get(n)) {
+        (1, Some(recent)) => rect.left() + BADGE_IN + BADGE_MORE + measure(kind_word(recent.kind), &badge_font()) + 6.0 <= tile_act_rects(rect, 1)[0].left(),
+        (acts, _) => acts == 0,
     }
 }
 

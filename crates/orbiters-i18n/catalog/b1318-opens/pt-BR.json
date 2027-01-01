@@ -6,8 +6,12 @@
   "Smart App Control, or a policy of this computer, stopped it. Whoever manages this computer can allow it.": "O Controle Inteligente de Aplicativos, ou uma política deste computador, a impediu. Quem administra este computador pode permitir.",
   "The graphics card did not open this window, so it is drawn without it, slower. Restart this computer; if it happens again, update the driver of the graphics card.": "A placa de vídeo não abriu esta janela, então ela é desenhada sem a placa, mais devagar. Reinicie este computador; se acontecer de novo, atualize o driver da placa de vídeo.",
   "The setup of Orbiters - N4N0 is opening. This takes longer than usual.": "O instalador do Orbiters - N4N0 está abrindo. Está demorando mais que o normal.",
+  "The setup of Orbiters - N4N0 stopped on a fault. Open it again.": "O instalador do Orbiters - N4N0 parou por uma falha. Abra de novo.",
+  "The setup's own window could not open on this computer, so Windows asks you instead.": "A janela do instalador não pôde ser aberta neste computador, então o Windows pergunta no lugar dela.",
   "The setup's window could not open: {error}": "A janela do instalador não pôde ser aberta: {error}",
   "The window of Orbiters - N4N0 could not open.": "A janela do Orbiters - N4N0 não pôde ser aberta.",
+  "This file is not whole: its download broke off. Delete it, download the setup again from orbiters.cc/n4n0, and open the new file.": "Este arquivo não está completo: o download foi interrompido. Exclua-o, baixe o instalador de novo em orbiters.cc/n4n0 e abra o novo arquivo.",
   "Try again now?": "Tentar de novo agora?",
+  "What happened is in this file, which helps us if you send it: {file}": "O que aconteceu está neste arquivo; se você o enviar, isso nos ajuda: {file}",
   "Without the graphics card: slower": "Sem a placa de vídeo: mais lento"
 }

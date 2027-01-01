@@ -95,8 +95,9 @@ fn sitting(ctx: &Ctx) -> Pose {
     };
     let a = Arm { shrug: 17.0, reach: 4.0, fwd: 2.0, side: 16.0, elbow: 6.0, fingers: Fingers { thumb: 0.3, spread: 0.2, ..fingers(0.42) }, ..Arm::default() };
     p = p.arms(a);
-    p.leg_l = Leg { fwd: 82.0, side: -1.0, out: 0.0, knee: 78.0, foot: -14.0 };
-    p.leg_r = Leg { fwd: 80.0, side: -1.0, out: 0.0, knee: 82.0, foot: -14.0 };
+    let side = ctx.lap(81.0);
+    p.leg_l = Leg { fwd: 82.0, side, out: 0.0, knee: 78.0, foot: -14.0 };
+    p.leg_r = Leg { fwd: 80.0, side, out: 0.0, knee: 82.0, foot: -14.0 };
     p.tail = Tail::over_edge(-1.0);
     p
 }

@@ -2122,6 +2122,7 @@ fn a_card_with_a_picture_comes_up_over_the_window() {
             name: "Kite".into(),
             image_url: url.into(),
             elsewhere: false,
+            why: false,
             busy: false,
             failed: None,
         };

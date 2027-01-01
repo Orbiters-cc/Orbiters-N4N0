@@ -13,7 +13,7 @@ pub mod unseen;
 
 use crate::SIZES;
 use crate::buddy::{Buddy, FADES};
-use crate::draw::{Blit, Card, Figure, LONGEST, Seen, extent, lit, shot};
+use crate::draw::{Blit, Card, Figure, Pace, Seen, extent, lit, shot};
 use crate::world::{P, Place, Size, p};
 use desk::{Desk, Full, wide};
 use lift::Lift;
@@ -118,6 +118,8 @@ pub enum Says {
     Over,
     /// It makes way ([`Ask::Rest`]) and was seen until now: its feet were there.
     Rests { at: [i32; 2] },
+    /// Its pictures come too seldom to look smooth ([`crate::draw::Pace`]), or often enough again.
+    Slow(bool),
     /// A right click on it, there. `waits`: this is no moment to put anything elsewhere ([`alone`]).
     Menu { at: [i32; 2], stays: bool, moved: bool, waits: bool },
     /// It cannot go on, and why, for the log.
@@ -325,6 +327,9 @@ pub struct App {
     /// Nobody called it yet.
     ahead: bool,
     seen: Seen,
+    /// How its pictures come while it goes about; and that it did so at the last one.
+    pace: Pace,
+    goes: bool,
     /// Once it came out.
     pub buddy: Option<Buddy>,
     /// Ready, and since when nobody has said from where it is to come.
@@ -398,7 +403,7 @@ impl App {
             RegisterPowerSettingNotification(w, &windows_sys::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS, DEVICE_NOTIFY_WINDOW_HANDLE);
         }
         let mut app = Self {
-            w, homeward: false, wakes, picture: None, load: how.load, reading: None, since: Instant::now(), held_back: None, door: how.door, says: how.says, comes: false, landed: None, taken: false, there: 1.0, stands: 1.0, ahead: how.ahead, seen: Seen::default(), buddy: None, waits: None, from: None,
+            w, homeward: false, wakes, picture: None, load: how.load, reading: None, since: Instant::now(), held_back: None, door: how.door, says: how.says, comes: false, landed: None, taken: false, there: 1.0, stands: 1.0, ahead: how.ahead, seen: Seen::default(), pace: Pace::default(), goes: false, buddy: None, waits: None, from: None,
             desk: Desk::new(how.game), moves: Places::new(how.means), lets_at: None, asked_icons: false, hand: watch.is_none().then(desk::Hand::default), watch, set: how.set, stays: false, scale: 1.0, at: [i32::MIN; 2], through: true, shown: false, hidden_since: None,
             rests: how.rests, game: how.game, touch: None, held: None, full_at: None, locked: false, dark: false, full: Full::No, beat: 60.0, screen: 0, last: Instant::now(), tries: 0, quit: false, frames: 0,
         };
@@ -821,17 +826,15 @@ impl App {
         };
         // (Fifo waits for the display by itself: this only has to be ready in time.)
         if desk::is_dirty() || self.comes || self.taken || self.stands < 1.0 { return Some(most * 0.8) }
-        let Some(rate) = b.rate() else { return Some(most * 0.8) };
-        // A pointer that comes near may press it soon, and it has to be there for that.
-        let near = self.pointer().is_some_and(|q| (q - b.base()).long() < 5.0 * b.size.hip);
-        Some((1.0 / rate).max(if near { 0.0 } else { self.seen.wait(b.quiet()) }).max(most * 0.8))
+        let wait = self.seen.wait(b.rate(), self.beat);
+        Some(if wait <= most { most * 0.8 } else { wait })
     }
 
     fn turn(&mut self) {
         self.take();
         let now = Instant::now();
-        let calm = self.buddy.as_ref().is_some_and(|b| b.rate().is_some());
-        let dt = (now - self.last).as_secs_f32().min(if calm { LONGEST * 1.2 } else { 0.06 });
+        let dt = (now - self.last).as_secs_f32().min(0.06);
+        let came = now - self.last;
         self.last = now;
         if let Some(mut r) = self.watch.take() {
             r.before(self, dt);
@@ -875,6 +878,11 @@ impl App {
             return;
         }
         self.come_out();
+        let goes = self.shown && self.buddy.as_ref().is_some_and(|b| b.rate().is_none());
+        if let Some(slow) = (goes && self.goes).then(|| self.pace.went(came.as_secs_f32())).flatten() {
+            (self.says)(Says::Slow(slow));
+        }
+        self.goes = goes;
         self.frame(dt);
     }
 
@@ -925,7 +933,7 @@ impl App {
         }
         // Clicks are its own only where it is.
         let through = b.hangs() || !(b.holds() || at.is_some_and(|at| b.touches(&q.figure.player, at)));
-        let draws = self.seen.differs(&q.figure.player, b.drawn(), b.base(), b.grounded(), b.quiet(), dt);
+        let draws = self.seen.differs(&q.figure.player, b.drawn(), b.base(), b.grounded(), dt);
         if self.game {
             let touch = self.touch.get_or_insert_with(Touch::new);
             touch.follows(b, &q.figure.player, self.held);

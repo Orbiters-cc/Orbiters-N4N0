@@ -498,6 +498,15 @@ fn an_account_without_a_proven_link_is_never_named_and_a_link_made_is_reported_a
         turns_with_all_due(&a);
         assert_eq!((named(), reports(), gone()), (before.0, before.1, 1), "nothing more of it, and removed once");
         assert_eq!(fake.lock().unwrap().hashes_of(&a_id), 0);
+        // Batch 1329: where Orbiters says a claim is enough for "Want to play with you", the same claimed account is reported, its friends after.
+        a.update(|s| s.vrchat_link.friends_on_claim = true);
+        until("the claimed account's list reaches Orbiters", 10, || fake.lock().unwrap().hashes_of(&a_id) == 2);
+        until("open for a claim", 10, || a.view().social.play_intents.open && a.view().social.orbiters.problem.is_none());
+        assert!(early_hashes(&w).is_empty(), "{:?}", early_hashes(&w));
+        // Turned off on the server: nothing more of it, and what was registered is removed.
+        a.update(|s| s.vrchat_link.friends_on_claim = false);
+        until("removed again", 10, || gone() == 2);
+        assert_eq!(fake.lock().unwrap().hashes_of(&a_id), 0);
         stop(&a);
         forget_logs(&w.ids);
     }

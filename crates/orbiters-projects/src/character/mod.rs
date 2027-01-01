@@ -317,6 +317,16 @@ fn rotation(q: [f32; 4]) -> Quat {
     }
 }
 
+/// The scene or prefab an avatar was last seen in is there, and the avatar is no longer in it: taken out since, or another is uploaded from it.
+#[derive(Debug)]
+pub struct Gone;
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The saved avatar is no longer in this file")
+    }
+}
+impl std::error::Error for Gone {}
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

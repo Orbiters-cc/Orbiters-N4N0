@@ -486,6 +486,53 @@ pub(super) fn append(scenarios: &mut Vec<Scenario>) {
             library: None,
         });
     }
+    // Batch 1329: what the profile says of the friend's N4N0, in each state, and the question with what the link is for.
+    for name in N4N0_LINE {
+        let snapshot = with_n4n0_line(&base, name);
+        scenarios.push(Scenario { name, page: Page::Home, snapshot, frames: 100, open_detail: false, toasts: vec![], pointer: None, scroll: 0.0, world: None, home: None, library: None });
+    }
+}
+
+/// Batch 1329: the friend's profile with its line on N4N0 (and "Want to play with you" where they have it), and the question on Home.
+pub(super) const N4N0_LINE: [&str; 8] = [
+    "launcher-modal-n4n0-signed-out",
+    "launcher-modal-n4n0-codes-off",
+    "launcher-modal-n4n0-unverified",
+    "launcher-modal-n4n0-unlinked",
+    "launcher-modal-n4n0-not-seen-verified",
+    "launcher-modal-n4n0-not-seen",
+    "launcher-modal-n4n0-has",
+    "launcher-n4n0-question-why",
+];
+
+/// Made-up account and links for [`N4N0_LINE`].
+fn with_n4n0_line(base: &crate::state::Snapshot, name: &str) -> crate::state::Snapshot {
+    use crate::parts::vrchat_link::{Linked, Offer, Status};
+    let mut s = base.clone();
+    let me = "usr_00000000-0000-4000-8000-000000000000";
+    let state = name.trim_start_matches("launcher-modal-n4n0-");
+    s.account.state = if state == "signed-out" { crate::state::AccountState::SignedOut } else { crate::state::AccountState::SignedIn { username: "Desktop Tester".into() } };
+    s.settings.consent.friends = state != "codes-off";
+    let question = name == "launcher-n4n0-question-why";
+    let offer = (question || state == "unlinked").then(|| Offer { vrchat_id: me.into(), display_name: "Nova Alt".into(), popup: question, ..Default::default() });
+    let linked = Linked { vrchat_id: me.into(), display_name: "Nova Alt".into(), how: if state == "not-seen-verified" { "staff" } else { "claimed" }.into(), proven: state == "not-seen-verified", primary: true, ..Default::default() };
+    s.vrchat_link = Status {
+        read: true,
+        open: true,
+        max: 5,
+        accounts: if offer.is_some() { vec![] } else { vec![linked] },
+        friends_on_claim: question || matches!(state, "unlinked" | "not-seen" | "has"),
+        offer,
+        ..Default::default()
+    };
+    let mut social = (*s.social).clone();
+    social.account = Some(me.into());
+    social.play_intents.open = matches!(state, "not-seen" | "not-seen-verified" | "has");
+    if state == "has" {
+        social.play_intents.eligible.insert("usr_00000000-0000-4000-8000-000000000001".into());
+    }
+    s.social.set(social);
+    s
 }
 
 /// The heatmap the heatmap scenes show: the made-up sample, or a view the live read wrote
@@ -1489,6 +1536,9 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32, fram
             if f + 20 == frames {
                 state.stand_in_boop("usr_00000000-0000-4000-8000-000000000003", t, None);
             }
+        }
+        n if n.starts_with("launcher-modal-n4n0-") && f == 30 => {
+            state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));
         }
         "launcher-modal" | "launcher-small-modal" | "launcher-vrcx-modal" if f == 30 => {
             state.open_profile(ctx, nova, Rect::from_min_size(pos2(954.0, 348.0), vec2(306.0, 54.0)));

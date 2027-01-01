@@ -106,6 +106,7 @@ fn one(ui: &mut Ui, cx: &mut Cx, state: &mut State, page: Rect, clock: f64) {
     let (id, from, opened, closing, other) = (modal.id.clone(), modal.from, modal.opened, modal.closing, modal.other);
     if closing.is_none() {
         super::person_groups::ask_more(cx, state, &id, clock);
+        super::common::ask(&ctx, cx, state, &id, clock);
     }
     // (Enter and Escape of the question about a group are its own.)
     let asking = closing.is_none() && super::person_groups::keys(&ctx, cx, state, clock);
@@ -328,6 +329,8 @@ fn sections(ui: &mut Ui, cx: &mut Cx, state: &mut State, profile: &Profile, who:
     let friend = &profile.friend;
     if who == Who::Friend && cx.snap.social.play_intents.is_eligible(&friend.id) {
         entrance.section(ui, 40.0, &mut |ui, r| play_intent_row(ui, cx, state, r, friend, clock));
+    } else if who == Who::Friend && !orbiters_core::service_accounts::is_service(&friend.id) {
+        n4n0_line(ui, cx, friend, entrance);
     }
     // (Of someone who is no friend, the instances shared come first, under the head's words: they are on this computer.)
     if who.stranger() {
@@ -356,6 +359,7 @@ fn sections(ui: &mut Ui, cx: &mut Cx, state: &mut State, profile: &Profile, who:
         let rows = facts.len().div_ceil(fact_columns(ui.available_width(), facts.len()));
         entrance.section(ui, rows as f32 * 50.0 - 6.0, &mut |ui, r| fact_grid(ui, &friend.id, r, &facts));
     }
+    let other = super::common::section(ui, state, &friend.id, profile.mutual_friends, who, entrance);
     if who == Who::Friend {
         together(ui, state, friend, who, entrance);
     }
@@ -366,6 +370,10 @@ fn sections(ui: &mut Ui, cx: &mut Cx, state: &mut State, profile: &Profile, who:
     super::person_groups::section(ui, cx, state, &friend.id, who, entrance, clock);
     if matches!(cx.go, Some(super::super::Go::Group { .. })) {
         leave(cx, state, clock);
+    }
+    // (Last: from here on the window is the other's.)
+    if let Some((id, name, from)) = other {
+        state.open_person(ui.ctx(), cx, &id, &name, from);
     }
 }
 
@@ -508,6 +516,33 @@ fn place_card(ui: &mut Ui, cx: &mut Cx, state: &mut State, r: Rect, friend: &Fri
         // Back to Home, where Where shows it chosen.
         leave(cx, state, clock);
     }
+}
+
+/// Why "Want to play with you" is not there for this friend, in the place it has: what is missing and on whose side
+/// ([`crate::with_n4n0`]), with the link's own Yes when it is this side's and the account is played here.
+fn n4n0_line(ui: &mut Ui, cx: &mut Cx, friend: &Friend, entrance: &mut Entrance) {
+    use crate::parts::vrchat_link::Ask;
+    use crate::with_n4n0::{self as known, Known, Mine};
+    let what = known::of(&cx.snap, &friend.id);
+    let Some(words) = known::line(what, &friend.name) else { return };
+    let link = &cx.snap.vrchat_link;
+    // (The account played may be another than the one whose friends these are: its link would change nothing here.)
+    let shown = cx.snap.social.account.as_deref();
+    let offer = (what == Known::Mine(Mine::Unlinked)).then(|| link.offer.clone().or_else(|| link.manual_offer.clone())).flatten().filter(|o| shown.is_some_and(|id| id.eq_ignore_ascii_case(&o.vrchat_id)));
+    let busy = link.busy.is_some();
+    let galley = ui.painter().layout_job(Txt::new(words, 12.5).color(theme::fg_3()).line_height(17.5).job(ui.available_width() - 26.0));
+    let button = if offer.is_some() { 40.0 } else { 0.0 };
+    entrance.section(ui, galley.size().y.max(18.0) + button, &mut |ui, r| {
+        widgets::icon(ui.painter(), pos2(r.left() + 8.0, r.top() + 9.0), icons::INFO, 15.0, theme::fg_3());
+        ui.painter().galley(r.left_top() + vec2(26.0, 0.0), galley.clone(), theme::fg_3());
+        if let Some(offer) = &offer {
+            let yes = widgets::Button::new(tr(if busy { crate::vrchat_link_ui::LINKING } else { crate::vrchat_link_ui::YES })).icon(icons::LINK_SIMPLE).variant(widgets::Variant::Secondary).size(widgets::Size::Sm).enabled(!busy).id_salt(("modal-vrchat-link-yes", friend.id.as_str()));
+            let w = yes.desired_width(ui);
+            if yes.show_at(ui, Rect::from_min_size(pos2(r.left() + 26.0, r.bottom() - 32.0), vec2(w, 32.0))).clicked() {
+                cx.ctl.vrchat_link(Ask::Link { vrchat_id: offer.vrchat_id.clone() });
+            }
+        }
+    });
 }
 
 /// "Want to play with you" (batch 1211): only rendered when eligible; blooms when lit, fades over 30 days after 7 days.

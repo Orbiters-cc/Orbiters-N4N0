@@ -98,6 +98,7 @@ rich context, and that Orbiters - N4N0 reports too. The person can turn it off.
   out (the totals, the app's part and VRChat's, no other program) and a restart of the graphics driver, by kind and time alone.
   **Not reported**: a run last seen as Windows was shutting down or the person signing out, when nothing else is known of it (no
   crash, panic or error of its own, no crash in Windows' log, no exit code but those of such an end); the log says so.
+- **Who holds the memory** (`holders.rs`): when little of the computer's memory is left, the mark and the log say what the app's own programs hold, by role, what VRChat holds, and how many other programs there are and what they hold together. No other program is named.
 - **Memory Windows refuses** (`ended::crash::Memory`, the allocator of every process of the app): asked for again every 50 ms for
   5 s (asks of up to 256 MB) before it is a refusal, which ends the process as Rust does; the log counts the times it helped, and a
   refusal's record says the bytes asked for and what Windows had left. A record of a refusal the run lived through is only a fact

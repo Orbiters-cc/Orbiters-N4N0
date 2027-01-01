@@ -81,6 +81,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                     log_info!("the avatar is out on the desktop"); // i18n: not shown (the log)
                     ctl.buddy(BuddyWord::Out);
                 }
+                Says::Slow(on) => {
+                    if on {
+                        log_info!("the avatar's pictures come too seldom to look smooth: this computer has much to do"); // i18n: not shown (the log)
+                    }
+                    ctl.buddy(BuddyWord::Slow { on });
+                }
                 Says::Landed => ctl.buddy(BuddyWord::Landed),
                 Says::Home => ctl.buddy(BuddyWord::Home),
                 // Nothing here needs taking down one by one: what it moved is back, its window is hidden.

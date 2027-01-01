@@ -11,7 +11,8 @@ use orbiters_ui::first_window::{self, Notice};
 use std::io::{BufRead as _, Write as _};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const ARGUMENT: &str = "--watch";
@@ -37,17 +38,17 @@ impl Way {
         Self::WORDS.iter().find(|(_, one)| word.is_some_and(|w| w == one)).map_or(Way::Card, |(way, _)| *way)
     }
 
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         Self::WORDS.iter().find(|(way, _)| *way == self).map_or("", |(_, word)| word)
     }
 
-    fn next(self) -> Self {
+    pub(crate) fn next(self) -> Self {
         if self == Way::Card { Way::Software } else { Way::Boxes }
     }
 }
 
 /// `args`, to do the same in `way`.
-fn again(args: &[String], way: Way) -> Vec<String> {
+pub(crate) fn again(args: &[String], way: Way) -> Vec<String> {
     let mut again: Vec<String> = args.to_vec();
     if let Some(at) = again.iter().position(|a| a == DRAWS) {
         again.drain(at..(at + 2).min(again.len()));
@@ -66,10 +67,18 @@ enum To {
 }
 
 static TO: Mutex<To> = Mutex::new(To::Nobody);
+/// The watcher is there, or is not going to be.
+static SETTLED: Condvar = Condvar::new();
+/// The window has been on screen.
+static SHOWS: AtomicBool = AtomicBool::new(false);
 
-/// Has this process watched until its window's first frame. `args`: its own. On a thread: the window waits for nothing of it.
+fn to() -> MutexGuard<'static, To> {
+    TO.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Has this process watched until its window's first frame. `args`: its own. On a thread: what can go wrong waits for it with [`is_there`].
 pub fn begin(args: &[String]) {
-    *TO.lock().unwrap_or_else(|p| p.into_inner()) = To::Waits(Vec::new());
+    *to() = To::Waits(Vec::new());
     let args = args.to_vec();
     let start = move || {
         use std::os::windows::process::CommandExt as _;
@@ -80,7 +89,10 @@ pub fn begin(args: &[String]) {
             cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW);
             orbiters_update::starts::when_free(orbiters_update::starts::FREE_WITHIN, || true, || cmd.spawn()).0
         });
-        let mut to = TO.lock().unwrap_or_else(|p| p.into_inner());
+        if let Err(e) = &started {
+            crate::opening::note(&format!("nothing watches this window: {e}")); // i18n: not shown (a file for us)
+        }
+        let mut to = to();
         let To::Waits(said) = std::mem::replace(&mut *to, To::Nobody) else { return };
         match started.map(|mut child| child.stdin.take()) {
             Ok(Some(mut pipe)) => {
@@ -88,11 +100,30 @@ pub fn begin(args: &[String]) {
                     *to = To::Hears(pipe);
                 }
             }
-            Ok(None) => {}
-            Err(e) => eprintln!("nothing watches this window: {e}"), // i18n: not shown (a log line)
+            Ok(None) | Err(_) => {}
         }
+        drop(to);
+        SETTLED.notify_all();
     };
-    let _ = std::thread::Builder::new().name("setup-watched".into()).spawn(start);
+    if std::thread::Builder::new().name("setup-watched".into()).spawn(start).is_err() {
+        *to() = To::Nobody;
+    }
+}
+
+/// Waits `within` for the watcher to run by itself: a process that ends while Windows still makes another takes that one with it, and an
+/// antivirus that looks at a program so large holds it there for seconds. Nothing that may end this process is done before. Whether it is there.
+pub fn is_there(within: Duration) -> bool {
+    matches!(&*SETTLED.wait_timeout_while(to(), within, |to| matches!(to, To::Waits(_))).unwrap_or_else(|p| p.into_inner()).0, To::Hears(_))
+}
+
+/// Whether somebody watches now. (Asked by a process that crashed: never waited for.)
+pub fn hears() -> bool {
+    TO.try_lock().is_ok_and(|to| matches!(&*to, To::Hears(_)))
+}
+
+/// Whether the window has been on screen.
+pub fn shown() -> bool {
+    SHOWS.load(Ordering::Acquire)
 }
 
 const SHOWN: &str = "shown";
@@ -107,7 +138,7 @@ fn is_last(word: &str) -> bool {
 
 /// Tells the watcher `word`; nobody is told once it has gone.
 fn say(word: &str) {
-    let mut to = TO.lock().unwrap_or_else(|p| p.into_inner());
+    let mut to = to();
     let hears = match &mut *to {
         To::Waits(said) => {
             said.push(word.to_string());
@@ -126,6 +157,9 @@ pub fn stage(stage: &str) {
     // (the graphics cards not used are let go of beside the start: it says nothing of how far that is)
     if stage != "let go" { // i18n: not shown (a stage of the start, for the log)
         say(stage);
+    }
+    if stage == SHOWN && !SHOWS.swap(true, Ordering::AcqRel) {
+        crate::opening::note("its window is there"); // i18n: not shown (a file for us)
     }
 }
 
@@ -168,12 +202,15 @@ pub fn go_wrong() {
 const LONG: Duration = Duration::from_secs(5);
 /// A window that has not drawn after this long is not going to.
 const COMES_WITHIN: Duration = Duration::from_secs(60);
+/// The same of one drawn by a graphics card, which has another way after it: the longest wait for a driver that did come is 16 s (reports of
+/// 2026-12), and 60689 sat before nothing for the whole minute.
+const CARD_WITHIN: Duration = Duration::from_secs(30);
 /// The same of one whose whole process did nothing for [`NOTHING_FOR`].
 const STANDS_WITHIN: Duration = Duration::from_secs(15);
 const NOTHING_FOR: Duration = Duration::from_secs(10);
 
-fn hangs(age: Duration, idle: Duration) -> bool {
-    age >= COMES_WITHIN || age >= STANDS_WITHIN && idle >= NOTHING_FOR
+fn hangs(way: Way, age: Duration, idle: Duration) -> bool {
+    age >= if way == Way::Card { CARD_WITHIN } else { COMES_WITHIN } || age >= STANDS_WITHIN && idle >= NOTHING_FOR
 }
 
 /// How far the window's process is, by what it said.
@@ -236,7 +273,7 @@ pub fn run(args: &[String]) -> i32 {
             since = Instant::now();
         }
         quiet = idle.of(pid, None);
-        if hangs(since.elapsed(), quiet) {
+        if hangs(Way::of(args), since.elapsed(), quiet) {
             break "hung"; // i18n: not shown (the log)
         }
         // (an update has said so itself)
@@ -254,7 +291,12 @@ pub fn run(args: &[String]) -> i32 {
         return 0;
     }
     let way = Way::of(args);
-    keep(wanted.mode, &left(how, way, since.elapsed(), quiet, code, &heard));
+    let line = left(how, way, since.elapsed(), quiet, code, &heard);
+    keep(wanted.mode, &line);
+    if wanted.mode != Mode::Uninstall {
+        crate::opening::begin("its watcher"); // i18n: not shown (a file for us)
+        crate::opening::note(&format!("no window of process {pid}: {line}")); // i18n: not shown (a file for us)
+    }
     if only_its_window_is_missing(wanted.mode, &heard) {
         if let Some(dir) = crate::install_dir(&wanted).filter(|_| wanted.relaunch) {
             crate::relaunch(&dir, wanted.hidden);
@@ -266,7 +308,7 @@ pub fn run(args: &[String]) -> i32 {
         crate::system::launch(&me, &args.iter().map(String::as_str).collect::<Vec<_>>())
     });
     if let Err(e) = started {
-        crate::system::message(&orbiters_i18n::tr!("The setup's window could not open: {error}", error = e), false, true);
+        crate::system::message(&crate::opening::with_file(orbiters_i18n::tr!("The setup's window could not open: {error}", error = e)), false, true);
         return 1;
     }
     0
@@ -360,6 +402,9 @@ mod tests {
         assert_eq!(heard, Heard { works: false, worked: Some(true), stage: "device".into() });
         assert!(heard.takes(SHOWN) && Heard::default().takes(OVER));
         let s = Duration::from_secs;
-        assert!(!hangs(s(14), s(14)) && hangs(s(15), s(10)) && !hangs(s(40), s(9)) && hangs(s(60), s(0)));
+        for way in [Way::Card, Way::Software] {
+            assert!(!hangs(way, s(14), s(14)) && hangs(way, s(15), s(10)) && !hangs(way, s(29), s(9)) && hangs(way, s(60), s(0)));
+        }
+        assert!(hangs(Way::Card, s(30), s(0)) && !hangs(Way::Software, s(59), s(9)), "one drawn by a graphics card has another way after it");
     }
 }

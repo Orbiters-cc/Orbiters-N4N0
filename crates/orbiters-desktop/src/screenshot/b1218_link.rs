@@ -13,13 +13,14 @@ use egui::{pos2, TextureOptions};
 use orbiters_ui::offscreen::save_png;
 use std::path::Path;
 
-fn card(elsewhere: bool, said: Option<Said>, busy: bool) -> LinkCard {
+fn card(elsewhere: bool, said: Option<Said>, busy: bool, friends_on_claim: bool) -> LinkCard {
     let id = "usr_00000000-0000-4000-8000-0000000000a2";
     let status = Status {
         offer: Some(Offer { vrchat_id: id.into(), display_name: "Nova Alt".into(), image_url: "https://example.invalid/nova.png".into(), elsewhere, popup: true }),
         busy: busy.then(|| id.into()),
         about: said.as_ref().map(|_| id.into()),
         said,
+        friends_on_claim,
         ..Default::default()
     };
     LinkCard::of(&status).expect("its popup is up")
@@ -27,15 +28,17 @@ fn card(elsewhere: bool, said: Option<Said>, busy: bool) -> LinkCard {
 
 pub(super) fn shots(out: &Path) -> anyhow::Result<()> {
     std::fs::create_dir_all(out)?;
-    let states: [(&str, LinkCard, bool, Option<Part>); 5] = [
-        ("plain", card(false, None, false), true, Some(Part::Yes)),
-        ("nopicture", card(false, None, false), false, None),
-        ("elsewhere", card(true, None, false), true, None),
-        ("failed", card(false, Some(Said::Failed { message: "Made-up refusal: Orbiters could not be reached.".into() }), false), true, Some(Part::NotNow)),
-        ("busy", card(false, None, true), true, None),
+    let states: [(&str, LinkCard, bool, Option<Part>); 6] = [
+        ("plain", card(false, None, false, false), true, Some(Part::Yes)),
+        ("nopicture", card(false, None, false, false), false, None),
+        ("why", card(false, None, false, true), true, None),
+        ("elsewhere", card(true, None, false, false), true, None),
+        ("failed", card(false, Some(Said::Failed { message: "Made-up refusal: Orbiters could not be reached.".into() }), false, false), true, Some(Part::NotNow)),
+        ("busy", card(false, None, true, false), true, None),
     ];
     for (lang, tag) in [
         (orbiters_i18n::Language::En, "en"),
+        (orbiters_i18n::Language::De, "de"),
         (orbiters_i18n::Language::Es, "es"),
         (orbiters_i18n::Language::Fr, "fr"),
         (orbiters_i18n::Language::Ja, "ja"),

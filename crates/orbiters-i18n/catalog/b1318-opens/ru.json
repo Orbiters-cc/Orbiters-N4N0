@@ -6,8 +6,12 @@
   "Smart App Control, or a policy of this computer, stopped it. Whoever manages this computer can allow it.": "Его остановил интеллектуальный контроль приложений или политика этого компьютера. Тот, кто управляет этим компьютером, может это разрешить.",
   "The graphics card did not open this window, so it is drawn without it, slower. Restart this computer; if it happens again, update the driver of the graphics card.": "Видеокарта не открыла это окно, поэтому оно рисуется без неё, медленнее. Перезагрузи этот компьютер; если это повторится, обнови драйвер видеокарты.",
   "The setup of Orbiters - N4N0 is opening. This takes longer than usual.": "Установщик Orbiters - N4N0 открывается. Это дольше, чем обычно.",
+  "The setup of Orbiters - N4N0 stopped on a fault. Open it again.": "Установщик Orbiters - N4N0 остановился из-за ошибки. Открой его ещё раз.",
+  "The setup's own window could not open on this computer, so Windows asks you instead.": "Окно установщика не удалось открыть на этом компьютере, поэтому вместо него спрашивает Windows.",
   "The setup's window could not open: {error}": "Окно установщика не удалось открыть: {error}",
   "The window of Orbiters - N4N0 could not open.": "Окно Orbiters - N4N0 не удалось открыть.",
+  "This file is not whole: its download broke off. Delete it, download the setup again from orbiters.cc/n4n0, and open the new file.": "Этот файл не полный: его загрузка прервалась. Удали его, скачай установщик снова с orbiters.cc/n4n0 и открой новый файл.",
   "Try again now?": "Попробовать ещё раз?",
+  "What happened is in this file, which helps us if you send it: {file}": "Что произошло, записано в этом файле; если отправишь его нам, это поможет: {file}",
   "Without the graphics card: slower": "Без видеокарты: медленнее"
 }

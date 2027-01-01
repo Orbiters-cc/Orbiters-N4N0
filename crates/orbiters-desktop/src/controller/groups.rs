@@ -127,6 +127,8 @@ pub enum Request {
     Explore,
     /// The friends' graph is open (said every few seconds), or closed (batch 1260): what is known of who knows whom.
     FriendGraph { open: bool },
+    /// The profile of `person` is open (said again while some are still to come): who they have in common with the account.
+    InCommon { person: String },
     /// A group's details for Explore's pane.
     ExploreGroup { group: String },
     /// Join `group`, or ask to (the person's press in Explore's pane).
@@ -759,6 +761,7 @@ pub enum Reply {
     Found(Box<orbiters_core::group_explore::Found>),
     /// The friends' graph (batch 1260).
     FriendGraph(Box<orbiters_core::friend_graph::Input>),
+    InCommon(orbiters_core::friend_graph::InCommon),
     /// Where the account stands in the group after Join (`member`, `requested`…).
     Joined { group: String, status: String },
 }
@@ -1048,6 +1051,7 @@ impl Controller {
             }
             Request::Explore => self.explore_input(&scope).map(|i| Reply::Explore(Box::new(i))),
             Request::FriendGraph { open } => self.friend_graph(&scope, open).map(|i| Reply::FriendGraph(Box::new(i))),
+            Request::InCommon { person } => self.friends_in_common(&scope, &person).map(Reply::InCommon),
             Request::ExploreGroup { group } => self.explore_group(&scope, &group).map(|f| Reply::Found(Box::new(f))),
             Request::Join { group } => self.explore_join(&scope, &group).map(|status| Reply::Joined { group, status }),
         };

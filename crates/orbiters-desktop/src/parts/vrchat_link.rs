@@ -51,6 +51,9 @@ pub struct Status {
     pub open: bool,
     pub accounts: Vec<Linked>,
     pub max: usize,
+    /// On this server a claimed account is enough for "has N4N0" and "Want to play with you" ([`Standing::Claimed`]).
+    #[serde(default)]
+    pub friends_on_claim: bool,
     pub offer: Option<Offer>,
     /// Manual action in Settings after dismissing the automatic offer.
     pub manual_offer: Option<Offer>,
@@ -78,6 +81,8 @@ pub enum Standing {
     Unknown,
     /// Not in the list, or a claim not proven yet.
     Unproven,
+    /// A claim not proven, where Orbiters says one is enough for "has N4N0" and "Want to play with you": named for those alone.
+    Claimed,
     Proven,
 }
 
@@ -86,6 +91,7 @@ impl Status {
     pub fn standing(&self, vrchat_id: &str) -> Standing {
         match self.accounts.iter().find(|a| a.vrchat_id.eq_ignore_ascii_case(vrchat_id)) {
             Some(account) if account.proven => Standing::Proven,
+            Some(_) if self.friends_on_claim => Standing::Claimed,
             _ if self.read => Standing::Unproven,
             _ if self.unread.is_some() => Standing::Unknown,
             _ => Standing::Reading,

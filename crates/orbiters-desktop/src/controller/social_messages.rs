@@ -936,7 +936,8 @@ impl super::Controller {
                 }
             }
         }
-        // Orbiters takes messages and "Want to play with you" for a proven link alone: any other account is not named to it.
+        // Orbiters takes messages and "Want to play with you" for a proven link alone: any other account is not named to it, but a claimed
+        // one where Orbiters says that is enough for the latter (it then registers without a contact: nobody writes to it, nor it to anybody).
         let wait = self.social_messages.locked().unlinked.wait(&account, standing, Instant::now());
         if let Some(wait) = wait {
             return self.messages_wait_for_link(&stamp, &keys.device, standing, wait);

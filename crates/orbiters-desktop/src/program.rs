@@ -3,6 +3,10 @@
 // No console window in release builds on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(all(windows, target_env = "msvc", not(test)))]
+#[path = "../../windows_libraries.rs"]
+mod windows_libraries;
+
 #[cfg(not(test))]
 fn main() -> anyhow::Result<()> {
     orbiters_desktop::main()

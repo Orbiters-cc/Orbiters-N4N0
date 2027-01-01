@@ -165,6 +165,7 @@ mod world_notice;
 mod friend_watch_ui;
 mod social_notice_ui;
 mod vrchat_link_ui;
+mod with_n4n0;
 mod invite_me;
 mod world_favorites;
 mod window_rest;

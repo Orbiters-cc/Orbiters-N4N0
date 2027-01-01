@@ -8,6 +8,8 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../build_resources.rs");
     #[cfg(windows)]
+    resources::windows_own(&["dxgi.dll", "d3d11.dll", "avrt.dll", "mmdevapi.dll"]);
+    #[cfg(windows)]
     resources::embed_or_stop(resources::Resources {
         file: "orbiters-capture.exe",
         description: "Orbiters - N4N0 capture worker", // i18n: not shown (the file properties the build writes into the program)

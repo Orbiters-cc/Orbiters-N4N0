@@ -570,6 +570,14 @@ impl Previews {
                     c.shown_guid = Some(guid);
                     c.error = None;
                 }
+                // Its file, or the whole folder, went between the list and now: listed again at once, and built again if its scene is there (60569).
+                Err(e) if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)) => {
+                    log_info!("project preview: its file went before it was read"); // i18n: not shown (the log)
+                    if c.scene.as_ref().is_some_and(Scene::resting) {
+                        c.scene = None;
+                    }
+                    c.listing.look_now();
+                }
                 Err(e) => {
                     // (a kind is the log's: its words are in the text already)
                     let shown: Vec<String> = e.chain().filter(|c| !c.is::<orbiters_core::app_log::Fault>()).map(ToString::to_string).collect();

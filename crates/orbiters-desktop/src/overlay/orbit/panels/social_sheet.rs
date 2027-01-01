@@ -3836,10 +3836,10 @@ mod tests {
         // Not on it, or nobody: greyed out, in the same place, and why.
         for names in [&["Pixel Fox"][..], &[]] {
             let f = shown(&with(linked(), true, names));
-            assert_eq!(f.social.call_no.as_deref(), Some("Both of you need N4N0 open and a verified VRChat link."));
+            assert_eq!(f.social.call_no.as_deref(), Some("Both of you need N4N0 open and a linked VRChat account."));
             let button = call(&f);
             assert_eq!(button.rect, unknown, "nothing in the head moves");
-            assert_eq!(super::super::caption(button.action, &f), Some(("Call".to_string(), "Both of you need N4N0 open and a verified VRChat link.".to_string())));
+            assert_eq!(super::super::caption(button.action, &f), Some(("Call".to_string(), "Both of you need N4N0 open and a linked VRChat account.".to_string())));
         }
         // Outside the Social sheet, Call (All tools) says what it always said.
         let elsewhere = Facts { sheet: Some(Sheet::All), ..shown(&with(linked(), true, &[])) };

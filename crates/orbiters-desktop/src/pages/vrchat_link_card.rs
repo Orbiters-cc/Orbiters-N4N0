@@ -6,6 +6,7 @@
 use super::Cx;
 use crate::backend::Ctl;
 use crate::parts::vrchat_link::{Ask, Linked, Offer, Said, Status, Unread};
+use orbiters_core::vrchat_links as links;
 use egui::{pos2, vec2, Align2, Id, Order, Rect, Sense, Ui};
 use orbiters_i18n::{fill, mark, tr};
 use orbiters_ui::anim::{self, Spring};
@@ -13,7 +14,7 @@ use orbiters_ui::icons;
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::widgets::{self, Button, Size, Variant};
 
-pub use crate::vrchat_link_ui::{ELSEWHERE_BEFORE, LINKING, NEVER, NOT_NOW, TITLE, WHY, YES};
+pub use crate::vrchat_link_ui::{ELSEWHERE_BEFORE, LINKING, NEVER, NOT_NOW, SIGN_IN_WAITS, TITLE, WHY, WHY_SIGN_IN, YES};
 pub const LINKED: &str = mark("{name} is linked to your Orbiters account.");
 pub const ELSEWHERE: &str = mark("{name} is linked to another Orbiters account, so it stays there.");
 pub const UNLINKED: &str = mark("{name} was unlinked.");
@@ -49,6 +50,8 @@ pub fn unread_line(unread: &Unread) -> String {
 pub const HOW_APP: &str = mark("Linked from Orbiters - N4N0");
 pub const HOW_STAFF: &str = mark("Linked by Orbiters staff");
 pub const HOW_GROUP: &str = mark("Imported from a VRChat group");
+/// Linked by Orbiters to the member of the same name, not seen playing here yet.
+pub const HOW_NAME: &str = mark("Linked by Orbiters: it has your name");
 pub const MAX: &str = mark("{count} VRChat accounts at most: unlink one to link another.");
 
 /// How a link was made, in words: older links made with a sign-in, a friend request or a code read as the app's.
@@ -56,6 +59,7 @@ pub fn how(account: &Linked) -> &'static str {
     let words = match account.how.as_str() {
         "staff" => HOW_STAFF,
         "group" => HOW_GROUP,
+        links::NAME_MATCH => HOW_NAME,
         _ => HOW_APP,
     };
     tr(words)
@@ -73,9 +77,9 @@ pub fn said(said: &Said) -> String {
 }
 
 /// The line under the question: a refused Yes's words (`failed`), else that another Orbiters account holds it, else what the link is for
-/// (`why`: it is on this server); none otherwise.
-fn line(offer: &Offer, failed: Option<String>, why: bool) -> Option<String> {
-    failed.or_else(|| offer.elsewhere.then(|| fill(tr(ELSEWHERE_BEFORE), &[("name", &offer.display_name)]))).or_else(|| why.then(|| tr(WHY).to_string()))
+/// (`why`: what is true of it on this server); none otherwise.
+fn line(offer: &Offer, failed: Option<String>, why: Option<&'static str>) -> Option<String> {
+    failed.or_else(|| offer.elsewhere.then(|| fill(tr(ELSEWHERE_BEFORE), &[("name", &offer.display_name)]))).or_else(|| why.map(|w| tr(w).to_string()))
 }
 
 /// The account's picture in a circle of `d` points at `c`, or a person on the accent's ground (no picture, or not loaded yet).
@@ -163,8 +167,17 @@ fn question(ui: &mut Ui, cx: &mut Cx, index: usize, status: &Status, offer: &Off
     let busy = status.busy.is_some();
     let failed = crate::vrchat_link_ui::failed(status, &offer.vrchat_id);
     let warn = failed.is_some();
-    let line = line(offer, failed, status.friends_on_claim);
-    let yes = Button::new(tr(if busy { LINKING } else { YES })).icon(icons::LINK_SIMPLE).variant(Variant::Primary).size(Size::Sm).enabled(!busy).id_salt("home-vrchat-link-yes");
+    let why = match status.sign_in {
+        // (A Yes whose browser was closed shows the question again, with its Yes.)
+        true if status.about.as_ref() == Some(&offer.vrchat_id) && cx.snap.account.state == crate::state::AccountState::SigningIn => Some(SIGN_IN_WAITS),
+        true => Some(WHY_SIGN_IN),
+        false => status.friends_on_claim.then_some(WHY),
+    };
+    let line = line(offer, failed, why);
+    let mut yes = Button::new(tr(if busy { LINKING } else { YES })).icon(icons::LINK_SIMPLE).variant(Variant::Primary).size(Size::Sm).enabled(!busy).id_salt("home-vrchat-link-yes");
+    if status.sign_in {
+        yes = yes.hint(tr(super::sign_in_words::IN_BROWSER));
+    }
     let later = Button::new(tr(NOT_NOW)).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("home-vrchat-link-not-now");
     let mut never = Button::new(tr(NEVER)).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("home-vrchat-link-never");
 
@@ -240,7 +253,7 @@ pub fn popup(ui: &mut Ui, ctl: &Ctl, status: &Status, page: Rect, picture: Optio
     let title = fill(tr(TITLE), &[("name", &offer.display_name)]);
     let failed = crate::vrchat_link_ui::failed(status, &offer.vrchat_id);
     let warn = failed.is_some();
-    let text = line(offer, failed, status.friends_on_claim);
+    let text = line(offer, failed, status.friends_on_claim.then_some(WHY));
     let tg = ui.painter().layout_job(Txt::new(&title, 15.0).weight(weight::SEMIBOLD).line_height(21.0).job(text_w));
     let bg = text.as_ref().map(|t| ui.painter().layout_job(Txt::new(t, 12.5).line_height(18.0).job(text_w)));
     let words_h = tg.size().y + bg.as_ref().map_or(0.0, |g| 6.0 + g.size().y);
@@ -363,7 +376,7 @@ pub fn settings_card(ui: &mut Ui, cx: &Cx, confirm: &mut Option<Confirm>) {
         let offer = status.offer.as_ref().or(status.manual_offer.as_ref());
         if let Some(offer) = offer {
             let title = fill(tr(TITLE), &[("name", &offer.display_name)]);
-            let sub = line(offer, crate::vrchat_link_ui::failed(status, &offer.vrchat_id), status.friends_on_claim);
+            let sub = line(offer, crate::vrchat_link_ui::failed(status, &offer.vrchat_id), status.friends_on_claim.then_some(WHY));
             widgets::field(ui, &title, sub.as_deref(), 160.0, |ui| {
                 if Button::new(tr(if busy { LINKING } else { YES })).icon(icons::LINK_SIMPLE).variant(Variant::Primary).size(Size::Sm).enabled(!busy).id_salt("settings-vrchat-link-yes").show(ui).clicked() {
                     cx.ctl.vrchat_link(Ask::Link { vrchat_id: offer.vrchat_id.clone() });

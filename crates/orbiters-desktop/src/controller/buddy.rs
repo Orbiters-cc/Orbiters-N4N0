@@ -5,7 +5,7 @@ use super::Shared;
 use crate::state::{BuddyDoor, BuddyHeld, BuddyStage, BuddyStatus, Snapshot};
 
 /// Its process, as `children::start` and the footprint name it.
-pub const ROLE: &str = "desktop-avatar"; // i18n: not shown (a process's role)
+pub const ROLE: &str = crate::last_ends::AVATAR;
 
 /// The avatar that is to be out, or goes as soon as it can: the one Home shows, while the switch is on; or is made ready for that.
 pub fn wanted(snap: &Snapshot) -> Option<&str> {

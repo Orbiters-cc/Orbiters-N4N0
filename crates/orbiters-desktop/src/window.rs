@@ -8,7 +8,9 @@ use crate::ipc::{Client, Endpoint, Role};
 use anyhow::Context as _;
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::settings::WindowGpu;
-use std::sync::Arc;
+use orbiters_core::locks::*;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 const TITLE: &str = "Orbiters - N4N0";
 
@@ -51,8 +53,30 @@ fn ground_from_args(args: &[String]) -> Option<egui::Color32> {
     Some(egui::Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8))
 }
 
-pub fn run(args: &[String]) -> anyhow::Result<()> {
-    let endpoint = Endpoint::from_args(args).context("--window needs --service <port> <token>")?;
+/// The link begun before all else ([`link_first`]).
+static FIRST: Mutex<Option<JoinHandle<anyhow::Result<Arc<Client>>>>> = Mutex::new(None);
+
+/// The first a window's process does (`args`: the whole command line): its link, on a thread. Whatever of its start is held after that (a file
+/// an antivirus looks at, a lock, a driver), the service hears where it stands, and why; a process that never linked said nothing for 60 s
+/// (60317, 60388, 60389). Only where the service told the graphics card: it listens then, or is about to. It touches no file.
+pub fn link_first(args: &[String]) {
+    let Some(("--window", args)) = args.split_first().map(|(mode, args)| (mode.as_str(), args)) else { return };
+    let Some(endpoint) = Endpoint::from_args(args).filter(|_| gpu_from_args(args).is_some()) else { return };
+    // (what `--say-state` prints begins with the link's first state: main has yet to read it)
+    if args.iter().any(|a| a == "--say-state") {
+        return;
+    }
+    begins(args);
+    let link = move || {
+        let client = Client::connect(&endpoint, Role::Window);
+        orbiters_core::start_trace::stage("linked");
+        client
+    };
+    *FIRST.locked() = std::thread::Builder::new().name("window-link".into()).spawn(link).ok();
+}
+
+/// This thread is the window's own; and what a test makes go wrong before it links.
+fn begins(args: &[String]) {
     #[cfg(windows)]
     let calls = |thread| crate::overlay::stall::stack::Calls::of(thread).to_string();
     #[cfg(not(windows))]
@@ -63,6 +87,14 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     }
     if crate::window_up::test_word("silent") {
         crate::children::hang_here();
+    }
+}
+
+pub fn run(args: &[String]) -> anyhow::Result<()> {
+    let endpoint = Endpoint::from_args(args).context("--window needs --service <port> <token>")?;
+    let first = FIRST.locked().take();
+    if first.is_none() {
+        begins(args);
     }
     // Whoever opened a page waits for its captures.
     orbiters_core::bundle::listed_for_a_person();
@@ -108,10 +140,17 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let link = match told_gpu {
         Some(_) => {
             let endpoint = endpoint.clone();
-            Link::Coming(std::thread::Builder::new().name("window-link".into()).spawn(move || {
-                crate::pages::home::seen::read();
-                let client = Client::connect(&endpoint, Role::Window);
-                orbiters_core::start_trace::stage("linked");
+            Link::Coming(std::thread::Builder::new().name("window-first-state".into()).spawn(move || {
+                let client = match first {
+                    Some(first) => first.join().unwrap_or_else(|_| Err(anyhow::anyhow!("the link to the service failed"))), // i18n: not shown (the window's log)
+                    None => {
+                        let client = Client::connect(&endpoint, Role::Window);
+                        orbiters_core::start_trace::stage("linked");
+                        client
+                    }
+                };
+                // (small files, for Home's first picture: in a moment, or that is without them)
+                let _ = orbiters_core::at_hand::within(crate::pages::home::seen::read);
                 if let Ok(client) = &client {
                     crate::home_character::ahead::begin(&client.snapshot());
                 }

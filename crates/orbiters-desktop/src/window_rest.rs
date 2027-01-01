@@ -391,11 +391,14 @@ pub mod resume {
     }
 
     pub fn save(page: &str) {
-        let f = file();
-        if let Some(dir) = f.parent() {
-            std::fs::create_dir_all(dir).or_log("a folder could not be made");
-        }
-        std::fs::write(f, format!("{} {page}", now_s())).or_log("a file could not be written");
+        let (f, text) = (file(), format!("{} {page}", now_s()));
+        // (whoever saves it has a window to open or to close, and does not wait for a file that is held)
+        let _ = orbiters_core::at_hand::within(move || {
+            if let Some(dir) = f.parent() {
+                std::fs::create_dir_all(dir).or_log("a folder could not be made");
+            }
+            std::fs::write(f, text).or_log("a file could not be written");
+        });
     }
 
     /// After the page's name: the window was full screen, which its kept place does not say.
@@ -414,9 +417,12 @@ pub mod resume {
     /// The page saved, once (the file goes), when it is recent.
     pub fn take() -> Option<String> {
         let f = file();
-        let text = std::fs::read_to_string(&f).ok()?;
-        let _ = std::fs::remove_file(&f);
-        parse(&text, now_s())
+        let text = orbiters_core::at_hand::within(move || {
+            let text = std::fs::read_to_string(&f).ok()?;
+            let _ = std::fs::remove_file(&f);
+            Some(text)
+        });
+        parse(&text??, now_s())
     }
 
     pub(super) fn parse(text: &str, now: u64) -> Option<String> {
@@ -705,8 +711,9 @@ mod tests {
     /// or draws in memory), with why. A thread added later and not classified fails this test.
     #[test]
     fn every_thread_the_window_starts_is_counted_or_classified() {
-        const IDLE: [(&str, &str); 25] = [
-            ("window.rs:window-link", "makes the link to the service once, while the GPU starts, before the first frame"),
+        const IDLE: [(&str, &str); 26] = [
+            ("window.rs:window-link", "makes the link to the service once, before anything else of the window"),
+            ("window.rs:window-first-state", "waits for that link while the GPU starts, before the first frame"),
             ("pages/editor/preview.rs", "draws the editor's previews in memory"),
             ("pages/gallery/live.rs", "draws the cards of 3D captures in memory, from small sets it keeps on the disk (a cache)"),
             ("pages/gallery_select.rs", "fetches pictures to hand out by a drag (a cache)"),

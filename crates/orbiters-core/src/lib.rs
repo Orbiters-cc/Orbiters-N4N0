@@ -5,6 +5,7 @@ use orbiters_test_disk as _;
 
 pub mod account;
 pub mod anticheat;
+pub mod at_hand;
 pub mod app_log;
 pub mod appearance;
 pub mod assets;

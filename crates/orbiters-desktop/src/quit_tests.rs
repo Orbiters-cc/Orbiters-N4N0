@@ -29,6 +29,9 @@ enum Layout {
     Dev,
     /// The programs side by side in a folder of their own, as the setup lays them.
     Installed,
+    /// The same with a program of its own, that a test may hold: it is asked for its window by the one cargo built.
+    #[cfg(windows)]
+    Own,
 }
 
 /// Where the built programs are: the test program is in `<target>/<profile>/deps` (`ORBITERS_TEST_PROGRAMS`: another folder, to run the
@@ -49,6 +52,10 @@ struct Run {
 
 impl Run {
     fn start(layout: Layout, hang: Option<&str>) -> Self {
+        Self::start_as(layout, hang, &["--hidden"])
+    }
+
+    fn start_as(layout: Layout, hang: Option<&str>, as_what: &[&str]) -> Self {
         let root = std::env::temp_dir().join(format!("orbiters-quit-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(root.join("config")).unwrap();
         if std::env::var_os("ORBITERS_TEST_PROGRAMS").is_some() {
@@ -60,13 +67,13 @@ impl Run {
         let (desktop, capture) = (built("orbiters-desktop"), built("orbiters-capture"));
         assert!(desktop.is_file() && capture.is_file(), "build them first: cargo build -p orbiters-desktop -p orbiters-capture");
         let exe = match layout {
-            Layout::Dev => desktop,
-            Layout::Installed => {
+            Layout::Dev => desktop.clone(),
+            _ => {
                 let dir = root.join("Programs").join("Orbiters - N4N0");
                 std::fs::create_dir_all(&dir).unwrap();
                 for from in [&desktop, &capture] {
                     let to = dir.join(from.file_name().unwrap());
-                    if std::fs::hard_link(from, &to).is_err() {
+                    if layout != Layout::Installed || std::fs::hard_link(from, &to).is_err() {
                         std::fs::copy(from, &to).unwrap();
                     }
                 }
@@ -74,9 +81,11 @@ impl Run {
             }
         };
         let mut cmd = Command::new(&exe);
-        cmd.arg("--hidden").arg("--sandbox").arg(&root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        cmd.args(as_what).arg("--sandbox").arg(&root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         sandboxed(&mut cmd, &root, hang);
         let service = cmd.spawn().unwrap();
+        #[cfg(windows)]
+        let exe = if layout == Layout::Own { desktop } else { exe };
         Self { root, exe, service }
     }
 

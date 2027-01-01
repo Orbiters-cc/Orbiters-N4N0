@@ -168,9 +168,48 @@ pub(super) fn shader_file(parts: &[&[u8]]) -> Option<PathBuf> {
     Some(SHADERS.get()?.join(alloc::format!("{}.dxbc", key(parts))))
 }
 
+/// How long a shader waits for its file: compiling it takes some 20 ms, and a file that somebody looks at (an antivirus) may take a minute.
+const WITHIN: core::time::Duration = core::time::Duration::from_millis(500);
+
+/// What `job` comes to, if it is over [`WITHIN`]; done on one thread kept for it. Once one is not, nothing more is asked of the folder by this
+/// process until it is (batch 1323: one file held, and the window did not open). As `orbiters_core::at_hand`, which this crate does not know.
+fn within<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::mpsc::{channel, Sender};
+    type Job = Box<dyn FnOnce() + Send>;
+    static JOBS: OnceLock<Option<Mutex<Sender<Job>>>> = OnceLock::new();
+    static GIVEN: AtomicU64 = AtomicU64::new(0);
+    static OVER: AtomicU64 = AtomicU64::new(0);
+    static LEFT: AtomicU64 = AtomicU64::new(0);
+    let jobs = JOBS.get_or_init(|| {
+        let (tx, rx) = channel::<Job>();
+        std::thread::Builder::new().name("kept-shaders".into()).spawn(move || rx.into_iter().for_each(|job| job())).ok().map(|_| Mutex::new(tx))
+    });
+    let (tx, rx) = channel();
+    let id = {
+        let jobs = jobs.as_ref()?.lock().unwrap_or_else(|p| p.into_inner());
+        if LEFT.load(Ordering::Acquire) > OVER.load(Ordering::Acquire) {
+            return None;
+        }
+        let id = GIVEN.fetch_add(1, Ordering::AcqRel) + 1;
+        let job = move || {
+            let _ = tx.send(job());
+            OVER.store(id, Ordering::Release);
+        };
+        jobs.send(Box::new(job)).ok()?;
+        id
+    };
+    let done = rx.recv_timeout(WITHIN).ok();
+    if done.is_none() {
+        LEFT.fetch_max(id, Ordering::AcqRel);
+    }
+    done
+}
+
 /// What was kept in `file`, if it is whole.
 pub(super) fn kept_shader(file: &std::path::Path) -> Option<Vec<u8>> {
-    let bytes = std::fs::read(file).ok()?;
+    let file = file.to_path_buf();
+    let bytes = within(move || std::fs::read(file).ok()).flatten()?;
     whole(&bytes).then_some(bytes)
 }
 
@@ -180,6 +219,11 @@ pub(super) fn keep_shader(file: &std::path::Path, bytes: &[u8]) {
     if !whole(bytes) {
         return;
     }
+    let (file, bytes) = (file.to_path_buf(), bytes.to_vec());
+    within(move || keep_in(&file, &bytes));
+}
+
+fn keep_in(file: &std::path::Path, bytes: &[u8]) {
     let Some(dir) = file.parent() else { return };
     let _ = std::fs::create_dir_all(dir);
     let temp = file.with_extension(alloc::format!("{}.tmp", std::process::id()));
@@ -204,9 +248,12 @@ pub(super) fn keep_shader(file: &std::path::Path, bytes: &[u8]) {
 
 /// A kept shader read back is marked used (its time), so that the folder keeps what is in use.
 pub(super) fn touch(file: &std::path::Path) {
-    if let Ok(f) = std::fs::File::options().write(true).open(file) {
-        let _ = f.set_modified(std::time::SystemTime::now());
-    }
+    let file = file.to_path_buf();
+    within(move || {
+        if let Ok(f) = std::fs::File::options().write(true).open(file) {
+            let _ = f.set_modified(std::time::SystemTime::now());
+        }
+    });
 }
 
 #[cfg(test)]

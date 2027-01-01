@@ -1023,7 +1023,9 @@ fn read_places(ctx: &egui::Context, cx: &Cx, state: &mut State) -> bool {
     {
         let mut s = state.places.history.locked();
         if s.value.is_none() && s.at.is_none() && !s.busy {
-            s.value = HistoryView::before(&file).map(Arc::new);
+            // (in a moment, or once it is read anew: the page's first picture waits for it)
+            let before = file.clone();
+            s.value = orbiters_core::at_hand::within(move || HistoryView::before(&before)).flatten().map(Arc::new);
         }
     }
     refresh(&state.places.history, HISTORY_EVERY, ctx, "history", move || {

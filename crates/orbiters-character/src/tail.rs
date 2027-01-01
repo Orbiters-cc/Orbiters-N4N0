@@ -232,6 +232,23 @@ impl Gap {
 /// Turned all the way out of the gap a tail goes so far round toward that side, and is lifted so far, degrees.
 const ROUND_TO: f32 = 80.0;
 const LIFTED: f32 = 45.0;
+/// Who goes about has it out of there no faster than this, a second: a tail that is somewhere else from one picture to the next is
+/// worse than one that passes behind the legs while they spin round.
+const GOES: f32 = 3.0;
+/// The least of 0 to 1 that does, as fine as a third of a degree; all of it where nothing does.
+fn least(does: impl Fn(f32) -> bool) -> f32 {
+    if does(0.0) {
+        return 0.0;
+    }
+    const STEPS: u32 = 16;
+    let first = (1..=STEPS).map(|i| i as f32 / STEPS as f32).find(|k| does(*k)).unwrap_or(1.0);
+    let (mut lo, mut hi) = (first - 1.0 / STEPS as f32, first);
+    for _ in 0..4 {
+        let mid = (lo + hi) * 0.5;
+        if does(mid) { hi = mid } else { lo = mid }
+    }
+    hi
+}
 
 /// Seconds each of the eight parts is behind the one before it.
 const LATE: f32 = 0.075;
@@ -300,6 +317,8 @@ pub(crate) struct Living {
     aside: Eases,
     has: f32,
     walks: f32,
+    /// How it was turned a frame ago, degrees.
+    faced: f32,
     /// In an animation it is on one side from beginning to end: what is written for the other one is done the other way round, -1.
     stays: bool,
     own: f32,
@@ -307,6 +326,8 @@ pub(crate) struct Living {
     /// How far it is turned out of the [`Gap`], and on which side of the picture it is.
     clear: f32,
     seen: f32,
+    /// How much of the turn to the other side is left.
+    other: f32,
     /// Seconds a hand has had it, and how much it has it, 1 all: it takes over and lets go little by little.
     grip: f32,
     hand: f32,
@@ -332,11 +353,13 @@ impl Default for Living {
             aside: Eases::default(),
             has: 0.0,
             walks: 0.0,
+            faced: 0.0,
             stays: false,
             own: 0.0,
             mirror: Eases { x: 1.0, v: 0.0 },
             clear: 0.0,
             seen: 1.0,
+            other: 0.0,
             grip: 0.0,
             hand: 0.0,
         }
@@ -381,34 +404,30 @@ impl Living {
         let x = (gap.hips * Vec3::new(0.77 * self.on.x, 0.0, -0.64)).x;
         if x * self.seen < 0.0 {
             self.seen = -self.seen;
+            // (Who goes about has it still turned out to the other side: that goes back by and by, not over at once.)
+            if !self.stays {
+                std::mem::swap(&mut self.clear, &mut self.other);
+            }
         }
         let side = self.seen;
         let counts = smooth(x.abs() / 0.22) * smooth(((gap.hips * Vec3::Y).y - 0.1) / 0.3) * (1.0 - smooth(self.hand));
         // Round by way of its back, up to that side and not past it.
-        let on = |v: Vec3| (v.z * -side).atan2(v.x * side).to_degrees();
-        let way = if on(back) < 0.0 { -1.0 } else { 1.0 };
         let mid = at.iter().skip(1).fold(Vec3::ZERO, |sum, p| sum + (*p - root));
-        let left = (on(mid) * way).max(0.0);
-        let turn = |k: f32| {
-            let round = (ROUND_TO * k).min(left) * way;
+        let to = |side: f32, mid: Vec3, k: f32| {
+            let on = |v: Vec3| (v.z * -side).atan2(v.x * side).to_degrees();
+            let way = if on(back) < 0.0 { -1.0 } else { 1.0 };
+            let round = (ROUND_TO * k).min((on(mid) * way).max(0.0)) * way;
             Quat::from_rotation_z((LIFTED * k * side).to_radians()) * Quat::from_rotation_y(-round.to_radians())
         };
+        self.other *= (-dt * (4.0 + 6.0 * self.hand)).exp();
+        let before = if self.other < 1e-3 { Quat::IDENTITY } else { to(-side, mid, self.other) };
+        let turn = |k: f32| to(side, before * mid, k) * before;
         let clear = |k: f32| at.iter().zip(thick).skip(1).all(|(p, t)| gap.lacks(root + turn(k) * (*p - root), *t, side) <= 0.0);
-        let mut needs = 0.0;
-        if counts > 0.0 && !clear(0.0) {
-            // The least that does, as fine as a third of a degree.
-            const STEPS: u32 = 16;
-            let first = (1..=STEPS).map(|i| i as f32 / STEPS as f32).find(|k| clear(*k)).unwrap_or(1.0);
-            let (mut lo, mut hi) = (first - 1.0 / STEPS as f32, first);
-            for _ in 0..4 {
-                let mid = (lo + hi) * 0.5;
-                if clear(mid) { hi = mid } else { lo = mid }
-            }
-            needs = hi * counts;
-        }
+        let needs = if counts > 0.0 { least(clear) * counts } else { 0.0 };
         // It goes back slowly: what swings does not come along with each swing.
+        let needs = if self.stays { needs } else { needs.min(self.clear + GOES * dt) };
         self.clear = needs.max(self.clear + (needs - self.clear) * (1.0 - (-dt * (2.0 + 8.0 * self.hand)).exp()));
-        if self.clear < 1e-3 { Quat::IDENTITY } else { turn(self.clear) }
+        if self.clear < 1e-3 { before } else { turn(self.clear) }
     }
 
     /// The stage's origin has moved by this, hip heights: the hips have not.
@@ -423,19 +442,27 @@ impl Living {
     fn beside(&mut self, f: &mut Frame, at: Vec3, held: f32, dt: f32) -> f32 {
         let first = self.hips.is_none();
         let ease = |x: &mut f32, to: f32, secs: f32| *x += (to - *x) * if first { 1.0 } else { 1.0 - (-dt / secs).exp() };
-        if self.stays {
-            ease(&mut self.own, aside(&f.pose.tail), 2.2);
-            let same = self.own * self.keeps;
-            let to = if first && same < 0.0 || same < -4.0 { -1.0 } else if first || same > 4.0 { 1.0 } else { 1f32.copysign(self.mirror.x) };
-            if first {
-                self.mirror = Eases { x: to, v: 0.0 };
-            } else {
-                self.mirror.toward(to, 5.0, dt);
-            }
-            let (t, m) = (&mut f.pose.tail, self.mirror.x);
-            (t.side, t.sway) = (t.side * m, t.sway * m);
-            t.parts.iter_mut().for_each(|p| p[1] *= m);
+        // How it is turned in a moment, the way it turns now: a tail is slow to follow.
+        let now = turned(f);
+        let by = if first || dt <= 0.0 { 0.0 } else { now - self.faced - 360.0 * ((now - self.faced) / 360.0).round() };
+        let soon = now + (by / dt.max(1e-3) * 0.15).clamp(-40.0, 40.0);
+        self.faced = now;
+        if !self.stays {
+            // (Who goes about has it behind once they turn aside, and keeps it on that side when they turn back.)
+            let to = if soon.abs() > 28.0 { -soon } else if first { aside(&f.pose.tail) - TURNS * soon } else { self.keeps };
+            self.keeps = if to < 0.0 { -1.0 } else { 1.0 };
         }
+        ease(&mut self.own, aside(&f.pose.tail), 2.2);
+        let same = self.own * self.keeps;
+        let to = if first && same < 0.0 || same < -4.0 { -1.0 } else if first || same > 4.0 { 1.0 } else { 1f32.copysign(self.mirror.x) };
+        if first {
+            self.mirror = Eases { x: to, v: 0.0 };
+        } else {
+            self.mirror.toward(to, 5.0, dt);
+        }
+        let (t, m) = (&mut f.pose.tail, self.mirror.x);
+        (t.side, t.sway) = (t.side * m, t.sway * m);
+        t.parts.iter_mut().for_each(|p| p[1] *= m);
         let t = &f.pose.tail;
         // (As it is seen from the front: turned aside, a body has its tail out beside it already, less so one that falls steeply.)
         let has = aside(t) - TURNS * turned(f);
@@ -443,9 +470,6 @@ impl Living {
         ease(&mut self.has, has, 2.2);
         let speed = self.hips.filter(|(was, _)| dt > 0.0 && was.distance(at) < 0.3).map_or(0.0, |(was, _)| { let go = at - was; go.x.hypot(go.z) / dt });
         ease(&mut self.walks, smooth((speed - 0.25) / 0.35), 0.35);
-        if !self.stays && self.has * self.keeps < if first { 0.0 } else { -9.0 } {
-            self.keeps = -self.keeps;
-        }
         // (One that is up shows over the hips, and who lies or leans far has it elsewhere.)
         let hangs = smooth((46.0 - t.lift) / 24.0) * smooth(((f.root.rot() * Vec3::Y).y - 0.5) / 0.3) * (1.0 - 0.6 * self.walks) * (1.0 - held);
         // (What swings toward the legs swings less far, so that it does not come between them.)
@@ -456,6 +480,13 @@ impl Living {
         } else {
             self.aside.toward(more, 4.0, dt);
             self.on.toward(self.keeps, 3.0, dt);
+        }
+        // (Straight behind the legs, as one that turns round has it for a moment, it goes over the gap between them and not through.)
+        if !self.stays {
+            let (sin, cos) = soon.to_radians().sin_cos();
+            let x = (0.77 * self.on.x * cos - 0.64 * sin) / 0.42;
+            let t = &mut f.pose.tail;
+            t.lift += (46.0 - t.lift).max(0.0) * (1.0 - x * x).max(0.0);
         }
         hangs
     }

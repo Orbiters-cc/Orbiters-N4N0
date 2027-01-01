@@ -1,5 +1,8 @@
 # Which model does what
 
+Every brief begins with the goal (AGENTS.md, section 0): N4N0 is there to remove friction around playing VRChat. No verification and no extra
+question, and none proposed.
+
 This table is Enzo's. Agents do not change it; when he changes the routing in a message, the orchestrator updates the
 table in the same turn. Last set 2026-12-20, in his words: "it depends on which provider is available, and I would
 primarily use opus 5.5 for implementation since I have a lot of credits for it and it's really good for UI. Astra 6.3 is

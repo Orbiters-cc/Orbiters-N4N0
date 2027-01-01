@@ -2,6 +2,8 @@
 
 > N4N0 has largely been developed with the help of LLMs (Claude Code, Codex, Gemini).
 
+**One goal: remove the friction around playing VRChat.**
+
 Free companion app for [VRChat](https://hello.vrchat.com/) on Windows and Apple silicon Macs: launcher, Unity project manager, and in-game VR/desktop overlay. It connects only through interfaces VRChat and SteamVR expose to other programs: no code injection, no reading of VRChat's memory, no change to its files.
 
 ![Orbiters - N4N0 Home: destination picker, Play in VR and Desktop, VRChat profiles, profile card, and friends list](docs/readme/home.webp)

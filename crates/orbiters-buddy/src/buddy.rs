@@ -1559,6 +1559,7 @@ fn came(air: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use orbiters_character::glam::Quat;
     use orbiters_character::made_up::{Build, character};
     use orbiters_character::mesh::Model;
     use orbiters_character::rig::Rig;
@@ -2351,5 +2352,86 @@ mod tests {
             }
             assert!(passes <= PASSES, "to {x}: {passes} frames");
         }
+    }
+    /// Hip joint, knee and ankle of each leg as the body looks at them, hip heights from between the hips: to its own side, up, ahead.
+    fn legs(p: &Player) -> [[Vec3; 3]; 2] {
+        use orbiters_character::rig::Part;
+        let back = Quat::from_rotation_y(-p.frame.root.yaw.to_radians());
+        let at = [[Part::ThighL, Part::ShinL, Part::FootL], [Part::ThighR, Part::ShinR, Part::FootR]].map(|l| l.map(|q| back * p.rig.part(&p.skel, q).0 / p.rig.unit));
+        let mid = (at[0][0] + at[1][0]) * 0.5;
+        at.map(|l| l.map(|v| (v - mid) * Vec3::new((l[0].x - mid.x).signum(), 1.0, 1.0)))
+    }
+    /// Hip heights a knee and a foot may go in a frame, seen from the hips: a low seat has the feet go far ahead, and quickly.
+    const KNEES: f32 = 0.12;
+    const STEPS: f32 = 0.19;
+    /// What is wrong with the legs, a frame after they were as in `was`. `eased`: it stands at ease, with a foot wherever that has it.
+    fn knotted(p: &Player, was: &mut [[Vec3; 3]; 2], eased: bool) -> Option<String> {
+        let now = legs(p);
+        let mut wrong = None;
+        for ([_, knee0, foot0], [hip, knee, foot]) in std::mem::replace(was, now).into_iter().zip(now) {
+            // The knee is ahead of the line from hip to ankle, or over it.
+            let line = (foot - hip).normalize_or(-Vec3::Y);
+            let off = (knee - hip) - line * (knee - hip).dot(line);
+            let ok = [
+                (knee.distance(knee0) < KNEES, "a knee jumps"),
+                (foot.distance(foot0) < STEPS, "a foot jumps"),
+                (eased || (0.04..0.26).contains(&knee.x), "a knee is not on its side"),
+                (eased || (0.04..0.22).contains(&foot.x), "a foot is not on its side"),
+                (foot.z > -0.2 && foot.y < 0.12, "a foot is behind it or over its hips"),
+                (off.z.max(off.y) > -0.02, "a knee bends back"),
+            ];
+            wrong = wrong.or(ok.iter().find(|o| !o.0).map(|o| format!("{}: knee {knee:.2?}, foot {foot:.2?}, before {knee0:.2?}, {foot0:.2?}", o.1)));
+        }
+        wrong
+    }
+    /// Down onto an edge, up again, and out of a fall or a leap: its legs go the way legs do.
+    #[test]
+    fn its_legs_stay_under_it_and_before_it() {
+        type Move = Box<dyn Fn(&Ctx, f32) -> Frame>;
+        let mut all: Vec<(String, f32, Move)> = vec![];
+        for room in [0.12, 0.3, 0.5, 1.0, 2.0] {
+            all.push((format!("gets up, {room} over the ground"), moves::UP, Box::new(move |c, t| moves::gets_up(c, t, room))));
+            all.push((format!("sits down, {room} over the ground"), moves::DOWN, Box::new(move |c, t| moves::sits_down(c, t, room))));
+        }
+        for hard in [0.0, 0.5, 1.0] {
+            all.push((format!("lands, {hard} hard"), moves::landed_secs(hard), Box::new(move |c, t| moves::landed(c, t, hard))));
+        }
+        for dir in [1.0, -1.0] {
+            let leap = moves::far_leap(0.8, dir);
+            all.push((format!("leaps {dir}"), leap.secs(), Box::new(move |c, t| leap.at(c, t))));
+        }
+        let large = Build { tall: 1.35, girth: 1.3, scale: 1.4, ..Build::HUMAN };
+        let mut found = vec![];
+        for (body, b) in [("as most", Build::HUMAN), ("small", Build::SMALL), ("large", large), ("on its toes", Build::DIGITIGRADE)] {
+            for (name, long, at) in &all {
+                let mut p = player(b);
+                (0..30).for_each(|_| p.advance_with(DT, |c| at(c, 0.0)));
+                let mut was = legs(&p);
+                let wrong = (0..(long / DT) as usize).map(|i| i as f32 * DT).find_map(|t| {
+                    p.advance_with(DT, |c| at(c, t));
+                    knotted(&p, &mut was, false).map(|w| format!("{body}, {name}, after {t:.2} s: {w}"))
+                });
+                found.extend(wrong);
+            }
+            // And as it does it: from standing, and to standing again.
+            for plan in [Plan::Sit { secs: 60.0 }, Plan::Sleep { secs: 60.0 }] {
+                let mut t = with_a_tail(b);
+                t.b.at_once(plan.clone());
+                let mut was = legs(&t.p);
+                for i in 0..(9.0 / DT) as usize {
+                    if i == (6.0 / DT) as usize {
+                        t.b.at_once(Plan::Stand { hobby: None, secs: 60.0 });
+                    }
+                    t.step();
+                    // (And while it goes over from that.)
+                    let eased = !t.b.doing.sits() || matches!(t.b.doing, Doing::SitDown) && t.b.t < 0.3;
+                    if let Some(w) = knotted(&t.p, &mut was, eased) {
+                        found.push(format!("{body}, {plan:?}, {} after {:.2} s: {w}", t.b.doing.name(), i as f32 * DT));
+                        break;
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "{}", found.join("\n"));
     }
 }

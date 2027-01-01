@@ -935,6 +935,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             about: None,
             unread: None,
             friends_on_claim: false,
+            sign_in: false,
         };
         s
     };
@@ -953,6 +954,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         about: None,
         unread: None,
         friends_on_claim: false,
+        sign_in: false,
     };
     // After Yes, the account was linked to another Orbiters account: Home says nothing of it (its report is in Settings).
     let mut link_elsewhere = vrchat_link(false, false, vec![]);

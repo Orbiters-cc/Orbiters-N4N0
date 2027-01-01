@@ -1426,6 +1426,11 @@ fn qm_scene_pointed(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: 
             let (pixels, px) = picture(&part, facts, None, None);
             blit(&mut image, w, &pixels, px, part.rect.min);
         }
+        // What is pointed at, in the sheet's band under it.
+        if let Some(band) = zones::place(Zone::SheetHint, client).filter(|_| facts.hint_band) {
+            let (pixels, px) = picture(&band, facts, None, None);
+            blit(&mut image, w, &pixels, px, band.rect.min);
+        }
     }
     let path = out.join(format!("{name}.png"));
     save_png(&path, &over_ground(&image, w, h))?;
@@ -5546,6 +5551,49 @@ pub(super) fn b1213_social_media_shots(out: &Path) -> anyhow::Result<()> {
                 f.gallery_scroll = 0.0;
                 qm_scene(&format!("b1213-social-activity-{name}-{tag}"), out, hd, &f, None, Some(Sheet::Social))?;
             }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// `--only b1331-links` (batch 1331), in `en` and `de`: the friends' list with "has N4N0" on, empty for each reason there is (batch 1329), and a
+/// friend who cannot be called: Call greyed out and pointed at, why in the sheet's band.
+pub(super) fn b1331_link_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::parts::vrchat_link::{Linked, Status};
+    use crate::state::{AccountState, CallContact, CallLink, CallsStatus};
+    use orbiters_i18n::Language;
+    use panels::{Sheet, SocialKey, SocialState};
+    let hd = vec2(1280.0, 720.0);
+    let me = "usr_0b120200-0000-4000-8000-ffffffffffff";
+    let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, ..Default::default() };
+    let sheet = |f: Facts| Facts { sheet: Some(Sheet::Social), sheet_title: "Social".into(), ..f };
+    for language in [Language::En, Language::De] {
+        orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
+            let tag = language.tag();
+            let base = social_snap(&SocialWorld { online: 6, offline: 4, long: false, signed_in: true, room: false, n4n0: true });
+            // (Where, "Let my VRChat friends find me", the link verified, a claim enough on this server, Orbiters answered.)
+            for (name, find_me, proven, on_claim, answered) in [("codes-off", false, true, false, false), ("unverified", true, false, false, false), ("none-verified", true, true, false, true), ("none", true, true, true, true)] {
+                let mut s = base.clone();
+                s.account.state = AccountState::SignedIn { username: "Desktop Tester".into() };
+                let mut settings = (*s.settings).clone();
+                settings.consent.friends = find_me;
+                s.settings.set(settings);
+                let linked = Linked { vrchat_id: me.into(), display_name: "Sample Me".into(), how: if proven { "staff" } else { "claimed" }.into(), proven, primary: true, ..Default::default() };
+                s.vrchat_link = Status { read: true, open: true, max: 5, accounts: vec![linked], friends_on_claim: on_claim, ..Default::default() };
+                let mut social = (*s.social).clone();
+                social.account = Some(me.into());
+                social.play_intents.open = answered;
+                s.social.set(social);
+                let state = SocialState { with_n4n0: Some(true), ..Default::default() };
+                qm_scene(&format!("b1331-list-{name}-{tag}"), out, hd, &sheet(social_facts(&s, &state, true, &idle)), None, Some(Sheet::Social))?;
+            }
+            let mut s = base.clone();
+            s.n4n0.calls.set(CallsStatus { link: CallLink::Linked { account: "usr_sample".into() }, contacts: vec![CallContact { id: "c_0".into(), name: "Someone Else".into() }], contacts_known: true, ..Default::default() });
+            let state = SocialState { open: SocialKey::Person(panels::share_sheet::person_key(&person_id(0))), ..Default::default() };
+            let pointed = Some(panels::Action::Page(orbiters_n4n0_core::menu::Target::Call));
+            let f = Facts { can_call: true, pointed, hint_band: true, ..sheet(social_facts(&s, &state, true, &idle)) };
+            qm_scene(&format!("b1331-call-closed-{tag}"), out, hd, &f, None, Some(Sheet::Social))?;
             Ok(())
         })?;
     }

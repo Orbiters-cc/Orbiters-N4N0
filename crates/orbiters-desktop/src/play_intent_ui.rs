@@ -6,13 +6,13 @@
 //!   modest repaint cadence (~15 Hz desktop, ~8 Hz overlay) only while visible and `!reduce_motion`.
 
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Id, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
-use orbiters_i18n::{mark, tr};
+use orbiters_i18n::{mark, tr, tr_ctx};
 use orbiters_ui::theme::{self, weight, Txt};
 use orbiters_ui::{icons, paint, widgets};
 use std::f32::consts::TAU;
 use std::time::Duration;
 
-pub const LABEL: &str = mark("Want to play with you");
+/// The heading over the friends who want to ("they want to play with you"). The button says it of oneself: [`label`].
 pub const SECTION_TITLE: &str = mark("Want to play with you");
 pub const STOP_LABEL: &str = mark("Stop wanting to play");
 pub const DISMISS_TOOLTIP: &str = mark("Dismiss — they won't be notified");
@@ -25,6 +25,12 @@ pub const OVERLAY_STOP_CAPTION: &str = mark("Stops showing your active signal.")
 const DESKTOP_ANIM_STEP: Duration = Duration::from_millis(66);
 /// Quantized steps for the overlay's modest ~8 Hz animation cycle (24 steps = 3.0 s per loop).
 pub const OVERLAY_PHASE_STEPS: u8 = 24;
+
+/// The button's words, said by the one who presses it ("I want to play with you"): another sentence than the heading's in most languages, where
+/// German had "They want to play with you" on both (batch 1331).
+pub fn label() -> &'static str {
+    tr_ctx("button, said of oneself", "Want to play with you")
+}
 
 /// What clicking the desktop "Want to play with you" button asked to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,7 +180,7 @@ pub fn paint_button(
         theme::fg_3()
     };
 
-    let text = tr(LABEL);
+    let text = label();
     let galley = p.layout_no_wrap(text.to_string(), font.clone(), ink);
     let icon_gap = 6.0;
     let total_w = icon_size + icon_gap + galley.size().x;
@@ -304,7 +310,7 @@ const STOP_CHIP_MIN_W: f32 = 196.0;
 
 /// Desired width of the desktop pill button (including room for the optional Stop chip when active).
 pub fn desktop_button_width(ui: &Ui, active: bool) -> f32 {
-    sized_width(widgets::text_size(ui, &Txt::new(tr(LABEL), 12.5).weight(weight::SEMIBOLD)).x, active)
+    sized_width(widgets::text_size(ui, &Txt::new(label(), 12.5).weight(weight::SEMIBOLD)).x, active)
 }
 
 /// From the label's width: an active button is never too narrow for its Stop chip, whatever the language (a short

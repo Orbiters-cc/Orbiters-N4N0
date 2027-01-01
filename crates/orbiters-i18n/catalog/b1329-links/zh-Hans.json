@@ -6,7 +6,7 @@
   "Orbiters says whether {name} has N4N0 only to a verified VRChat account, and yours isn't verified.": "Orbiters 只向已验证的 VRChat 账号告知 {name} 是否有 N4N0，而你的账号未经验证。",
   "No N4N0 seen for {name}. If they use it, they may still have to press “{yes}” there while VRChat runs, or sign in to VRChat in it.": "未看到 {name} 的 N4N0。如果对方在用，可能还需要在 VRChat 运行时于其中点按“{yes}”，或在其中登录 VRChat。",
   "No N4N0 seen for {name}. If they use it, their VRChat account may not be linked to Orbiters, or the link isn't verified.": "未看到 {name} 的 N4N0。如果对方在用，其 VRChat 账号可能未关联到 Orbiters，或该关联未经验证。",
-  "{name} can't be called right now. Calls need N4N0 open and a verified VRChat link on both sides.": "现在无法呼叫 {name}。双方都需要打开 N4N0，并且 VRChat 关联已验证。",
+  "Both of you need N4N0 open and a verified VRChat link.": "双方都需要打开 N4N0，并且 VRChat 关联已验证。",
   "“Let my VRChat friends find me” is off in Settings, so N4N0 can't tell which friends have it.": "设置中的“让我的 VRChat 好友能找到我”已关闭，因此 N4N0 无法得知哪些好友有它。",
   "Orbiters says which friends have N4N0 only to a verified VRChat account, and yours isn't verified.": "Orbiters 只向已验证的 VRChat 账号告知哪些好友有 N4N0，而你的账号未经验证。",
   "Your friends with N4N0 then see that you have it too, and you can tell each other you want to play.": "这样，有 N4N0 的好友就能看到你也有，你们还可以互相告知想一起玩。",

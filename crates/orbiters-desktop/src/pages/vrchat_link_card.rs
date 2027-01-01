@@ -1,5 +1,5 @@
 //! Linking the VRChat account played here (controller/vrchat_link.rs): Home's section ("Link Nova to your Orbiters
-//! account?" Yes / Not now), its popup once per account (with "Don't ask again for this account"; the same question over the
+//! account?" Yes / Not now / "Don't ask again for this account"), the other pages' popup once per account (the same question over the
 //! game: [`crate::vrchat_link_ui`]), and Settings' list of the VRChat accounts linked (how each was linked, the primary,
 //! Unlink). Owner 2026-12-16: one question and one Yes, "no further verification, we're not a bank".
 
@@ -125,81 +125,112 @@ fn kept_picture(ctx: &egui::Context, offer: &Offer) -> Option<egui::TextureId> {
     ctx.data(|d| d.get_temp::<(String, egui::TextureId)>(picture_id())).filter(|(id, _)| *id == offer.vrchat_id).map(|(_, t)| t)
 }
 
-/// Home's section: the offer while there is one, then what Yes came to (until the account played changes).
+fn on_home_id() -> Id {
+    Id::unique("orbiters-vrchat-link-on-home")
+}
+
+/// Home's section: the question while there is one, then what Yes came to (until the account played changes). It has its place in the page,
+/// under Play, and the page makes room for it: floating over Home it covered Play in Desktop in a small window (batch 1331).
 pub fn card(ui: &mut Ui, cx: &mut Cx, index: usize) {
     let status = cx.snap.vrchat_link.clone();
-    // The popup already asks this question. Home keeps it only after the popup has closed.
-    if status.offer.as_ref().is_some_and(|o| o.popup) {
+    if let Some(offer) = &status.offer {
+        question(ui, cx, index, &status, offer);
         return;
     }
-    let offer = status.offer.clone();
     // (That another Orbiters account holds it is said, and reported, in Settings alone: the owner, 2026-12-31.)
-    let outcome = status.said.as_ref().filter(|s| !matches!(s, Said::Unlinked { .. } | Said::Elsewhere { .. })).map(said);
-    if offer.is_none() && outcome.is_none() {
-        return;
-    }
+    let Some(outcome) = status.said.as_ref().filter(|s| !matches!(s, Said::Unlinked { .. } | Said::Elsewhere { .. })).map(said) else { return };
     let w = ui.available_width();
     let text_w = (w - 64.0 - 24.0).max(160.0);
-    let failed = offer.as_ref().and_then(|o| crate::vrchat_link_ui::failed(&status, &o.vrchat_id));
+    let measured = ui.painter().layout_job(Txt::new(&outcome, 12.5).line_height(17.5).job(text_w)).size().y;
+    let (rect, _) = ui.allocate_exact_size(vec2(w, (20.0 + measured + 18.0).max(64.0)), Sense::hover());
+    let (rect, alpha) = super::entering(ui, cx, index, rect);
+    let mut p = ui.painter().clone();
+    p.multiply_opacity(alpha);
+    widgets::frame(&p, rect, 14.0, theme::surface());
+    let chip = Rect::from_min_size(pos2(rect.left() + 14.0, rect.top() + 16.0), vec2(32.0, 32.0));
+    p.rect_filled(chip, theme::radius(10.0), theme::alpha(theme::accent(), 0.14));
+    widgets::icon(&p, chip.center(), icons::LINK_SIMPLE, 15.0, theme::accent());
+    words(&p, pos2(chip.right() + 14.0, rect.top() + 22.0), &outcome, 12.5, theme::fg_2(), text_w);
+}
+
+/// The question in one row: the account's picture, the words, the answers at the right, or under the words where the page is too narrow for
+/// both; then what it is for. "Don't ask again" is in words, as a way to end a question is not to be searched for; its sign alone, with the
+/// words as its hint, only where a page is too narrow for the three answers in a row.
+fn question(ui: &mut Ui, cx: &mut Cx, index: usize, status: &Status, offer: &Offer) {
+    let ctx = ui.ctx().clone();
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data_mut(|d| d.insert_temp(on_home_id(), pass));
+    let busy = status.busy.is_some();
+    let failed = crate::vrchat_link_ui::failed(status, &offer.vrchat_id);
     let warn = failed.is_some();
-    let line = match &offer {
-        Some(o) => line(o, failed, status.friends_on_claim),
-        None => outcome.clone(),
-    };
-    let measured = line.as_ref().map_or(0.0, |l| ui.painter().layout_job(Txt::new(l, 12.5).line_height(17.5).job(text_w)).size().y);
-    let height = match &offer {
-        Some(_) => 18.0 + 24.0 + if line.is_some() { measured + 10.0 } else { 4.0 } + 32.0 + 18.0,
-        None => 20.0 + measured + 18.0,
+    let line = line(offer, failed, status.friends_on_claim);
+    let yes = Button::new(tr(if busy { LINKING } else { YES })).icon(icons::LINK_SIMPLE).variant(Variant::Primary).size(Size::Sm).enabled(!busy).id_salt("home-vrchat-link-yes");
+    let later = Button::new(tr(NOT_NOW)).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("home-vrchat-link-not-now");
+    let mut never = Button::new(tr(NEVER)).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("home-vrchat-link-never");
+
+    let w = ui.available_width();
+    let (left, right) = (60.0, 14.0);
+    let whole = (w - left - right).max(120.0);
+    let mut widths = [yes.desired_width(ui), later.desired_width(ui), never.desired_width(ui)];
+    let signed = widths.iter().sum::<f32>() + 8.0 + 4.0 > whole;
+    if signed {
+        never = Button::new("").icon(icons::EYE_SLASH).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).hint(tr(NEVER)).id_salt("home-vrchat-link-never");
+        widths[2] = 32.0;
     }
-    .max(64.0);
+    let answers = widths.iter().sum::<f32>() + 8.0 + 4.0;
+    let beside = whole - answers - 16.0 >= ASKED_MIN;
+    let title = fill(tr(TITLE), &[("name", &offer.display_name)]);
+    let title = ui.painter().layout_job(Txt::new(title, 14.0).weight(weight::SEMIBOLD).line_height(19.0).job(if beside { whole - answers - 16.0 } else { whole }));
+    let why = line.map(|l| ui.painter().layout_job(Txt::new(l, 12.5).color(if warn { theme::WARN } else { theme::fg_2() }).line_height(17.0).job(whole)));
+    let pad = if beside && why.is_none() { 16.0 } else { 12.0 };
+    // (Under the words, and over what it is for: the answers stay in sight in the smallest window, where Play is near its foot.)
+    let row = if beside { title.size().y.max(32.0) } else { title.size().y + 6.0 + 32.0 };
+    let height = pad + row + why.as_ref().map_or(0.0, |g| 4.0 + g.size().y) + pad;
     let (rect, _) = ui.allocate_exact_size(vec2(w, height), Sense::hover());
     let (rect, alpha) = super::entering(ui, cx, index, rect);
     let mut p = ui.painter().clone();
     p.multiply_opacity(alpha);
     widgets::frame(&p, rect, 14.0, theme::surface());
-    let x = rect.left() + 14.0 + 32.0 + 14.0;
-    let mut y = rect.top() + 18.0;
-    let busy = status.busy.is_some();
-    match offer {
-        Some(offer) => {
-            // The account's picture where the other sections have their icon.
-            avatar(&p, pos2(rect.left() + 14.0 + 16.0, rect.top() + 16.0 + 16.0), 32.0, kept_picture(ui.ctx(), &offer));
-            let title = fill(tr(TITLE), &[("name", &offer.display_name)]);
-            widgets::text_truncated(&p, pos2(x, y + 8.0), Align2::LEFT_CENTER, &Txt::new(title, 14.0).weight(weight::SEMIBOLD), text_w);
-            y += 24.0;
-            match &line {
-                Some(l) => y += words(&p, pos2(x, y), l, 12.5, if warn { theme::WARN } else { theme::fg_2() }, text_w) + 10.0,
-                None => y += 4.0,
-            }
-            let yes = Button::new(tr(if busy { LINKING } else { YES })).icon(icons::LINK_SIMPLE).variant(Variant::Primary).size(Size::Sm).enabled(!busy).id_salt("home-vrchat-link-yes");
-            let yw = yes.desired_width(ui);
-            if yes.show_at(ui, Rect::from_min_size(pos2(x, y), vec2(yw, 32.0))).clicked() {
-                cx.ctl.vrchat_link(Ask::Link { vrchat_id: offer.vrchat_id.clone() });
-            }
-            let later = Button::new(tr(NOT_NOW)).variant(Variant::Ghost).size(Size::Sm).enabled(!busy).id_salt("home-vrchat-link-not-now");
-            let lw = later.desired_width(ui);
-            if later.show_at(ui, Rect::from_min_size(pos2(x + yw + 8.0, y), vec2(lw, 32.0))).clicked() {
-                cx.ctl.vrchat_link(Ask::NotNow { vrchat_id: offer.vrchat_id.clone() });
-            }
+    avatar(&p, pos2(rect.left() + 14.0 + 16.0, rect.top() + pad + 16.0), 32.0, kept_picture(&ctx, offer));
+    let (x, top) = (rect.left() + left, rect.top() + pad);
+    p.galley(pos2(x, if beside { top + (row - title.size().y) / 2.0 } else { top }), title, theme::fg());
+    if let Some(why) = why {
+        p.galley(pos2(x, top + row + 4.0), why, theme::fg_2());
+    }
+    let mut at = if beside { pos2(rect.right() - right - answers, top + (row - 32.0) / 2.0) } else { pos2(x, top + row - 32.0) };
+    let mut ask = None;
+    let id = || offer.vrchat_id.clone();
+    for (button, width, gap, asks) in [(yes, widths[0], 8.0, Ask::Link { vrchat_id: id() }), (later, widths[1], 4.0, Ask::NotNow { vrchat_id: id() }), (never, widths[2], 0.0, Ask::Never { vrchat_id: id() })] {
+        let place = Rect::from_min_size(at, vec2(width, 32.0));
+        if signed && matches!(asks, Ask::Never { .. }) {
+            widgets::note_control(&ctx, NEVER, place, !busy);
         }
-        None => {
-            let chip = Rect::from_min_size(pos2(rect.left() + 14.0, rect.top() + 16.0), vec2(32.0, 32.0));
-            p.rect_filled(chip, theme::radius(10.0), theme::alpha(theme::accent(), 0.14));
-            widgets::icon(&p, chip.center(), icons::LINK_SIMPLE, 15.0, theme::accent());
-            words(&p, pos2(x, y + 4.0), line.as_deref().unwrap_or_default(), 12.5, theme::fg_2(), text_w);
+        if button.show_at(ui, place).clicked() {
+            ask = Some(asks);
         }
+        at.x += width + gap;
+    }
+    if let Some(ask) = ask {
+        cx.ctl.vrchat_link(ask);
     }
 }
+
+/// The least width the question's words keep beside its answers.
+const ASKED_MIN: f32 = 220.0;
 
 fn popup_id() -> Id {
     Id::unique("orbiters-vrchat-link-popup")
 }
 
-/// The popup, once per account: at the page's foot, over nothing that matters, until answered or closed. `picture`: the
-/// account's ([`picture`]).
+/// The popup, once per account, on every page but Home, which has the question in its own place ([`card`]): at the page's foot, until
+/// answered or closed. `picture`: the account's ([`picture`]).
 pub fn popup(ui: &mut Ui, ctl: &Ctl, status: &Status, page: Rect, picture: Option<egui::TextureId>) {
     let Some(offer) = status.offer.as_ref().filter(|o| o.popup) else { return };
     let ctx = ui.ctx().clone();
+    let on_home = ctx.data(|d| d.get_temp::<u64>(on_home_id()));
+    if on_home == Some(ctx.cumulative_pass_nr()) {
+        return;
+    }
     let id = popup_id();
     let enter = anim::spring_from(&ctx, id.with("enter"), [0.0], [1.0], Spring::SOFT)[0];
     let pad = 20.0;

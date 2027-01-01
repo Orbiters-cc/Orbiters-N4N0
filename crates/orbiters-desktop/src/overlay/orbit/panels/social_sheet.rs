@@ -1090,7 +1090,7 @@ pub fn facts(snap: &Snapshot, state: &SocialState, now: i64, desktop: bool, keyb
                 // An organisation's or a bot's VRChat account (batch 1205): never offered a call.
                 Some(tr!("{name} is a service account: it cannot be called", name = name))
             } else {
-                (f.friend && call_refused(snap, &id, &name)).then(|| orbiters_i18n::fill(tr(crate::with_n4n0::NO_CALL), &[("name", &name)]))
+                (f.friend && call_refused(snap, &id, &name)).then(|| tr(crate::with_n4n0::NO_CALL).to_string())
             };
             f.can_write = f.friend && ((signed && (!state.with_invite || inside)) || (f.orbiters && !state.with_invite));
             f.can_dictate = f.friend && assistant;
@@ -3790,6 +3790,19 @@ mod tests {
         assert!(starts_a_sentence(&text, moved));
     }
 
+    /// Batch 1331: it was cut with "…" in the band, in every language but one: a sentence short enough for its one line.
+    #[test]
+    fn why_a_call_is_closed_is_whole_on_its_line_in_every_language() {
+        let room = Zone::SheetHint.units().width() - 28.0;
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let said = format!("{}: {}", tr("Call"), tr(crate::with_n4n0::NO_CALL));
+                let wide = super::super::measure(&said, &look::font(13.5, weight::MEDIUM));
+                assert!(wide <= room, "{language:?}: {wide:.0} of {room:.0}: {said}");
+            });
+        }
+    }
+
     /// Enzo, 2026-12-04: "The call button should be grayed out when the user doesn't have Orbiters N4N0 and logged in on it".
     /// Orbiters' calls answer says who can be called; Call is greyed out in its place (nothing in the head moves), says why
     /// when pointed at, and is as it was while that answer has not come (or calls are not linked here). A friend Orbiters
@@ -3823,10 +3836,10 @@ mod tests {
         // Not on it, or nobody: greyed out, in the same place, and why.
         for names in [&["Pixel Fox"][..], &[]] {
             let f = shown(&with(linked(), true, names));
-            assert_eq!(f.social.call_no.as_deref(), Some("Friend 01 can't be called right now. Calls need N4N0 open and a verified VRChat link on both sides."));
+            assert_eq!(f.social.call_no.as_deref(), Some("Both of you need N4N0 open and a verified VRChat link."));
             let button = call(&f);
             assert_eq!(button.rect, unknown, "nothing in the head moves");
-            assert_eq!(super::super::caption(button.action, &f), Some(("Call".to_string(), "Friend 01 can't be called right now. Calls need N4N0 open and a verified VRChat link on both sides.".to_string())));
+            assert_eq!(super::super::caption(button.action, &f), Some(("Call".to_string(), "Both of you need N4N0 open and a verified VRChat link.".to_string())));
         }
         // Outside the Social sheet, Call (All tools) says what it always said.
         let elsewhere = Facts { sheet: Some(Sheet::All), ..shown(&with(linked(), true, &[])) };

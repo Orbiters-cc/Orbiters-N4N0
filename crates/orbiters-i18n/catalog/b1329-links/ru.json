@@ -6,7 +6,7 @@
   "Orbiters says whether {name} has N4N0 only to a verified VRChat account, and yours isn't verified.": "Orbiters говорит, есть ли N4N0 у {name}, только подтверждённому аккаунту VRChat, а твой не подтверждён.",
   "No N4N0 seen for {name}. If they use it, they may still have to press “{yes}” there while VRChat runs, or sign in to VRChat in it.": "N4N0 у {name} не видно. Если он есть, возможно, там ещё нужно нажать «{yes}» при запущенном VRChat или войти в нём в VRChat.",
   "No N4N0 seen for {name}. If they use it, their VRChat account may not be linked to Orbiters, or the link isn't verified.": "N4N0 у {name} не видно. Если он есть, аккаунт VRChat может быть не привязан к Orbiters, или привязка не подтверждена.",
-  "{name} can't be called right now. Calls need N4N0 open and a verified VRChat link on both sides.": "Сейчас {name} нельзя позвонить. У обоих должен быть открыт N4N0 и подтверждена привязка VRChat.",
+  "Both of you need N4N0 open and a verified VRChat link.": "У вас обоих должен быть открыт N4N0 и подтверждена привязка VRChat.",
   "“Let my VRChat friends find me” is off in Settings, so N4N0 can't tell which friends have it.": "«Друзья из VRChat могут меня найти» выключено в настройках, поэтому N4N0 не знает, у кого из друзей он есть.",
   "Orbiters says which friends have N4N0 only to a verified VRChat account, and yours isn't verified.": "Orbiters говорит, у кого из друзей есть N4N0, только подтверждённому аккаунту VRChat, а твой не подтверждён.",
   "Your friends with N4N0 then see that you have it too, and you can tell each other you want to play.": "Тогда друзья с N4N0 увидят, что он есть и у тебя, и вы сможете сказать друг другу, что хотите поиграть.",

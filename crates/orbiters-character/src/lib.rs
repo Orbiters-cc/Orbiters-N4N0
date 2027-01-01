@@ -27,6 +27,7 @@ pub mod gaze;
 pub mod hangs;
 pub mod hat;
 pub mod kept;
+pub mod lap;
 pub mod light;
 pub mod linear;
 pub mod made_up;

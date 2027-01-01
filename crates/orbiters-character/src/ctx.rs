@@ -174,11 +174,17 @@ impl Ctx {
         0.135 * self.rig.wide()
     }
 
-    /// [`crate::pose::Leg::side`] of one who sits with the legs together, a thigh `fwd` degrees ahead: as near as its thighs are thick.
-    pub fn lap(&self, fwd: f32) -> f32 {
-        // (Turned ahead and aside in one, it gets less far aside.)
-        let x = fwd.to_radians().max(0.1);
-        (self.rig.lap() * x / x.sin()).max(-1.0)
+    /// How the thighs of one who sits with the legs together lie, a little above level: as near as they are thick.
+    pub fn lap(&self) -> crate::lap::Lap {
+        self.rig.lap()
+    }
+
+    /// How far a hand beside the hips of one who sits so must go aside for its thighs: nothing where they are as thick as those of the body
+    /// the animations were composed on.
+    pub fn beside_lap(&self) -> f32 {
+        // (The widest of a slim thigh is below the hand, which needs no more room then; that of a full one is as high as the hand.)
+        let wide = self.rig.beside_lap();
+        ((wide - 0.158) * 2.3).min(wide - 0.13).max(0.0)
     }
 
     /// How much longer the leg below the knee is than that body's: a seat is so much higher.

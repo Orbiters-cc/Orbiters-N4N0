@@ -573,9 +573,9 @@ async fn change_when(
     let client = crate::vpm_http::Client::new(http()?, &settings)?;
     let mut project = UnityProject::load(crate::disk::project_io(path)?).await?;
     if let Change::Plan { install, remove, prerelease } = &action {
-        let _making = request.making().await;
+        let making = request.making().await;
         request.go_on(Waiting::ForUnity)?;
-        let made = apply_plan(root, &io, &client, &packages, path, project, install, remove, *prerelease, &plan_journals(root), request).await;
+        let made = apply_plan(root, &io, &client, &packages, path, project, install, remove, *prerelease, &plan_journals(root), request, making).await;
         request.makes(Making::Nothing);
         return made;
     }
@@ -647,6 +647,7 @@ async fn apply_plan(
     prerelease: bool,
     journals: &Path,
     request: &crate::starting::Request,
+    making: tokio::sync::MutexGuard<'_, ()>,
 ) -> anyhow::Result<()> {
     use crate::starting::Making;
     let go_on = || request.go_on(crate::starting::Waiting::ForUnity);
@@ -701,11 +702,20 @@ async fn apply_plan(
     .await;
     let Err(e) = result else {
         request.makes(Making::Clears);
-        return kept.commit();
+        kept.closed()?;
+        drop(making);
+        kept.finish();
+        return Ok(());
     };
     request.makes(Making::PutsBack);
     // Most often nothing of the project was touched, or the library moved it back: seen, not made again.
-    match kept.settle() {
+    let settled = kept.settle();
+    if let Ok(Settled::AsBefore | Settled::WentThrough) = settled {
+        // A quit waits no longer: copies it leaves behind go before the next change (60691: thousands of files, on a slow disk).
+        drop(making);
+        kept.finish();
+    }
+    match settled {
         Ok(Settled::AsBefore) => {
             go_on()?;
             return Err(e.context(tr("Nothing was changed: the project's packages are as they were")));
@@ -720,6 +730,10 @@ async fn apply_plan(
         problems.push(r.to_string());
     }
     let restored: anyhow::Result<()> = async {
+        // (A quit waits for no download: everything the plan touches was kept, and goes back below.)
+        if request.cancelled() {
+            return Ok(());
+        }
         let mut project = UnityProject::load(crate::disk::project_io(path)?).await?;
         let changes = project.resolve_request(packages).await?;
         ready(root, path, &changes)?;
@@ -1022,7 +1036,7 @@ impl Kept {
     /// A plan that ended before its journal was closed, told from what is there: the library saves the package list last, in one piece,
     /// after moving whole folders. With the list as it was, what the plan had moved away is put back and what it had put there is
     /// set aside; with the list and the packages it was to leave, it went through. Anything else (the owner's work since) is not
-    /// touched. Can be stopped anywhere and begun again.
+    /// touched. Can be stopped anywhere and begun again. Settled, only its copies are left ([`Kept::finish`]).
     fn settle(&self) -> anyhow::Result<Settled> {
         let list = |file: &Path| Approved::list_of(file);
         let (Some(was), Some(now)) = (list(&self.dir.join(MANIFEST_KEPT)), list(&self.project.join("Packages/vpm-manifest.json"))) else { return Ok(Settled::Unknown) };
@@ -1063,7 +1077,7 @@ impl Kept {
             }
             Settled::WentThrough
         };
-        self.close()?;
+        self.closed()?;
         Ok(settled)
     }
 
@@ -1075,18 +1089,13 @@ impl Kept {
         crate::disk::rename(self.project.join(&item.path), aside)
     }
 
-    /// The plan went through: its journal says so (or goes), then the copies go. Should neither be possible, the next
-    /// change could take the finished plan for a stopped one: that is an error, never ignored.
-    fn commit(self) -> anyhow::Result<()> {
-        self.close()
-    }
-    /// Nothing is waiting in the copies any more: the journal says so before they go, so that a stop between leaves no question.
-    fn close(&self) -> anyhow::Result<()> {
+    /// Nothing is waiting in the copies any more: the journal says so (or goes) before they go, so that a stop between leaves no
+    /// question. Should neither be possible, the next change could take the finished plan for a stopped one: that is an error, never ignored.
+    fn closed(&self) -> anyhow::Result<()> {
         let closed = Journal { state: "committed".into(), ..self.journal.clone() };
         if replace_bytes(&self.journal_path, &serde_json::to_vec_pretty(&closed).unwrap_or_default()).is_err() && crate::disk::remove_file(&self.journal_path).is_err() {
             bail!("{}", tr!("The packages were changed, but the record of the change at {path} could not be closed: remove it before the next package change", path = self.journal_path.display()));
         }
-        self.finish();
         Ok(())
     }
     /// [`Kept::finish`], its folder only when it is the very one it made.
@@ -1127,14 +1136,15 @@ pub(crate) fn settle_stopped(root: &Path, project: &Path) {
     let _ = unfinished(project, &plan_journals(root), true);
 }
 
-/// Whether every file of `copy` is in `at` as it is there; what `at` has more is not looked at.
+/// Whether every file of `copy` is in `at` as it is there; what `at` has more is not looked at. A file of the same length and time
+/// ([`copy_tree`] keeps it) is the same and not read: a quit waits for this.
 fn same_content(copy: &Path, at: &Path) -> std::io::Result<bool> {
     let kind = |p: &Path| match std::fs::symlink_metadata(p) {
-        Ok(m) => Ok(Some((m.is_dir() && !is_link(p), m.is_file(), m.len()))),
+        Ok(m) => Ok(Some((m.is_dir() && !is_link(p), m.is_file(), m.len(), m.modified().ok()))),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     };
-    let (Some((dir, file, len)), Some(now)) = (kind(copy)?, kind(at)?) else { return Ok(false) };
+    let (Some((dir, file, len, time)), Some(now)) = (kind(copy)?, kind(at)?) else { return Ok(false) };
     if dir {
         if !now.0 {
             return Ok(false);
@@ -1147,7 +1157,7 @@ fn same_content(copy: &Path, at: &Path) -> std::io::Result<bool> {
         }
         return Ok(true);
     }
-    Ok(file && now.1 && now.2 == len && std::fs::read(copy)? == std::fs::read(at)?)
+    Ok(file && now.1 && now.2 == len && (time.is_some() && now.3 == time || std::fs::read(copy)? == std::fs::read(at)?))
 }
 
 /// A plan of this app's stopped halfway in `project` (the app closed or crashed during it), as `journals` record one: settled when what
@@ -1188,6 +1198,7 @@ fn unfinished(project: &Path, journals: &Path, ours: bool) -> anyhow::Result<()>
         } else if there {
             let kept = Kept { project: project.to_path_buf(), dir: journal.staging.clone(), journal_path: path.clone(), journal: journal.clone() };
             if ours && kept.settle().is_ok_and(|s| s != Settled::Unknown) {
+                kept.finish();
                 orbiters_core::log_info!("packages: a change that was stopped is settled"); // i18n: not shown (the log)
                 continue;
             }
@@ -1396,7 +1407,7 @@ mod tests {
                 &|| package(&p.join("Packages/com.new"), "2.0.0"),
                 &|| std::fs::write(p.join("Packages/vpm-manifest.json"), NEW).unwrap(),
                 &|| std::fs::remove_dir_all(p.join("Assets/Old")).unwrap(),
-                &|| kept.close().unwrap(),
+                &|| kept.closed().unwrap(),
             ];
             steps[..ended_after].iter().for_each(|step| step());
             settle_stopped(&root, &p);
@@ -1413,6 +1424,26 @@ mod tests {
             unfinished(&p, &plan_journals(&root), true).unwrap_or_else(|e| panic!("ended after {ended_after}: {e:#}"));
             assert!(!kept.dir.exists() && !kept.journal_path.exists(), "ended after {ended_after}");
         }
+    }
+
+    /// 60691: what was kept is told apart by length and time, and read where the time differs: an edit of the same length is seen.
+    #[test]
+    fn an_edit_of_the_same_length_is_no_longer_the_kept_copy() {
+        let temp = tempfile::tempdir().unwrap();
+        let (p, copy) = (temp.path().join("com.a"), temp.path().join("copy"));
+        let write = |text: &str, secs: u64| {
+            std::fs::write(p.join("Mine.cs"), text).unwrap();
+            let file = std::fs::File::options().write(true).open(p.join("Mine.cs")).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        };
+        std::fs::create_dir_all(&p).unwrap();
+        write("mine", 1_000_000_000);
+        copy_tree(&p, &copy, &|| Ok(())).unwrap();
+        assert!(same_content(&copy, &p).unwrap());
+        write("mine", 1_000_000_100);
+        assert!(same_content(&copy, &p).unwrap(), "touched, not changed");
+        write("MINE", 1_000_000_100);
+        assert!(!same_content(&copy, &p).unwrap());
     }
 
     /// Verifier round 2: a plan folder that came with a copied or imported project (its old in-project journal, or a journal of this

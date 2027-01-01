@@ -3,8 +3,8 @@ use super::*;
 
 /// OpenVR `EVRInputError_IPCError`: returned transiently while SteamVR's input server finishes initializing.
 const IPC_ERROR: i32 = 7;
-/// Startup retry grace attempts (~12-15 s across 3 s intervals) before emitting `WARN` on transient `IPCError`.
-const IPC_GRACE_ATTEMPTS: u8 = 4;
+/// Startup retry grace attempts (30 s across 3 s intervals; 60686: 15 s were not enough right after the computer started) before emitting `WARN` on transient `IPCError`.
+const IPC_GRACE_ATTEMPTS: u8 = 10;
 
 fn is_transient_ipc_error(e: &Unavailable) -> bool {
     matches!(e, Unavailable::Input(_, IPC_ERROR))

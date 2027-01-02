@@ -30,7 +30,7 @@ fn main() -> anyhow::Result<()> {
     }
     if let Some(script) = value("--film") {
         let card = draw::Card::new(draw::Card::instance(), None)?;
-        let mut figure = draw::Figure::new(&card, &character(body.as_deref())?, &[])?;
+        let mut figure = draw::Figure::new(&card, &character(body.as_deref())?, &Default::default())?;
         let mut f = film::Film::new(&card, &mut figure, num("--hip", 110.0), num("--x", 760.0), &script);
         let view = value("--view").map(|v| {
             let n: Vec<f32> = v.split(',').map(|x| x.parse().expect("a number")).collect();
@@ -75,7 +75,7 @@ fn main() -> anyhow::Result<()> {
     }
     let how = How {
         there: false,
-        load: Arc::new(move |_| Ok((Arc::new(character(body.as_deref())?), vec![]))),
+        load: Arc::new(move |_| Ok((Arc::new(character(body.as_deref())?), Default::default()))),
         set: Set { size: num("--size", 1.0) as usize, pushes: false, jumps: true, teases: args.iter().any(|a| a == "--teases") },
         rests: false,
         game: args.iter().any(|a| a == "--game"),

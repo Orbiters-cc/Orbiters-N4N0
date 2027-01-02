@@ -6,14 +6,14 @@ use crate::disk;
 use orbiters_character::format::{MOST_BYTES, VERSION};
 use orbiters_character::parts::Part as Listed;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File},
     io::{Read, Write},
     path::Path,
     time::SystemTime,
 };
 
-const READER: u32 = 17;
+const READER: u32 = 18;
 const BUDGET: u64 = 768 << 20;
 const HEADER: usize = 4 << 20;
 
@@ -40,6 +40,9 @@ struct Header {
     /// How much of each shape was wanted, where that is not as in the game.
     #[serde(default)]
     shapes: Set,
+    /// The parameters that were set by hand.
+    #[serde(default)]
+    set: BTreeMap<String, f32>,
     listed: Vec<Listed>,
     /// How many bytes of [`Binds`] follow the character.
     binds: usize,
@@ -204,10 +207,10 @@ fn character(f: &mut File, size: usize, limits: &Limits) -> Option<Character> {
     Character::read(&bytes).ok()
 }
 
-/// (With parts that are off, or shapes set by hand, it is another file: what is read without them stays.)
+/// (With parts that are off, or anything set by hand, it is another file: what is read without them stays.)
 pub(super) fn path(s: &Source, wearing: &Wearing) -> PathBuf {
     let key = crate::scene::model::xxh64(&serde_json::to_vec(s).unwrap_or_default(), 0);
-    let more = if wearing.on.is_empty() && wearing.shapes.is_empty() { "" } else { "-more" };
+    let more = if wearing.on.is_empty() && wearing.shapes.is_empty() && wearing.set.is_empty() { "" } else { "-more" };
     crate::scene::cache_root().join("characters").join("files").join(format!("{key:016x}{more}.orb"))
 }
 
@@ -260,7 +263,7 @@ pub(super) fn files_now(s: &Source, wearing: &Wearing) -> Option<u64> {
 impl Header {
     /// It is of the parts and the shapes that are wanted, and of the game as it is.
     fn is_worn(&self, wearing: &Wearing) -> bool {
-        self.on == wearing.on && self.shapes == wearing.shapes && answers(&self.asked, wearing).iter().zip(&self.asked).all(|(now, a)| *now == a.yes)
+        self.on == wearing.on && self.shapes == wearing.shapes && self.set == wearing.set && answers(&self.asked, wearing).iter().zip(&self.asked).all(|(now, a)| *now == a.yes)
     }
 }
 
@@ -381,6 +384,7 @@ fn write(of: Of, c: &Character, deps: Vec<(PathBuf, Option<Stamp>)>, parts: Part
         asked: of.asked,
         on: of.wearing.on,
         shapes: of.wearing.shapes,
+        set: of.wearing.set,
         listed: of.listed,
         binds: binds.len(),
     })?;

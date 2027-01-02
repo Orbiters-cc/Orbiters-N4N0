@@ -2,11 +2,9 @@
   "Body shapes": "체형 셰이프",
   "Only changes how N4N0 shows your avatar, not how VRChat does.": "N4N0에서 아바타가 보이는 모습만 바뀌고, VRChat에서는 바뀌지 않습니다.",
   "Your avatar changes once you let go of the slider.": "슬라이더를 놓으면 아바타에 적용됩니다.",
-  "Search shapes": "셰이프 검색",
   "Reading the shapes from your Unity project…": "Unity 프로젝트에서 셰이프를 읽는 중…",
   "This avatar's Unity project isn't on this computer, so its shapes can't be changed here.": "이 아바타의 Unity 프로젝트가 이 컴퓨터에 없어서 여기서는 셰이프를 바꿀 수 없습니다.",
   "The shapes couldn't be read from the Unity project.": "Unity 프로젝트에서 셰이프를 읽지 못했습니다.",
   "This avatar has no shapes you can change.": "이 아바타에는 바꿀 수 있는 셰이프가 없습니다.",
-  "No shape has that name.": "그런 이름의 셰이프가 없습니다.",
   "Undo this change": "이 변경 취소"
 }

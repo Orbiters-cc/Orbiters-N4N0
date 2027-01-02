@@ -5,6 +5,8 @@ pub use crate::scene::Limits;
 pub use cache::Keep;
 pub use game::Wearing;
 pub use orbiters_character::parts::Part;
+pub use logic::Kind;
+pub use menu::{Control, Menu, Reads, Shows};
 pub use shapes::{shapes, Set, Settable, Shapes};
 mod bc7;
 mod cache;
@@ -19,7 +21,10 @@ mod files;
 pub(crate) mod eyes;
 pub(crate) mod follow;
 mod large_mesh;
+mod linked;
 mod listed;
+mod logic;
+mod menu;
 mod mesh;
 pub mod packed;
 pub(crate) mod paint;
@@ -179,22 +184,15 @@ fn read(source: &Source, wearing: &Wearing, limits: &Limits, mut first: Option<F
     let mut graph = loader.file(&source.scene_or_prefab)?;
     t = after(t, "read: hierarchy");
     let (mut c, mut rig) = rig::hierarchy(source, &graph, &loader, false)?;
-    let descriptor = graph
-        .objects
-        .values()
-        .find_map(|obj| {
-            let Obj::Behaviour(b) = obj else { return None };
-            let v = b.properties.as_deref()?;
-            (rig.objects.get(&b.game_object) == Some(&0) && !v.get("ViewPosition").is_null()).then_some(v)
-        })
-        .context("This avatar has no VRChat avatar descriptor")?;
+    let descriptor = descriptor(&graph, &rig)?;
     ensure!(!descriptor.get("customEyeLookSettings").is_null(), "SDK2 avatars cannot be shown on Home");
 
     let descriptor = descriptor.clone();
     t = after(t, "read: FX");
-    let asked = fx::apply(&mut c, &rig, &mut graph, &descriptor, &mut loader, &wearing.values())?;
-    let listed = listed::list(&c, &rig, &graph, &loader);
+    let (asked, told) = fx::apply(&mut c, &rig, &mut graph, &descriptor, &mut loader, wearing)?;
+    let listed = listed::list(&c, &rig, &graph, &loader, &told);
     listed::put_on(&mut graph, &listed, &wearing.on);
+    linked::follow(&c, &rig, &mut graph, &listed, wearing, &mut loader)?;
     let notes = std::mem::take(&mut c.left_out);
     t = after(t, "read: hierarchy again");
     (c, rig) = rig::hierarchy(source, &graph, &loader, true)?;
@@ -239,6 +237,29 @@ fn read(source: &Source, wearing: &Wearing, limits: &Limits, mut first: Option<F
     let of = cache::Of { source: source.clone(), wearing: wearing.clone(), asked, listed: listed.clone() };
     let keep = cache::keep(of, character.clone(), loader.files, parts, started, limits)?;
     Ok(Loaded { character, parts: listed, files: keep.files(), keep: Some(keep) })
+}
+
+/// The avatar's menu, and what each of its controls does in the end. On a worker.
+pub fn menu(source: &Source, wearing: &Wearing, limits: &Limits) -> Result<Menu> {
+    let dir = scene::cache_dir(&source.project);
+    let assets = scene::assets::index(&source.project, Some(&dir.join("guids.txt")), limits)?;
+    let mut loader = Loader::new(&assets, limits);
+    loader.character = true;
+    loader.character_source = Some(source);
+    loader.scene = Some(source.scene_or_prefab.clone());
+    let mut graph = loader.file(&source.scene_or_prefab)?;
+    let (c, rig) = rig::hierarchy(source, &graph, &loader, false)?;
+    let descriptor = descriptor(&graph, &rig)?.clone();
+    fx::menu(&c, &rig, &mut graph, &descriptor, &mut loader, wearing)
+}
+
+fn descriptor<'g>(graph: &'g Graph, rig: &Rig) -> Result<&'g Value> {
+    let of = |obj: &'g Obj| {
+        let Obj::Behaviour(b) = obj else { return None };
+        let v = b.properties.as_deref()?;
+        (rig.objects.get(&b.game_object) == Some(&0) && !v.get("ViewPosition").is_null()).then_some(v)
+    };
+    graph.objects.values().find_map(of).context("This avatar has no VRChat avatar descriptor")
 }
 
 /// How many threads read one: someone waits for it, and the window and what else runs need some too.
@@ -339,3 +360,5 @@ mod quick_tests;
 mod worn_tests;
 #[cfg(test)]
 mod shapes_tests;
+#[cfg(test)]
+mod own_tests;

@@ -3,14 +3,14 @@
 //! and a hue that was turned is not.
 use orbiters_character::packed::is_avatar;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// A file longer than this is not one of those (the longest seen had 9 KB).
 const LONGEST: u64 = 4 << 20;
 
 /// Who wears the avatar, and what they want to see of it beside what is on in the game.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Wearing {
     /// VRChat's folder of them (`LocalAvatarData`); none, and nothing is known of the game.
     folder: Option<PathBuf>,
@@ -23,6 +23,9 @@ pub struct Wearing {
     /// How much of each shape they want, where that is not as in the game.
     #[serde(default, skip_serializing_if = "super::Set::is_empty")]
     pub shapes: super::Set,
+    /// The avatar's parameters they set here, by the name they have in [`super::logic`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub set: BTreeMap<String, f32>,
 }
 
 impl Wearing {
@@ -31,7 +34,7 @@ impl Wearing {
     }
 
     pub fn at(folder: Option<PathBuf>, avatar: &str, user: Option<String>, on: BTreeSet<String>) -> Self {
-        Self { folder, user, avatar: avatar.into(), on, shapes: Default::default() }
+        Self { folder, user, avatar: avatar.into(), on, shapes: Default::default(), set: BTreeMap::new() }
     }
 
     /// The account's own file, or the one written last when it is not known whose. (An account that has none never changed anything.)
@@ -73,11 +76,7 @@ impl Wearing {
 pub(super) struct Values(HashMap<String, f32>);
 
 impl Values {
-    pub(super) fn has(&self, name: &Name) -> bool {
-        self.of(name).is_some()
-    }
-
-    fn of(&self, name: &Name) -> Option<f32> {
+    pub(super) fn of(&self, name: &Name) -> Option<f32> {
         let name = match name {
             Name::Whole(name) => return self.0.get(name).copied(),
             Name::Fury(name) => name,

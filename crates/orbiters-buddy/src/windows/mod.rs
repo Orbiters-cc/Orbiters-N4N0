@@ -18,6 +18,7 @@ use crate::world::{P, Place, Size, p};
 use desk::{Desk, Full, wide};
 use lift::Lift;
 use orbiters_character::format::Character;
+use orbiters_character::parts::Looks;
 use places::{Means, Places};
 use std::cell::RefCell;
 use std::mem::{size_of, zeroed};
@@ -136,7 +137,7 @@ pub enum Held {
 }
 
 /// Reads the avatar, on a thread; told to stop by the flag. With which of its meshes are off.
-pub type Load = Arc<dyn Fn(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send + Sync>;
+pub type Load = Arc<dyn Fn(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Looks)> + Send + Sync>;
 
 /// How the app starts it.
 pub struct How {
@@ -256,7 +257,7 @@ struct Picture {
     lost: Arc<AtomicBool>,
 }
 impl Picture {
-    fn new(w: HWND, c: &Character, hidden: Vec<bool>) -> anyhow::Result<Self> {
+    fn new(w: HWND, c: &Character, looks: &Looks) -> anyhow::Result<Self> {
         let instance = Card::instance();
         let number = std::num::NonZeroIsize::new(w as isize).ok_or_else(|| anyhow::anyhow!("no window"))?;
         let raw = wgpu::rwh::RawWindowHandle::Win32(wgpu::rwh::Win32WindowHandle::new(number));
@@ -268,7 +269,7 @@ impl Picture {
         let (gone, wrong) = (lost.clone(), lost.clone());
         card.device.set_device_lost_callback(move |_, _| gone.store(true, Ordering::Release));
         card.device.on_uncaptured_error(Arc::new(move |_| wrong.store(true, Ordering::Release)));
-        let figure = Figure::new(&card, c, &hidden)?;
+        let figure = Figure::new(&card, c, looks)?;
         let caps = surface.get_capabilities(&card.adapter);
         let format = caps.formats.iter().copied().find(|f| *f == wgpu::TextureFormat::Bgra8Unorm).or(caps.formats.first().copied()).ok_or_else(|| anyhow::anyhow!("no picture for a window"))?;
         let config = wgpu::SurfaceConfiguration {
@@ -288,7 +289,7 @@ impl Picture {
 }
 
 /// What a worker read.
-type Read = anyhow::Result<(Arc<Character>, Vec<bool>)>;
+type Read = anyhow::Result<(Arc<Character>, Looks)>;
 
 /// Hears what it does, for whoever watches (a rehearsal).
 pub trait Watch {
@@ -445,7 +446,7 @@ impl App {
         let (read_in, making) = (self.since.elapsed(), Instant::now());
         // (Until everything of it is there.)
         let _lift = Lift::new();
-        let made = read.and_then(|(c, hidden)| Picture::new(self.w, &c, hidden));
+        let made = read.and_then(|(c, looks)| Picture::new(self.w, &c, &looks));
         match made {
             Ok(p) => {
                 self.picture = Some(p);

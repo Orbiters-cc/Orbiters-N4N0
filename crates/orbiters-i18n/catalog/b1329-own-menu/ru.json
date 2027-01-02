@@ -1,0 +1,23 @@
+{
+  "Your avatar's own menu": "Собственное меню аватара",
+  "Movement": "Движение",
+  "Reading the menu from your Unity project…": "Чтение меню из проекта Unity…",
+  "This avatar's Unity project isn't on this computer, so its menu can't be used here.": "Проекта Unity этого аватара нет на этом компьютере, поэтому его меню здесь недоступно.",
+  "The menu couldn't be read from the Unity project.": "Не удалось прочитать меню из проекта Unity.",
+  "This avatar's menu has nothing that changes how it looks.": "В меню этого аватара нет ничего, что меняет его вид.",
+  "Switches that N4N0 can't show yet are not in this list.": "Переключателей, которые N4N0 пока не умеет показывать, в этом списке нет.",
+  "only partly shown here": "здесь видно не всё",
+  "What swings by itself as your avatar moves. Switch off what misbehaves: it then stays as it was posed.": "То, что качается само, когда аватар движется. Отключите то, что ведёт себя странно: оно останется в своей позе.",
+  "All movement": "Всё движение",
+  "skirt, straps": "юбка, ремни",
+  "Tail": "Хвост",
+  "Ears": "Уши",
+  "Hair": "Волосы",
+  "Clothes": "Одежда",
+  "Body": "Тело",
+  "Everything else": "Всё остальное",
+  "Search parts, switches and shapes": "Поиск частей, переключателей и форм",
+  "Nothing of your avatar has that name.": "У аватара нет ничего с таким названием.",
+  "Looking in your Unity project too…": "Поиск идёт и в проекте Unity…",
+  "Parts": "Части"
+}

@@ -1,7 +1,7 @@
 //! The made-up figures as the person who wears them sees them, on the graphics card and off screen. With `ORBITERS_CHARACTER_PICTURES`
 //! naming a folder it leaves the pictures there to look at.
 use orbiters_character::glam::{Quat, Vec2, Vec3};
-use orbiters_character::format::{Alpha, Character, Material, Picture, Rim, Shading};
+use orbiters_character::format::{Alpha, Character, Material, Picture, Rim, RimBlend, Shading};
 use orbiters_character::light::{Around, Light};
 use orbiters_character::made_up::armature::{SIGN_SHAPE, armature};
 use orbiters_character::made_up::{Build, character};
@@ -569,4 +569,45 @@ fn a_rim_is_at_the_edges_and_black_light_hides_nothing() {
         c.materials.push(Material { color: [0.0, 0.0, 0.0, 1.0], shading: Shading::Flat, alpha: Alpha::Add, ..Material::default() });
     });
     assert!(under == plain, "black light changed the picture");
+}
+
+/// A matcap is the picture of a ball: a surface has the colour that ball has where it faces the same way, as one sees them.
+#[test]
+fn a_ball_colours_a_body_by_the_way_it_faces() {
+    let Some((d, q)) = card() else { return };
+    let face = |ball: bool| {
+        let mut c = character(Build::HUMAN);
+        // Its left half red and its right half blue, and green in both its upper half.
+        let side = 64;
+        let img = image::RgbaImage::from_fn(side, side, |x, y| {
+            let green = if y < side / 2 { 255 } else { 0 };
+            image::Rgba(if x < side / 2 { [255, green, 0, 255] } else { [0, green, 255, 255] })
+        });
+        let mut data = std::io::Cursor::new(vec![]);
+        img.write_to(&mut data, image::ImageFormat::Png).unwrap();
+        c.pictures.push(Picture { width: side, height: side, linear: false, data: data.into_inner() });
+        let picture = Some(c.pictures.len() - 1);
+        let all = Rim { color: [1.0; 4], laid: 1.0, power: 1.0, begins: -2.0, whole: -1.0, light: [0.0, 0.0, 1.0], blend: RimBlend::Replace, ..Rim::default() };
+        let by = Rim { color: [1.0; 4], picture, blend: RimBlend::Ball, ..Rim::default() };
+        let plain = Material { color: [0.2, 0.2, 0.2, 1.0], shading: Shading::Unlit, rims: if ball { vec![by, all] } else { vec![] }, ..Material::default() };
+        c.materials.iter_mut().for_each(|m| *m = plain.clone());
+        c.check().unwrap();
+        let (stage, player) = Stage::told(&d, &q, Arc::new(Pipes::new(&d)), &c, &|| false).unwrap().unwrap();
+        let mut room = Room::ready(d.clone(), q.clone(), stage, player);
+        let from = Pose::new(room.eyes + Vec3::Z * 0.9, Quat::from_rotation_y(180f32.to_radians()));
+        room.draw(&[Look::eye(from, [-0.3, 0.3, -0.1, 0.4]).with_head(true)]).unwrap()
+    };
+    let (plain, seen) = (face(false), face(true));
+    keep("worn-ball.png", &seen);
+    assert_eq!(covered(&plain), covered(&seen));
+    let [w, h] = seen.1;
+    let count = |of: &dyn Fn(u32, u32, &[u8]) -> bool| (0..w * h).filter(|i| of(i % w, i / w, &seen.0[*i as usize * 4..][..4])).count();
+    let (red, blue) = (|p: &[u8]| p[3] > 200 && p[0] > 150 && p[2] < 90, |p: &[u8]| p[3] > 200 && p[2] > 150 && p[0] < 90);
+    let right = count(&|x, _, p| x * 2 < w && red(p)) + count(&|x, _, p| x * 2 >= w && blue(p));
+    let wrong = count(&|x, _, p| x * 2 < w && blue(p)) + count(&|x, _, p| x * 2 >= w && red(p));
+    assert!(right * 2 > covered(&seen) && wrong * 4 < right, "{right} {wrong} of {}", covered(&seen));
+    // The crown of the head faces up, and what is under the chin down.
+    let green = |p: &[u8]| p[3] > 200 && p[1] > 150;
+    let (up, down) = (count(&|_, y, p| y * 4 < h && green(p)), count(&|_, y, p| y * 4 < h && p[3] > 200 && p[1] < 90));
+    assert!(up > down * 2, "{up} {down}");
 }

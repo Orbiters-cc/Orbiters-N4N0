@@ -46,7 +46,7 @@ pub(super) fn pointer(ctx: &egui::Context, app: &mut App, name: &str) -> Option<
 
 /// What this avatar has beside what it wears: one worn that cannot be read, and many that are off in the game.
 fn wardrobe(mut worn: Vec<Part>) -> Vec<Part> {
-    let part = |name: &str, worn: bool, is: Is| Part { name: name.into(), key: name.into(), worn, is };
+    let part = |name: &str, worn: bool, is: Is| Part { name: name.into(), key: name.into(), worn, is, told: false };
     worn.push(part("Scarf", true, Is::Unreadable));
     let off = ["Hair long", "Hair ponytail", "Hat", "Headphones", "Hoodie", "Jacket", "Rain coat", "Backpack", "Skirt", "Boots", "Gloves", "Mask", "Wings", "A very long name somebody once gave to a pair of striped stockings"];
     worn.extend(off.map(|name| part(name, false, Is::Named)));
@@ -91,6 +91,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
         (n, 400) if n.starts_with("b1260-customize") => {
             let (clothes, host) = home.clothes_mut();
             clothes.open();
+            (clothes.shapes.open, clothes.logic) = Default::default();
             if n.contains("-long") {
                 let all = wardrobe(host.parts().to_vec());
                 let hat = all.iter().find(|p| p.name == "Hat").cloned();

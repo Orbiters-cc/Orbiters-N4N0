@@ -20,7 +20,7 @@ impl Rimmed {
         self.main.iter().chain(self.mask.maps())
     }
 
-    fn new(mut rim: Rim, main: Option<Map>, [r, g, b, a]: [f32; 4], gain: f32, hue: Option<Hue>, mask: Mask) -> Self {
+    pub(super) fn new(mut rim: Rim, main: Option<Map>, [r, g, b, a]: [f32; 4], gain: f32, hue: Option<Hue>, mask: Mask) -> Self {
         let bright = r.max(g).max(b).max(1.);
         rim.color = [gain * bright, gain * bright, gain * bright, a];
         Self { rim, main, color: [r, g, b].map(|v| linear_to_srgb(v.max(0.) / bright)), hue, mask }
@@ -33,7 +33,7 @@ fn after(begins: f32, whole: f32) -> f32 {
 }
 
 /// The middle of a toon shader's shadow, for what is to be only in the light.
-const IN_LIGHT: [f32; 2] = [0.4, 0.6];
+pub(super) const IN_LIGHT: [f32; 2] = [0.4, 0.6];
 
 /// Poiyomi's two rims, in each of its three styles.
 pub(super) fn poiyomi(p: &Props, version: [u32; 2], color: &impl Fn(&str, &str) -> [f32; 4], hue: &impl Fn(&str, &str, &str) -> Hue) -> Vec<Rimmed> {

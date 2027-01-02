@@ -1,0 +1,23 @@
+{
+  "Your avatar's own menu": "Your avatar's own menu",
+  "Movement": "Wiggles",
+  "Reading the menu from your Unity project…": "Sniffing the menu out of your Unity project…",
+  "This avatar's Unity project isn't on this computer, so its menu can't be used here.": "This avatar's Unity project isn't on this computer, so its menu can't be used here.",
+  "The menu couldn't be read from the Unity project.": "The menu couldn't be read from the Unity project.",
+  "This avatar's menu has nothing that changes how it looks.": "This avatar's menu has nothing that changes how it looks.",
+  "Switches that N4N0 can't show yet are not in this list.": "Switches that N4N0 can't show yet are not in this list.",
+  "only partly shown here": "only partly shown here",
+  "What swings by itself as your avatar moves. Switch off what misbehaves: it then stays as it was posed.": "What wags and wiggles by itself as your avatar moves. Switch off what misbehaves: it then stays as it was posed.",
+  "All movement": "All wiggles",
+  "skirt, straps": "skirt, straps",
+  "Tail": "Tail",
+  "Ears": "Ears",
+  "Hair": "Hair",
+  "Clothes": "Clothes",
+  "Body": "Body",
+  "Everything else": "Everything else",
+  "Search parts, switches and shapes": "Sniff out parts, switches and shapes",
+  "Nothing of your avatar has that name.": "Nothing of your avatar has that name.",
+  "Looking in your Unity project too…": "Sniffing around your Unity project too…",
+  "Parts": "Parts"
+}

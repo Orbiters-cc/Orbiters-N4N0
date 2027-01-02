@@ -267,6 +267,7 @@ pub fn build(project: &Path, scene: &SceneFile, assets: &Assets, limits: &Limits
                 MatSource::Model { guid, material } => format!("m:{guid}:{material}"),
                 MatSource::Asset(r) => format!("a:{}:{}", r.guid.as_deref().unwrap_or("-"), r.file_id),
                 MatSource::Baked(k) => format!("b:{k}"),
+                MatSource::Tuned(..) => format!("{src:?}"),
             };
             if !looks.contains_key(&key) {
                 limits.check(tr("reading the materials"))?;
@@ -801,6 +802,7 @@ pub(crate) fn resolve_material(loader: &mut Loader, src: &MatSource, shader_name
                         let (name, shader, mut props) = material::props_of(&v);
                         let of = shader.as_ref().and_then(|s| s.guid.clone());
                         let shader_name = shader_name_of(loader, shader, shader_names);
+                        props.tune(&loader.tuned);
                         props.tell(&name, &shader_name, of.and_then(|g| loader.says.get(&g).cloned()));
                         return Ok(look_of(loader, &name, &shader_name, &props));
                     }
@@ -818,7 +820,26 @@ pub(crate) fn resolve_material(loader: &mut Loader, src: &MatSource, shader_name
         }
         MatSource::Model { guid, material } => model_slot(loader, guid, *material, shader_names),
         MatSource::Baked(_) => anyhow::bail!("{}", tr("a look the build keeps itself")),
+        MatSource::Tuned(of, numbers) => {
+            loader.tuned.clone_from(numbers);
+            let look = resolve_material(loader, of, shader_names);
+            loader.tuned.clear();
+            look
+        }
     }
+}
+
+/// What a material has of its own, by name. None: its file cannot be read.
+pub(crate) fn numbers_of(loader: &mut Loader, src: &MatSource) -> Option<material::Props> {
+    let MatSource::Asset(r) = src else { return None };
+    let guid = r.guid.as_deref()?;
+    let path = loader.assets.path(guid)?;
+    let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    if ext == "fbx" || ext == "obj" || prefab::only_unity_reads(&ext) {
+        let a = loader.artifact(guid, &path, prefab::only_unity_reads(&ext))?;
+        return Some(material::props_of(&a.object(r.file_id, 21).ok()?).2);
+    }
+    Some(material::props(&std::fs::read_to_string(path).ok()?)?.2)
 }
 
 fn mat_file(loader: &mut Loader, path: &Path, shader_names: &mut HashMap<String, String>) -> anyhow::Result<Look> {
@@ -828,6 +849,7 @@ fn mat_file(loader: &mut Loader, path: &Path, shader_names: &mut HashMap<String,
         material::props(&text).with_context(|| tr!("{name} is not a material Unity saved as text", name = prefab::rel(loader.assets, path)))?;
     let of = shader.as_ref().and_then(|s| s.guid.clone());
     let shader_name = shader_name_of(loader, shader, shader_names);
+    props.tune(&loader.tuned);
     props.tell(&name, &shader_name, of.and_then(|g| loader.says.get(&g).cloned()));
     Ok(look_of(loader, &name, &shader_name, &props))
 }

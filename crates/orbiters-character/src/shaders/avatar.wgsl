@@ -16,7 +16,8 @@ struct Rim {
     // How it is laid (0 added, 1 in place of, 2 times, 3 both, 4 screen), how much it is of the surface's colour; how much takes the
     // light with it, how much glows.
     lay: vec4<f32>,
-    // How much the key light counts, where it begins to and where it is whole; 1 an S and not a line, and 2 more with a picture.
+    // How much the key light counts, where it begins to and where it is whole; 1 an S and not a line, 2 more with a picture, and 4 more
+    // with a ball.
     light: vec4<f32>,
 };
 struct Material {
@@ -42,6 +43,7 @@ struct Material {
 @group(2) @binding(5) var emission_map: texture_2d<f32>;
 @group(2) @binding(6) var tint_a: texture_2d<f32>;
 @group(2) @binding(7) var tint_b: texture_2d<f32>;
+@group(2) @binding(8) var ball: texture_2d<f32>;
 
 // (DX12 loses which body it is when that is in here.)
 struct In {
@@ -157,6 +159,11 @@ fn ramp(x: f32, begins: f32, whole: f32, least: f32) -> f32 {
     let wide = whole - begins;
     return saturate((x - begins) / (max(abs(wide), least) * select(1.0, -1.0, wide <= 0.0)));
 }
+// A matcap: the colour of a ball where its surface faces the way this one does, as one sees them.
+fn ball_at(n: vec3<f32>, view: vec3<f32>) -> vec4<f32> {
+    let up = normalize(vec3<f32>(0.0, 1.0, 1e-5) - view * view.y);
+    return textureSample(ball, picture_samp, vec2<f32>(0.5 + 0.495 * dot(cross(view, up), n), 0.5 - 0.495 * dot(up, n)));
+}
 // Lays a rim on the surface: what of it glows, and how much of it is there. `nl`: 0 turned away from the key light, 1 towards it.
 fn rimmed(r: Rim, tint: vec4<f32>, nv: f32, nl: f32, albedo: ptr<function, vec3<f32>>) -> vec4<f32> {
     let x = pow(max(abs(r.shape.x - nv), 1e-4), r.shape.y);
@@ -264,14 +271,22 @@ fn fs(v: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
         if (material.rims[0].light.w > 1.5) {
             tint = textureSample(tint_a, picture_samp, v.uv);
         }
+        if (material.rims[0].light.w > 3.5) {
+            tint *= ball_at(surf.n, view);
+        }
         var own = rimmed(material.rims[0], tint, nv, nl, &color);
+        // (A ball is all over the surface, and no edge.)
+        own.a *= select(1.0, 0.0, material.rims[0].light.w > 3.5);
         if (material.toon.z > 1.5) {
             tint = vec4<f32>(1.0);
             if (material.rims[1].light.w > 1.5) {
                 tint = textureSample(tint_b, picture_samp, v.uv);
             }
+            if (material.rims[1].light.w > 3.5) {
+                tint *= ball_at(surf.n, view);
+            }
             let more = rimmed(material.rims[1], tint, nv, nl, &color);
-            own = vec4<f32>(own.rgb + more.rgb, max(own.a, more.a));
+            own = vec4<f32>(own.rgb + more.rgb, max(own.a, more.a * select(1.0, 0.0, material.rims[1].light.w > 3.5)));
         }
         surf.albedo = color;
         shine = own.rgb;

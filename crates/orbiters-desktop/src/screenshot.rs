@@ -75,6 +75,7 @@ mod b1260_quick;
 mod b1260_people;
 mod b1260_avatar;
 mod b1317_shapes;
+mod b1329_own_menu;
 mod b1260_wear;
 mod b1261_logo;
 mod b1284_desktop;
@@ -3861,6 +3862,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     b1310_popup::append(&mut scenarios);
     // Batch 1314: Home arranged, in the window.
     b1314_home::append(&mut scenarios);
+    b1329_own_menu::append(&mut scenarios);
     // Batch 1329: the friends in common, in a profile and in the graph.
     b1329_common::append(&mut scenarios);
 
@@ -4252,6 +4254,7 @@ fn render(mut gpu: Option<&mut Offscreen>, sc: &Scenario, scale: f32, size: Vec2
         b1252_home::wait(&ctx, &mut app, sc.name, f);
         b1260_avatar::stage(&ctx, &mut app, sc.name, f);
         b1317_shapes::stage(&ctx, &mut app, sc.name, f);
+        b1329_own_menu::stage(&ctx, &mut app, sc.name, f);
         b1284_desktop::stage(&ctx, &mut app, sc.name, f);
         b1306_hand::stage(&ctx, &mut app, sc.name, f);
         b1314_home::stage(&ctx, &mut app, sc, f);

@@ -593,7 +593,7 @@ pub(super) fn humanoid(c: &mut Character, rig: &mut Rig, components: &[Component
         }
         let ma = v.get("mergeTarget");
         if !ma.is_null() {
-            let dest = rig.objects.get(&id(ma.get("targetObject"))).copied().or_else(|| path(&c.skeleton, 0, ma.get("referencePath").as_str()?));
+            let dest = rig.objects.get(&id(ma.get("targetObject"))).copied().or_else(|| path(&c.skeleton, 0, ma.get("referencePath").as_str().map(|p| if p == "$$$AVATAR_ROOT$$$" { "" } else { p })?));
             let (prefix, suffix) = (v.get("prefix").str_or(""), v.get("suffix").str_or(""));
             let plain = |n: &str| {
                 let n = n.strip_prefix(prefix).unwrap_or(n);

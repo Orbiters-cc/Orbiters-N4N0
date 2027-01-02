@@ -49,6 +49,7 @@ pub mod screen;
 pub mod skeleton;
 pub mod speech;
 pub mod stage;
+pub mod swings;
 mod starts_off;
 pub mod tail;
 pub mod thing;

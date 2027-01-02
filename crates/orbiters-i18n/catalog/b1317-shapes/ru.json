@@ -2,11 +2,9 @@
   "Body shapes": "Формы тела",
   "Only changes how N4N0 shows your avatar, not how VRChat does.": "Меняет только то, как аватар показывает N4N0, а не VRChat.",
   "Your avatar changes once you let go of the slider.": "Аватар изменится, когда вы отпустите ползунок.",
-  "Search shapes": "Поиск форм",
   "Reading the shapes from your Unity project…": "Чтение форм из проекта Unity…",
   "This avatar's Unity project isn't on this computer, so its shapes can't be changed here.": "Проекта Unity этого аватара нет на этом компьютере, поэтому изменить его формы здесь нельзя.",
   "The shapes couldn't be read from the Unity project.": "Не удалось прочитать формы из проекта Unity.",
   "This avatar has no shapes you can change.": "У этого аватара нет форм, которые можно изменить.",
-  "No shape has that name.": "Формы с таким названием нет.",
   "Undo this change": "Отменить это изменение"
 }

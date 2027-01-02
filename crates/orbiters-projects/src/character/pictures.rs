@@ -328,7 +328,14 @@ pub(super) fn read(c: &mut Character, loader: &mut Loader, slots: &[prefab::MatS
             }
         }
     }
-    c.materials.iter_mut().for_each(|m| m.rims.retain(|r| r.color[3] > 0.004));
+    for m in &mut c.materials {
+        // (A ball and what it is laid as go together.)
+        let there = |i: usize| m.rims.get(i).is_some_and(|r| r.color[3] > 0.004);
+        let ball = |i: usize| m.rims.get(i).is_some_and(|r| r.blend == RimBlend::Ball);
+        let stay: Vec<bool> = (0..m.rims.len()).map(|i| there(i) && (!ball(i) || there(i + 1)) && (i == 0 || !ball(i - 1) || there(i - 1))).collect();
+        let mut stay = stay.into_iter();
+        m.rims.retain(|_| stay.next() == Some(true));
+    }
     let mut seen = dark::Seen::new();
     // (Not of the small ones: what they are shown for is soon over.)
     if !quickly {

@@ -16,6 +16,7 @@ mod early;
 pub mod out;
 pub mod elsewhere;
 pub mod kept;
+pub mod menu;
 pub mod own;
 pub mod sliders;
 pub(crate) mod stand_in;
@@ -33,7 +34,8 @@ use orbiters_character::ANIMATIONS;
 use orbiters_core::app_log::fault;
 use orbiters_core::settings::HomeSettings;
 use orbiters_projects::character::{self, packed::Folders, Set, Sooner, Source, Wearing};
-use orbiters_character::parts::Is;
+use orbiters_character::parts::{Is, Looks};
+use orbiters_character::swings::Swing;
 pub use orbiters_character::parts::Part;
 pub use out::Waits;
 use std::path::{Path, PathBuf};
@@ -137,6 +139,8 @@ struct From {
     on: BTreeSet<String>,
     /// How much of each shape it was read with, where that is not as in the game.
     shapes: Set,
+    /// What its own menu was set to.
+    menu: choice::Menu,
     /// Every file it was read from and what the game says of it, in one number (`character::files_now`).
     files: Option<u64>,
     /// The projects known on this computer.
@@ -153,6 +157,11 @@ struct From {
 impl From {
     fn again(&self) -> bool {
         self.old || self.later
+    }
+
+    /// It was read as it is worn now.
+    fn is_as(&self, choice: &Choice) -> bool {
+        self.on == *choice.on() && self.shapes == *choice.shapes() && self.menu == *choice.menu()
     }
 }
 
@@ -277,6 +286,8 @@ struct Reader {
     load: Arc<dyn Fn(&Source, &Wearing, Arc<AtomicBool>, character::First) -> anyhow::Result<character::Loaded> + Send + Sync>,
     #[allow(clippy::type_complexity)]
     shapes: Arc<dyn Fn(&Source, &Wearing, Arc<AtomicBool>) -> anyhow::Result<character::Shapes> + Send + Sync>,
+    #[allow(clippy::type_complexity)]
+    menu: Arc<dyn Fn(&Source, &Wearing, Arc<AtomicBool>) -> anyhow::Result<character::Menu> + Send + Sync>,
 }
 
 impl Default for Reader {
@@ -298,6 +309,10 @@ impl Default for Reader {
                 let limits = character::Limits { cancel: Some(cancel), ..character::Limits::new(READS_FOR) };
                 character::shapes(source, wearing, &limits)
             }),
+            menu: Arc::new(|source, wearing, cancel| {
+                let limits = character::Limits { cancel: Some(cancel), ..character::Limits::new(READS_FOR) };
+                character::menu(source, wearing, &limits)
+            }),
         }
     }
 }
@@ -310,6 +325,7 @@ impl Reader {
             None => Wearing::new(avatar, user, on),
         };
         wearing.shapes = choice.shapes().clone();
+        wearing.set = choice.menu().keys().filter_map(|k| Some((k.clone(), choice.param(k)?))).collect();
         wearing
     }
 
@@ -324,7 +340,7 @@ impl Reader {
         let files_now = |s: &Source| (self.files)(s, &wearing);
         if let Some(b) = before.filter(|b| !b.again()) {
             let file = b.source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
-            if b.projects == projects && b.file == file && (b.source.is_none() || (b.on == wearing.on && b.shapes == wearing.shapes)) && b.files == b.source.as_ref().and_then(files_now) {
+            if b.projects == projects && b.file == file && (b.source.is_none() || b.is_as(&choice)) && b.files == b.source.as_ref().and_then(files_now) {
                 known_nowhere = b.source.is_none();
                 if !known_nowhere {
                     return Answer { avatar: avatar.into(), from: b.clone(), found: Found::Same, own: None, says: None, keep: None };
@@ -336,7 +352,7 @@ impl Reader {
         let file = source.as_ref().and_then(|s| stamp(&s.scene_or_prefab));
         let files = source.as_ref().and_then(files_now);
         drop(t);
-        let mut from = From { source: source.clone(), file, on: wearing.on.clone(), shapes: wearing.shapes.clone(), files, projects, came: None, old: false, later: false };
+        let mut from = From { source: source.clone(), file, on: wearing.on.clone(), shapes: wearing.shapes.clone(), menu: choice.menu().clone(), files, projects, came: None, old: false, later: false };
         let (mut says, mut keep) = (None, None);
         let found = match source {
             None => {
@@ -359,7 +375,7 @@ impl Reader {
                 }
             }
             // The list of projects was written again, this one is as it was.
-            Some(ref s) if before.is_some_and(|b| !b.again() && b.source.as_ref() == Some(s) && b.file == file && b.on == wearing.on && b.shapes == wearing.shapes && b.files == files) => Found::Same,
+            Some(ref s) if before.is_some_and(|b| !b.again() && b.source.as_ref() == Some(s) && b.file == file && b.is_as(&choice) && b.files == files) => Found::Same,
             Some(s) => match (self.load)(&s, &wearing, cancel, &mut |c, parts, what| {
                 let dressed = Dressed::new(c, Some(parts), choice.clone());
                 from.old = what == Sooner::Before;
@@ -397,15 +413,15 @@ pub fn lies(e: orbiters_character::measure::Missing) {
 pub const NOWHERE: &str = "no project of this computer has it"; // i18n: not shown (the log)
 
 /// Reads the avatar worn for the headset (`overlay::worn`): what would stand on Home, whatever Home's own switch says, and which of its
-/// meshes are off. For a worker of the caller's; a word of why when there is nothing to wear. `stands_in`: one that has no files here is a plain figure that
+/// meshes are off and what of it hangs still. For a worker of the caller's; a word of why when there is nothing to wear. `stands_in`: one that has no files here is a plain figure that
 /// says so ([`stand_in::character`]).
-pub fn for_vr(snap: &Snapshot, avatar: &str, stands_in: bool) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send + 'static {
+pub fn for_vr(snap: &Snapshot, avatar: &str, stands_in: bool) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Looks)> + Send + 'static {
     read_for_vr(avatar.to_string(), wearer(snap), elsewhere::heard(snap, avatar), stands_in)
 }
 
 /// [`for_vr`] before the service has said anything: from a project of this computer, which is where it is looked for first anyway.
 #[cfg(windows)]
-pub fn for_vr_alone(avatar: &str, user: Option<String>) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send + 'static {
+pub fn for_vr_alone(avatar: &str, user: Option<String>) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Looks)> + Send + 'static {
     read_for_vr(avatar.to_string(), user, None, false)
 }
 
@@ -417,10 +433,10 @@ fn said(why: anyhow::Error) -> anyhow::Error {
     orbiters_core::app_log::readable(why)
 }
 
-fn read_for_vr(avatar: String, user: Option<String>, heard: Option<Option<Parts>>, stands_in: bool) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send + 'static {
+fn read_for_vr(avatar: String, user: Option<String>, heard: Option<Option<Parts>>, stands_in: bool) -> impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Looks)> + Send + 'static {
     move |cancel| {
         if let Some(c) = from_file() {
-            return Ok((c, vec![]));
+            return Ok((c, Looks::default()));
         }
         let mut answer = Reader::default().read(&avatar, user.as_deref(), None, None, heard.as_ref(), cancel, &mut |_| {});
         // (Kept, it is read at once the next time, by the window too.)
@@ -429,19 +445,19 @@ fn read_for_vr(avatar: String, user: Option<String>, heard: Option<Option<Parts>
         }
         match answer.found {
             Found::Ready(d) => {
-                let hidden = d.choice.hidden(&d.parts);
-                Ok((d.character, hidden))
+                let looks = d.choice.looks(&d.parts);
+                Ok((d.character, looks))
             }
             // (60690: the person had no body at all.)
             Found::Failed(why) if stands_in && why.is::<orbiters_projects::character::Gone>() => {
                 log_info!("the avatar in the headset is no longer in its project's scene: a plain figure stands in for it"); // i18n: not shown (the log)
-                Ok((stand_in::character(), vec![]))
+                Ok((stand_in::character(), Looks::default()))
             }
             // (With its own reason: "it could not be read" was all three people's reports said, 60213.)
             Found::Failed(why) => Err(said(why)),
             Found::Nowhere if stands_in => {
                 log_info!("the avatar in the headset has no files here: a plain figure stands in for it"); // i18n: not shown (the log)
-                Ok((stand_in::character(), vec![]))
+                Ok((stand_in::character(), Looks::default()))
             }
             Found::Nowhere | Found::Same | Found::First(..) | Found::Before(..) => Err(fault(NOWHERE, None, NOWHERE)),
         }
@@ -518,11 +534,15 @@ pub struct Host {
     choice: Choice,
     /// Its shapes, while somebody sets them.
     sliders: sliders::Sliders,
-    /// What was switched on when a worker was sent last.
-    reading: BTreeSet<String>,
+    /// Its own menu, while somebody looks at it.
+    menu: menu::Menu,
+    /// What was switched on, and how its menu was set, when a worker was sent last; and when that was.
+    reading: (BTreeSet<String>, choice::Menu),
+    sent: Option<Instant>,
     /// What the screenshot review stages: whether a game runs, and what is said.
     game: Option<bool>,
     says: Option<Said>,
+    staged: Option<Vec<(Swing, usize)>>,
 }
 
 /// Whether `id` is one of the animations.
@@ -611,9 +631,9 @@ impl Host {
         };
         self.has = Some(avatar.into());
         self.blank = false;
-        self.reading = known.choice.on().clone();
+        self.reading = (known.choice.on().clone(), known.choice.menu().clone());
         (self.from, self.parts, self.choice) = (Some(known.from), known.parts, known.choice);
-        self.view.set_hidden(self.choice.hidden(&self.parts));
+        self.looks();
         // (It may have been saved since: looked at at once, and it stands there meanwhile.)
         (self.looked, self.since, self.unreadable, self.fails) = (None, None, false, Default::default());
     }
@@ -697,8 +717,8 @@ impl Host {
             self.stands_in(ctx, snap, &mut choose);
         }
         // (Something was switched on that is not read yet, or its shapes were set and nobody is at them any more.)
-        let (wants, set) = (self.wants(), self.is_set());
-        if wants && self.from.is_some() && self.reading != *self.choice.on() {
+        let (wants, set) = (self.wants() || self.is_told(), self.is_set());
+        if wants && self.from.is_some() && (self.reading.0 != *self.choice.on() || self.reading.1 != *self.choice.menu()) {
             self.working = None;
         }
         if self.working.is_some() {
@@ -751,7 +771,7 @@ impl Host {
             user: wearer(snap),
             // (While its shapes are being set the graphics card shows them: for those alone nothing is read.)
             choice: self.stands(&avatar).then(|| match &self.from {
-                Some(f) if self.sliders.is_open() && !wants && !set => self.choice.with_shapes(&f.shapes),
+                Some(f) if self.sliders.is_open() && !self.wants() && !set => self.choice.with_shapes(&f.shapes),
                 _ => self.choice.clone(),
             }),
             known: self.own.known,
@@ -761,7 +781,8 @@ impl Host {
             wake: Arc::new(ctx.clone().into()),
         };
         self.heard = heard;
-        self.reading = self.choice.on().clone();
+        self.reading = (self.choice.on().clone(), self.choice.menu().clone());
+        self.sent = Some(Instant::now());
         let spawned = std::thread::Builder::new().name("home-character".into()).spawn(move || errand.run());
         if spawned.is_ok() && !look {
             self.view.warm(ctx);
@@ -854,7 +875,7 @@ impl Host {
     fn stands_in(&mut self, ctx: &egui::Context, snap: &Snapshot, choose: &mut Option<impl FnOnce(&'static str)>) {
         (self.has, self.leaves, self.blank) = (None, false, true);
         self.parts.clear();
-        self.view.set_hidden(vec![]);
+        self.view.set_looks(Looks::default());
         self.view.names(orbiters_character::made_up::armature::ID);
         self.view.set_character(ctx, Some(stand_in::character()));
         if self.playing.is_none() {
@@ -920,6 +941,7 @@ impl Host {
         // (Nothing is asked of another computer while a game runs here.)
         self.asks.none();
         self.sliders.close();
+        self.menu.close();
         self.early.stop();
         self.worn = None;
         let avatar = match &self.given {
@@ -1060,8 +1082,21 @@ impl Host {
             self.choice = choice;
         }
         self.parts = parts;
-        self.view.set_hidden(self.choice.hidden(&self.parts));
+        self.looks();
         character
+    }
+
+    /// It stands there as it was chosen.
+    fn looks(&mut self) {
+        let told = self.from.as_ref().is_some_and(|f| f.source.is_some() && f.menu != *self.choice.menu());
+        if !told {
+            return self.view.set_looks(self.choice.looks(&self.parts));
+        }
+        // (What its menu was set to since it was read: of what is there already it is shown at once.)
+        let puts = self.menu.puts(&|param| self.choice.param(param));
+        let mut parts = self.parts.clone();
+        parts.iter_mut().for_each(|p| p.worn = puts.get(p.key.as_str()).copied().unwrap_or(p.worn));
+        self.view.set_looks(self.choice.looks(&parts));
     }
 
     /// It stands there, and its parts are known.
@@ -1073,6 +1108,17 @@ impl Host {
     fn wants(&self) -> bool {
         let read = self.from.as_ref().map(|f| &f.on);
         self.has.is_some() && self.parts.iter().any(|p| p.is == Is::Named && self.choice.shows(p) && read.is_some_and(|on| !on.contains(&p.key)))
+    }
+
+    /// Its own menu is set to something it was not read with, and nobody holds a slider of it. (One of another computer has no menu here.)
+    fn is_told(&self) -> bool {
+        self.has.is_some() && self.has == self.avatar && !self.menu.is_held() && self.from.as_ref().is_some_and(|f| f.source.is_some() && f.menu != *self.choice.menu())
+    }
+
+    /// Something that was switched is on its way to the avatar, and takes long enough to say so.
+    pub fn follows(&self) -> Option<Duration> {
+        let under_way = self.working.is_some() && self.from.as_ref().is_some_and(|f| f.source.is_some() && (self.wants() || f.menu != *self.choice.menu()));
+        self.sent.filter(|_| under_way).map(|s| s.elapsed())
     }
 
     /// The avatar's parts one can switch on and off, and those that could not be read.
@@ -1097,8 +1143,81 @@ impl Host {
                 self.stills = None;
             }
         }
-        self.view.set_hidden(self.choice.hidden(&self.parts));
+        self.looks();
         self.keep_choice();
+    }
+
+    /// What of it swings by itself, and how many of each; nothing while it is made.
+    pub fn swings(&self) -> Vec<(Swing, usize)> {
+        self.staged.clone().unwrap_or_else(|| self.view.swings())
+    }
+    pub fn is_still(&self, what: Swing) -> bool {
+        self.choice.still().contains(&what)
+    }
+    /// These swing from now on, or hang as they were posed.
+    pub fn hold_still(&mut self, what: &[Swing], still: bool) {
+        what.iter().for_each(|w| self.choice.hold_still(*w, still));
+        self.stills = None;
+        self.looks();
+        self.keep_choice();
+    }
+
+    /// Its own menu is looked at, or no longer: it is read from its project then.
+    pub fn look_at_menu(&mut self, ctx: &egui::Context, snap: &Snapshot, look: bool) {
+        if !look {
+            return self.leave_menu();
+        }
+        self.menu.take();
+        let (Some(avatar), Some(from)) = (self.has.clone().filter(|a| self.given.is_some() || self.avatar.as_ref() == Some(a)), &self.from) else { return };
+        if self.menu.is_of(&avatar, from.file) {
+            return;
+        }
+        let reader = self.reader.get_or_insert_with(Reader::default);
+        // (As it is in the game: what is chosen here lies over that.)
+        let read = from.source.clone().map(|source| {
+            let (wearing, menu) = (reader.wearing(&avatar, wearer(snap).as_deref(), &self.choice.without_menu()), reader.menu.clone());
+            Box::new(move |cancel| menu(&source, &wearing, cancel)) as menu::Read
+        });
+        self.menu.open(ctx, &avatar, from.file, read);
+    }
+
+    pub fn leave_menu(&mut self) {
+        if self.menu.is_open() {
+            self.let_go_of_menu();
+            self.menu.close();
+        }
+    }
+
+    /// What there is to say of its own menu.
+    pub fn menu(&self) -> menu::Shown<'_> {
+        self.menu.shown()
+    }
+
+    /// What a parameter of it is, and whether that is not as in the game.
+    pub fn param(&self, item: &menu::Item) -> (f32, bool) {
+        let set = self.choice.param(&item.param);
+        (set.unwrap_or(item.own), set.is_some())
+    }
+
+    /// That is so from now on; none: as in the game. `held`: its slider is still held.
+    pub fn set_param(&mut self, item: &menu::Item, to: Option<f32>, held: bool) {
+        // (What is as in the game is no choice.)
+        let to = to.filter(|v| (v - item.own).abs() > 0.004);
+        self.choice.set_param(&item.param, to);
+        self.menu.hold(held);
+        self.stills = None;
+        self.looks();
+        if !held {
+            self.keep_choice();
+        }
+    }
+
+    /// The slider of its menu that was held is let go of.
+    pub fn let_go_of_menu(&mut self) {
+        if self.menu.is_held() {
+            self.menu.hold(false);
+            self.keep_choice();
+        }
     }
 
     fn keep_choice(&mut self) {
@@ -1254,13 +1373,13 @@ impl Host {
     pub fn picture_all(&mut self, ctx: &egui::Context, look: &str) {
         // (Its whole pictures are on their way: those of the gallery are kept.)
         // (Nor of one whose shapes were just set: it is read with them first.)
-        let Some(avatar) = self.has.as_deref().filter(|_| !self.view.is_quick() && !self.is_other()) else { return };
+        let Some(avatar) = self.has.as_deref().filter(|_| !self.view.is_quick() && !self.is_other() && !self.is_told()) else { return };
         // (One given by hand has no files: what it is made of stands for them.)
         let made_of = |c: &Arc<Character>| c.meshes.iter().map(|m| m.positions.len() as u64).sum::<u64>();
         let files = self.from.as_ref().and_then(|f| f.files).or_else(|| self.given.as_ref().map(made_of)).unwrap_or(0);
         // (With other clothes it is another picture, and with others that start off.)
         let hidden = self.choice.hidden(&self.parts).into_iter().map(u8::from);
-        let shapes = self.from.as_ref().filter(|f| !f.shapes.is_empty()).map(|f| format!("{:?}", f.shapes)).unwrap_or_default(); // i18n: not shown (a mark)
+        let shapes = self.from.as_ref().filter(|f| !f.shapes.is_empty() || !f.menu.is_empty()).map(|f| format!("{:?}{:?}", f.shapes, f.menu)).unwrap_or_default(); // i18n: not shown (a mark)
         let files = self.choice.marks().into_iter().chain(hidden).chain(shapes.into_bytes()).fold(files, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
         let of = stills::Of { avatar, files, look };
         if !self.stills.as_ref().is_some_and(|s| s.is_of(&of, self.view.choice())) {
@@ -1341,6 +1460,7 @@ impl Host {
         self.at_hand.clear();
         self.early.stop();
         self.leave_shapes();
+        self.leave_menu();
         if had {
             self.asleep = true;
             self.view.sleep();
@@ -1406,10 +1526,25 @@ impl Host {
         self.sliders.stage_nowhere();
     }
 
+    /// The same with its own menu: none while it is read.
+    pub fn stage_menu(&mut self, menu: Option<character::Menu>, chosen: &[(&str, f32)]) {
+        self.menu.stage(menu);
+        chosen.iter().for_each(|(param, to)| self.choice.set_param(param, Some(*to)));
+    }
+    /// No project of this computer has it (the same).
+    pub fn stage_no_menu(&mut self) {
+        self.menu.stage_nowhere();
+    }
+    /// The same with this that swings.
+    pub fn stage_swings(&mut self, all: &[Swing], still: &[Swing]) {
+        self.staged = Some(all.iter().map(|k| (*k, 1)).collect());
+        still.iter().for_each(|k| self.choice.hold_still(*k, true));
+    }
+
     /// The same with these parts, those too that are off or could not be read.
     pub fn stage_parts(&mut self, parts: Vec<Part>) {
         self.parts = parts;
-        self.view.set_hidden(self.choice.hidden(&self.parts));
+        self.looks();
     }
 }
 
@@ -1425,6 +1560,7 @@ impl Host {
             choices: Arc::new(Kept::new(dir.into(), "avatar-parts.json")),
             game: None,
             shapes: Arc::new(|_, _, _| anyhow::bail!("none of it")),
+            menu: Arc::new(|_, _, _| anyhow::bail!("none of it")),
             find: Arc::new(|_| None),
             files: Arc::new(|_, _| None),
             load: Arc::new(|_, _, _, _| Err(anyhow::anyhow!("no project"))),
@@ -1493,6 +1629,7 @@ mod tests {
             choices: Arc::new(Kept::new(dir.join("home"), "avatar-parts.json")),
             game: None,
             shapes: Arc::new(|_, _, _| anyhow::bail!("none of it")),
+            menu: Arc::new(|_, _, _| anyhow::bail!("none of it")),
             find: {
                 let (dir, scene) = (dir.clone(), scene.clone());
                 Arc::new(move |a| (a != id(9)).then(|| Source { project: dir.clone(), scene_or_prefab: scene.clone(), object: "Fox".into(), avatar_id: a.into() }))
@@ -1586,6 +1723,7 @@ mod tests {
             choices: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
             game: None,
             shapes: Arc::new(|_, _, _| anyhow::bail!("none of it")),
+            menu: Arc::new(|_, _, _| anyhow::bail!("none of it")),
             find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
             files: Arc::new(|_, _| Some(1)),
             load: {
@@ -1655,6 +1793,7 @@ mod tests {
             choices: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
             game: None,
             shapes: Arc::new(|_, _, _| anyhow::bail!("none of it")),
+            menu: Arc::new(|_, _, _| anyhow::bail!("none of it")),
             find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
             files: Arc::new(|_, _| Some(1)),
             load: {
@@ -1716,6 +1855,7 @@ mod tests {
             choices: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
             game: None,
             shapes: Arc::new(|_, _, _| anyhow::bail!("none of it")),
+            menu: Arc::new(|_, _, _| anyhow::bail!("none of it")),
             find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
             files: {
                 let files = files.clone();
@@ -1819,6 +1959,7 @@ mod tests {
             find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
             files: Arc::new(|_, wearing| Some(1 + wearing.on.len() as u64)),
             shapes: Arc::new(|_, _, _| anyhow::bail!("none of it")),
+            menu: Arc::new(|_, _, _| anyhow::bail!("none of it")),
             load: {
                 let (whole, loads) = (whole.clone(), loads.clone());
                 Arc::new(move |_, wearing, _, _| {
@@ -1868,6 +2009,87 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What its own menu takes off is gone at once, before the avatar is read again with what was set; that is kept for the headset and
+    /// the desktop too, with what hangs still, for which nothing is read.
+    #[test]
+    fn its_own_menu_is_shown_at_once_and_read_once_for_each_press() {
+        use orbiters_character::made_up::{character, dressed, Build};
+        let dir = own::tests::folder("own-menu");
+        let whole = Arc::new(dressed(character(Build::HUMAN)));
+        let hat = whole.parts().last().unwrap().key.clone();
+        let loads = Arc::new(Mutex::new(Vec::<Vec<(String, f32)>>::new()));
+        let (go, goes) = channel::<()>();
+        let goes = Arc::new(Mutex::new(goes));
+        let reader = Reader {
+            projects: dir.join("projects.json"),
+            own: dir.clone(),
+            folders: Folders::at(dir.join("link")),
+            copies: Arc::new(Copies::new(dir.clone())),
+            choices: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
+            game: Some(dir.join("game")),
+            find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
+            files: Arc::new(|_, wearing| Some(1 + wearing.set.len() as u64)),
+            shapes: Arc::new(|_, _, _| anyhow::bail!("none of it")),
+            menu: {
+                let hat = hat.clone();
+                Arc::new(move |_, wearing, _| {
+                    assert!(wearing.set.is_empty(), "as it is in the game");
+                    let hat = character::Control { path: vec!["Hat".into()], kind: character::Kind::Switch, param: "Hat".into(), value: 1.0, now: 1.0, reads: character::Reads::Whole, shows: Default::default(), parts: vec![(hat.clone(), false)] };
+                    Ok(character::Menu { controls: vec![hat], ..Default::default() })
+                })
+            },
+            load: {
+                let (whole, loads, hat) = (whole.clone(), loads.clone(), hat.clone());
+                Arc::new(move |_, wearing, _, _| {
+                    goes.lock().unwrap().recv()?;
+                    loads.lock().unwrap().push(wearing.set.clone().into_iter().collect());
+                    let mut parts = whole.parts();
+                    parts.iter_mut().filter(|p| p.key == hat).for_each(|p| p.worn = wearing.set.is_empty());
+                    Ok(character::Loaded { character: whole.clone(), parts, files: Some(1 + wearing.set.len() as u64), keep: None })
+                })
+            },
+        };
+        let ctx = egui::Context::default();
+        let mut host = Host { reader: Some(reader.clone()), ..Host::default() };
+        let until = |host: &mut Host, what: &dyn Fn(&Host) -> bool| {
+            assert!(own::tests::until(|| {
+                host.follow(&ctx, &wearing(1), |_| {});
+                host.look_at_menu(&ctx, &wearing(1), true);
+                what(host)
+            }));
+        };
+        go.send(()).unwrap();
+        until(&mut host, &|h| h.from.is_some() && matches!(h.menu(), menu::Shown::There(..)));
+        let menu::Shown::There([row], false) = host.menu() else { panic!("one row") };
+        let menu::Is::Switch(item) = row.is.clone() else { panic!("{row:?}") };
+        assert_eq!(host.param(&item), (1.0, false));
+        let hidden = |host: &Host| host.view.looks().hidden.iter().filter(|h| **h).count();
+        assert_eq!(hidden(&host), 0);
+        host.set_param(&item, Some(0.0), false);
+        assert_eq!((host.param(&item), hidden(&host), host.is_changed()), ((0.0, true), 1, true));
+        for _ in 0..20 {
+            host.follow(&ctx, &wearing(1), |_| {});
+        }
+        assert!(host.follows().is_some() && loads.lock().unwrap().len() == 1);
+        go.send(()).unwrap();
+        until(&mut host, &|h| h.follows().is_none() && h.working.is_none());
+        assert_eq!(*loads.lock().unwrap(), [vec![], vec![("Hat".to_owned(), 0.0)]]);
+        assert_eq!(hidden(&host), 1);
+        // What hangs still is no reason to read it, and all of it is kept for whoever else shows the avatar.
+        host.hold_still(&[Swing::Tail], true);
+        (0..20).for_each(|_| host.follow(&ctx, &wearing(1), |_| {}));
+        assert!(loads.lock().unwrap().len() == 2 && host.view.looks().still.contains(&Swing::Tail));
+        assert!(own::tests::until(|| reader.choices.of(&id(1)).is_some_and(|c| c.param("Hat") == Some(0.0) && c.still().contains(&Swing::Tail))));
+        // All of it is as in the game again.
+        host.switch(None, true);
+        assert!(!host.is_changed() && hidden(&host) == 0 && host.view.looks().still.is_empty());
+        go.send(()).unwrap();
+        until(&mut host, &|h| h.follows().is_none() && h.working.is_none());
+        assert!(loads.lock().unwrap().len() == 3 && hidden(&host) == 0);
+        drop(go);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A slider moves the avatar that stands there while it is held, with nothing read for it and nothing drawn anew once it rests; when nobody
     /// is at the shapes any more it is read with what was chosen, once, and looks the same.
     #[test]
@@ -1882,7 +2104,7 @@ mod tests {
         let (low, high) = body.positions.iter().fold((f32::MAX, f32::MIN), |a, p| (a.0.min(p.y), a.1.max(p.y)));
         let belly: Vec<(u32, [f32; 3])> = (0..body.positions.len()).filter(|i| (0.5..0.7).contains(&((body.positions[*i].y - low) / (high - low))) && body.normals[*i].z.abs() > 0.4).map(|i| (i as u32, (body.normals[i] * 0.12).to_array())).collect();
         let shape = move |name: &str, own: f32| (character::Settable { part: "Body".into(), mesh: 0, name: name.into(), own }, BlendShape { name: name.into(), frames: vec![(100.0, belly.clone())], default_weight: 0.0 });
-        let parts = move || vec![Part { name: "Body".into(), key: "Body".into(), worn: true, is: Is::Read(k) }, Part { name: "Hat".into(), key: "Hat".into(), worn: false, is: Is::Named }];
+        let parts = move || vec![Part { name: "Body".into(), key: "Body".into(), worn: true, is: Is::Read(k), told: false }, Part { name: "Hat".into(), key: "Hat".into(), worn: false, is: Is::Named, told: false }];
         let loads = Arc::new(Mutex::new(Vec::<Set>::new()));
         // (As kept before the project had the mesh anew, with a corner more.)
         let before = Arc::new(AtomicBool::new(false));
@@ -1918,6 +2140,7 @@ mod tests {
                     Ok(character::Loaded { character: Arc::new(c), parts: parts(), files: Some(1), keep: None })
                 })
             },
+            menu: Arc::new(|_, _, _| anyhow::bail!("none of it")),
             shapes: {
                 let body = body.clone();
                 // (Not in the order they are shown in, and more of them than meshes.)
@@ -2036,6 +2259,7 @@ mod tests {
             choices: Arc::new(Kept::new(dir.to_path_buf(), "avatar-parts.json")),
             game: None,
             shapes: Arc::new(|_, _, _| anyhow::bail!("none of it")),
+            menu: Arc::new(|_, _, _| anyhow::bail!("none of it")),
             find: Arc::new(|a| Some(Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
             files: Arc::new(|_, _| Some(1)),
             load: {
@@ -2075,6 +2299,7 @@ mod tests {
                 choices: Arc::new(Kept::new(dir.clone(), "avatar-parts.json")),
                 game: None,
                 shapes: Arc::new(|_, _, _| anyhow::bail!("none of it")),
+                menu: Arc::new(|_, _, _| anyhow::bail!("none of it")),
                 find: Arc::new(|a| (a != id(9)).then(|| Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
                 files: Arc::new(|_, _| Some(1)),
                 load: {

@@ -318,6 +318,7 @@ mod tests {
                 choices: Arc::new(Kept::new(self.dir.clone(), "avatar-parts.json")),
                 game: None,
                 shapes: Arc::new(|_, _, _| anyhow::bail!("none of it")),
+                menu: Arc::new(|_, _, _| anyhow::bail!("none of it")),
                 find: Arc::new(move |a| here.load(Ordering::Relaxed).then(|| Source { project: "p".into(), scene_or_prefab: "s".into(), object: "Fox".into(), avatar_id: a.into() })),
                 files: Arc::new(|_, _| Some(1)),
                 load: Arc::new(move |_, _, _, _| {

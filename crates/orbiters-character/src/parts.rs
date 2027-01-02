@@ -12,6 +12,16 @@ pub struct Part {
     /// ([`Character::start_off`]).
     pub worn: bool,
     pub is: Is,
+    /// It is there as the person set the avatar's own menu so: it does not start off.
+    #[serde(default)]
+    pub told: bool,
+}
+
+/// How an avatar stands there beside what it is: its meshes that are off, and what of it hangs still.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Looks {
+    pub hidden: Vec<bool>,
+    pub still: crate::swings::Still,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,7 +69,7 @@ impl Character {
         let mut parts: Vec<Part> = vec![];
         for (mesh, m) in self.meshes.iter().enumerate().filter(|(_, m)| is_seen(m)) {
             let same = parts.iter().filter(|p| p.name == m.name).count();
-            parts.push(Part { name: m.name.clone(), key: key(&m.name, same), worn: true, is: Is::Read(mesh) });
+            parts.push(Part { name: m.name.clone(), key: key(&m.name, same), worn: true, is: Is::Read(mesh), told: false });
         }
         parts
     }

@@ -132,7 +132,7 @@ fn a_glow_or_a_layer_whose_mask_cannot_be_read_is_left_out() {
     }
     for maps in [[("_MainTex", "5"), ("_Matcap", "8"), ("_MatcapMask", "f")], [("_MainTex", "5"), ("_Matcap", "f"), ("_MatcapMask", "7")]] {
         let c = load_with(POIYOMI, &maps, "_MatcapEnable: 1, _MatcapReplace: 1, _MatcapIntensity: 1", "");
-        assert!(close(base(&c, 0.2), RED) && close(base(&c, 0.8), RED), "{:?}", base(&c, 0.2));
+        assert!(close(base(&c, 0.2), RED) && close(base(&c, 0.8), RED) && c.materials[0].rims.is_empty(), "{:?}", base(&c, 0.2));
     }
 }
 
@@ -147,17 +147,32 @@ fn a_glow_by_another_uv_does_not_light_the_whole_body() {
     }
 }
 
-/// A matcap that is off is nothing, one that is on is its colour where its mask lets it, never a picture on the UV.
+/// A matcap that is off is nothing, one that is on is the ball it is where its mask lets it, never a picture on the UV.
 #[test]
 fn a_matcap_is_laid_where_its_mask_is() {
     let maps = [("_MainTex", "5"), ("_Matcap", "6"), ("_MatcapMask", "7")];
     let c = load_with(POIYOMI, &maps, "_MatcapEnable: 0, _MatcapReplace: 1", "");
     assert!(close(base(&c, 0.2), RED) && close(base(&c, 0.8), RED));
     let c = load_with(POIYOMI, &maps, "_MatcapEnable: 1, _MatcapReplace: 1, _MatcapIntensity: 1", "");
-    assert!(close(base(&c, 0.8), RED), "{:?}", base(&c, 0.8));
-    // Half gold, half black: the colour between, alike all over.
-    let (a, b) = (base(&c, 0.1), base(&c, 0.3));
-    assert!(a[1] > 100 && a[0].abs_diff(b[0]) < 6, "{a:?} {b:?}");
+    // Nothing of it is in the body's own picture.
+    assert!(close(base(&c, 0.2), RED) && close(base(&c, 0.8), RED), "{:?}", base(&c, 0.2));
+    let [ball, laid] = c.materials[0].rims[..] else { panic!("{:?}", c.materials[0].rims) };
+    assert!(ball.blend == RimBlend::Ball && laid.blend == RimBlend::Replace && laid.laid == 1. && laid.glow == 0., "{laid:?}");
+    // Half gold, half black, as it is in the file; and where its mask is red.
+    assert!(close(pixel(&c, ball.picture.unwrap(), 0.2), GOLD) && close(pixel(&c, ball.picture.unwrap(), 0.8), [0, 0, 0, 255]));
+    let mask = image::load_from_memory(&c.pictures[laid.picture.unwrap()].data).unwrap().to_rgba8();
+    assert!(mask.get_pixel(mask.width() / 8, 0).0[3] > 250 && mask.get_pixel(mask.width() * 7 / 8, 0).0[3] < 5);
+    // One that cannot be shown so, by the reflection or with two blends, is its middle colour, alike all over.
+    for floats in ["_MatcapUVMode: 2", "_MatcapAdd: 0.01"] {
+        let c = load_with(POIYOMI, &maps, &format!("_MatcapEnable: 1, _MatcapReplace: 1, _MatcapIntensity: 1, {floats}"), "");
+        let (a, b) = (base(&c, 0.1), base(&c, 0.3));
+        assert!(a[1] > 100 && a[0].abs_diff(b[0]) < 6 && c.materials[0].rims.is_empty(), "{floats} {a:?} {b:?}");
+    }
+    // What glows of it is laid with it, and what comes after takes the colour the body has without.
+    let c = load_with(POIYOMI, &maps, "_MatcapEnable: 1, _MatcapReplace: 1, _MatcapEmissionStrength: 2, _Matcap2Enable: 1, _Matcap2EmissionStrength: 1, _Matcap2BaseColorMix: 1", "");
+    assert!(c.materials[0].rims[1].glow == 2. && glow(&c, 0.5) > 0.3 && c.materials[0].emission[1] < 0.02, "{:?}", c.materials[0].emission);
+    let lil = load_with("lilToon", &[("_MainTex", "5"), ("_MatCapTex", "6")], "_lilToonVersion: 44, _UseMatCap: 1, _MatCapBlendMode: 3, _MatCapBlend: 0.5", "");
+    assert!(lil.materials[0].rims.len() == 2 && lil.materials[0].rims[1].blend == RimBlend::Multiply && lil.materials[0].rims[1].laid == 0.5, "{:?}", lil.materials[0].rims);
 }
 
 /// What a matcap makes glow is in the colour of the body it is laid on, however strong: dark fur stays dark and stripes keep their

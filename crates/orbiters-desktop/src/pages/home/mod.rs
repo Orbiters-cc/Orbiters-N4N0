@@ -34,6 +34,7 @@ pub(crate) mod feedback;
 pub mod arranged;
 mod bar;
 pub mod clothes;
+mod own_menu;
 mod shapes;
 pub mod copies;
 mod counted;

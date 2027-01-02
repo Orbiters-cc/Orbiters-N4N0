@@ -1,9 +1,10 @@
-//! What a person switched on and off of an avatar here, and how they set its shapes, beside what is on in the game: by [`Part::key`]s and
-//! the shapes' names, kept for each avatar.
-use orbiters_character::parts::Part;
+//! What a person switched on and off of an avatar here, how they set its shapes and its own menu, and what of it is not to swing, beside
+//! what is so in the game: by [`Part::key`]s, the shapes' names and the avatar's parameters, kept for each avatar.
+use orbiters_character::parts::{Looks, Part};
+use orbiters_character::swings::{Still, Swing};
 use orbiters_projects::character::Set;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "Saved", into = "Saved")]
@@ -12,9 +13,15 @@ pub struct Choice {
     on: BTreeSet<String>,
     /// How much of each shape, in hundredths.
     shapes: Set,
+    /// What the avatar's own menu is set to: by parameter, in hundredths.
+    menu: Menu,
+    still: Still,
 }
 
-/// In the file: a plain list of what is off, as long as nothing else was chosen. (A version that knows no shapes reads the rest.)
+/// By parameter, in hundredths (a slider's is 0 to 100, that of the third of some choices 300).
+pub type Menu = BTreeMap<String, i32>;
+
+/// In the file: a plain list of what is off, as long as nothing else was chosen. (A version that does not know one of them reads the rest.)
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
 enum Saved {
@@ -24,27 +31,37 @@ enum Saved {
         on: BTreeSet<String>,
         #[serde(default, skip_serializing_if = "Set::is_empty")]
         shapes: Set,
+        #[serde(default, skip_serializing_if = "Menu::is_empty")]
+        menu: Menu,
+        #[serde(default, skip_serializing_if = "Still::is_empty", deserialize_with = "known")]
+        still: Still,
     },
+}
+
+/// (A newer version may know more that swings: what this one does not know is left out, and the rest is kept.)
+fn known<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Still, D::Error> {
+    let all = BTreeSet::<String>::deserialize(d)?;
+    Ok(all.into_iter().filter_map(|k| Swing::deserialize(serde::de::value::StringDeserializer::<serde::de::value::Error>::new(k)).ok()).collect())
 }
 
 impl From<Saved> for Choice {
     fn from(s: Saved) -> Self {
         match s {
             Saved::Off(off) => Self { off, ..Self::default() },
-            Saved::Both { off, on, shapes } => Self { off, on, shapes },
+            Saved::Both { off, on, shapes, menu, still } => Self { off, on, shapes, menu, still },
         }
     }
 }
 
 impl From<Choice> for Saved {
-    fn from(Choice { off, on, shapes }: Choice) -> Self {
-        if on.is_empty() && shapes.is_empty() { Self::Off(off) } else { Self::Both { off, on, shapes } }
+    fn from(Choice { off, on, shapes, menu, still }: Choice) -> Self {
+        if on.is_empty() && shapes.is_empty() && menu.is_empty() && still.is_empty() { Self::Off(off) } else { Self::Both { off, on, shapes, menu, still } }
     }
 }
 
 impl Choice {
     pub fn is_empty(&self) -> bool {
-        self.off.is_empty() && self.on.is_empty() && self.shapes.is_empty()
+        self.off.is_empty() && self.on.is_empty() && self.shapes.is_empty() && self.menu.is_empty() && self.still.is_empty()
     }
 
     pub fn shapes(&self) -> &Set {
@@ -72,6 +89,36 @@ impl Choice {
         Self { shapes: shapes.clone(), ..self.clone() }
     }
 
+    pub fn menu(&self) -> &Menu {
+        &self.menu
+    }
+
+    /// What a parameter of the avatar's own menu is set to here; none: as in the game.
+    pub fn param(&self, name: &str) -> Option<f32> {
+        self.menu.get(name).map(|v| *v as f32 / 100.0)
+    }
+
+    pub fn set_param(&mut self, name: &str, to: Option<f32>) {
+        match to {
+            Some(v) => drop(self.menu.insert(name.into(), (v.clamp(-255.0, 255.0) * 100.0).round() as i32)),
+            None => drop(self.menu.remove(name)),
+        }
+    }
+
+    /// The same with its own menu as in the game.
+    pub fn without_menu(&self) -> Self {
+        Self { menu: Menu::new(), ..self.clone() }
+    }
+
+    /// What is held still, though it swings in the game.
+    pub fn still(&self) -> &Still {
+        &self.still
+    }
+
+    pub fn hold_still(&mut self, what: Swing, still: bool) {
+        if still { self.still.insert(what) } else { self.still.remove(&what) };
+    }
+
     /// Those that are read though they are off in the game.
     pub fn on(&self) -> &BTreeSet<String> {
         &self.on
@@ -90,9 +137,9 @@ impl Choice {
         }
     }
 
-    /// Something of these parts, or of the shapes, is not as in the game.
+    /// Something of these parts, or of the rest, is not as in the game.
     pub fn changes(&self, parts: &[Part]) -> bool {
-        !self.shapes.is_empty() || parts.iter().any(|p| self.shows(p) != p.worn)
+        !self.shapes.is_empty() || !self.menu.is_empty() || !self.still.is_empty() || parts.iter().any(|p| self.shows(p) != p.worn)
     }
 
     /// By mesh: whether it is not to be seen.
@@ -107,10 +154,16 @@ impl Choice {
         hidden
     }
 
+    /// How it stands there, whoever shows it.
+    pub fn looks(&self, parts: &[Part]) -> Looks {
+        Looks { hidden: self.hidden(parts), still: self.still.clone() }
+    }
+
     /// The parts in a few bytes, for what is made of the avatar as it looks.
     pub fn marks(&self) -> Vec<u8> {
         let mut all: Vec<u8> = self.off.iter().flat_map(|k| k.bytes().chain([0])).collect();
         all.extend(self.on.iter().flat_map(|k| k.bytes().chain([1])));
+        all.extend(self.still.iter().map(|k| 2 + *k as u8));
         all
     }
 }
@@ -126,7 +179,7 @@ mod tests {
     use orbiters_character::parts::Is;
 
     fn part(name: &str, worn: bool, mesh: Option<usize>) -> Part {
-        Part { name: name.into(), key: name.into(), worn, is: mesh.map_or(Is::Named, Is::Read) }
+        Part { name: name.into(), key: name.into(), worn, is: mesh.map_or(Is::Named, Is::Read), told: false }
     }
 
     #[test]
@@ -169,5 +222,25 @@ mod tests {
         c.set_shape("Body", "Belly", None);
         c.set_shape("Body", "Hips", None);
         assert_eq!(serde_json::to_string(&c).unwrap(), r#"["Hat"]"#);
+    }
+
+    #[test]
+    fn its_own_menu_and_what_hangs_still_are_kept_beside_the_rest() {
+        let mut c = Choice::default();
+        c.set_param("Eyes", Some(3.0));
+        c.set_param("Hue", Some(0.354));
+        c.hold_still(Swing::Hair, true);
+        assert_eq!((c.param("Eyes"), c.param("Hue"), c.param("Tail")), (Some(3.0), Some(0.35), None));
+        let text = serde_json::to_string(&c).unwrap();
+        assert_eq!(text, r#"{"off":[],"on":[],"menu":{"Eyes":300,"Hue":35},"still":["hair"]}"#);
+        assert_eq!(serde_json::from_str::<Choice>(&text).unwrap(), c);
+        assert!(c.changes(&[]) && c.looks(&[]).still.contains(&Swing::Hair) && c.marks() != Choice::default().marks());
+        // Of a newer version that knows something more that swings.
+        let newer = serde_json::from_str::<Choice>(r#"{"off":["Hat"],"on":[],"still":["hair","wings"]}"#).unwrap();
+        assert!(newer.still().iter().eq([&Swing::Hair]) && !newer.shows(&part("Hat", true, None)));
+        c.set_param("Eyes", None);
+        c.set_param("Hue", None);
+        c.hold_still(Swing::Hair, false);
+        assert!(c.is_empty());
     }
 }

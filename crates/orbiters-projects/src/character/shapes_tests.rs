@@ -9,7 +9,7 @@ const NAMES: [&str; 9] = ["Belly", "Blink", "Hips wide", "vrc.v_aa", "Nothing", 
 const OWN: [i32; 9] = [0, 0, 25, 0, 0, 100, 0, 0, 0];
 
 /// A triangle with these shapes, of which each moves the same corner another way, the fifth none and a heading none to speak of.
-fn asset(names: &[&str]) -> String {
+pub(super) fn asset(names: &[&str]) -> String {
     let mut text = String::from("%YAML 1.1\n--- !u!43 &4300000\nMesh:\n  m_Name: Tri\n  m_SubMeshes:\n  - firstByte: 0\n    indexCount: 3\n  m_Shapes:\n    vertices:\n");
     for k in 0..names.len() {
         let far = if names[k].starts_with('=') { "e-9" } else { "" };
@@ -22,7 +22,7 @@ fn asset(names: &[&str]) -> String {
     text + "  m_IndexBuffer: 000001000200\n  m_VertexData:\n    m_VertexCount: 3\n    m_Channels:\n    - stream: 0\n      offset: 0\n      format: 0\n      dimension: 3\n    m_DataSize: 36\n    _typelessdata: 000000000000000000000000000080400000000000000000000000000000803f00000000\n"
 }
 
-fn project() -> (tempfile::TempDir, Source) {
+pub(super) fn project() -> (tempfile::TempDir, Source) {
     let (d, s) = fixture();
     let dir = s.project.join("Assets");
     let file = dir.join("Model.prefab");

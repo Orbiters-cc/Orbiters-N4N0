@@ -1,0 +1,23 @@
+{
+  "Your avatar's own menu": "アバター自身のメニュー",
+  "Movement": "揺れもの",
+  "Reading the menu from your Unity project…": "Unityプロジェクトからメニューを読み込み中…",
+  "This avatar's Unity project isn't on this computer, so its menu can't be used here.": "このアバターのUnityプロジェクトはこのパソコンにないため、ここではメニューを使えません。",
+  "The menu couldn't be read from the Unity project.": "Unityプロジェクトからメニューを読み込めませんでした。",
+  "This avatar's menu has nothing that changes how it looks.": "このアバターのメニューには、見た目を変えるものがありません。",
+  "Switches that N4N0 can't show yet are not in this list.": "N4N0がまだ表示できないスイッチは、この一覧にありません。",
+  "only partly shown here": "ここでは一部だけ表示",
+  "What swings by itself as your avatar moves. Switch off what misbehaves: it then stays as it was posed.": "アバターが動くと自然に揺れるものです。おかしな動きをするものはオフにすると、ポーズのまま止まります。",
+  "All movement": "すべての揺れ",
+  "skirt, straps": "スカート、ベルトなど",
+  "Tail": "しっぽ",
+  "Ears": "耳",
+  "Hair": "髪",
+  "Clothes": "服",
+  "Body": "体",
+  "Everything else": "その他すべて",
+  "Search parts, switches and shapes": "パーツ、スイッチ、シェイプを検索",
+  "Nothing of your avatar has that name.": "その名前のものはアバターにありません。",
+  "Looking in your Unity project too…": "Unityプロジェクトの中も検索中…",
+  "Parts": "パーツ"
+}

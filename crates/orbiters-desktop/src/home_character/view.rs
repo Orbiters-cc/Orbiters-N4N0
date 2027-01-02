@@ -20,7 +20,9 @@ use orbiters_character::glam::{Vec2, Vec3};
 use orbiters_character::light::{Light, Surroundings};
 use orbiters_character::notice::{Face, Notice};
 use orbiters_character::measure::Missing;
+use orbiters_character::parts::Looks;
 use orbiters_character::player::Player;
+use orbiters_character::swings::{Still, Swing};
 use orbiters_character::rig::Part;
 use orbiters_character::stage::bend::{Bendable, Bent};
 use orbiters_character::stage::{Area, Clothes, Pipes, Shot, Sight, Stage};
@@ -171,6 +173,8 @@ struct Made {
     when: f64,
     /// It stood still for a while: posed once.
     posed: bool,
+    /// What of it hangs still.
+    still: Still,
 }
 
 /// On its way: what the worker says, and how to stop it.
@@ -243,6 +247,8 @@ pub struct Body {
     /// The animation it was made with, and which of the person's choices.
     act: &'static Act,
     choice: u32,
+    /// What of it hangs still.
+    still: Still,
 }
 
 impl Body {
@@ -268,7 +274,7 @@ impl Maker {
         let (stage, mut player) = Stage::new(&gpu.device, &gpu.queue, pipes.clone(), c, &|| stop.load(Ordering::Relaxed)).ok()??;
         pipes.ready_for(&gpu.device, act);
         player.play_ready(act, Ready::new(act, &extras));
-        Some(Body { of, stage, player, pipes, gpu, act, choice })
+        Some(Body { of, stage, player, pipes, gpu, act, choice, still: Still::new() })
     }
 }
 
@@ -313,7 +319,7 @@ pub struct View {
     /// What it does on the page round it.
     beside: Beside,
     /// The avatar's meshes that are switched off, and the one pointed at.
-    hidden: Vec<bool>,
+    looks: Looks,
     pointed: Option<usize>,
     /// It is told what to do, on its way out of the page or back.
     told: Option<Told>,
@@ -347,7 +353,7 @@ impl Default for View {
             pointer: None,
             notice: Notice::default(),
             beside: Beside::default(),
-            hidden: vec![],
+            looks: Looks::default(),
             pointed: None,
             told: None,
         }
@@ -401,7 +407,7 @@ impl View {
         let time = self.made.as_ref().filter(|_| !self.again).map(|m| m.player.time);
         self.keeps();
         let shown = self.put_by();
-        let Body { of, stage, mut player, pipes, gpu, act, choice } = b;
+        let Body { of, stage, mut player, pipes, gpu, act, choice, still } = b;
         let other = act.id != self.act.id || choice != self.choice;
         match time {
             Some(t) if other => self.from = t,
@@ -409,7 +415,7 @@ impl View {
             None => {}
         }
         self.name = Some(of.clone());
-        self.made = Some(Made { of: Some(of), whole: true, old: false, choice, stage, player, shown, at: None, drawn: None, came: 0, origin: egui::Pos2::ZERO, when: f64::NEG_INFINITY, posed: false });
+        self.made = Some(Made { of: Some(of), whole: true, old: false, choice, stage, player, shown, at: None, drawn: None, came: 0, origin: egui::Pos2::ZERO, when: f64::NEG_INFINITY, posed: false, still });
         (self.pipes, self.gpu) = (Some(pipes), Some(gpu));
         (self.stood, self.again, self.held) = (true, self.again || other, None);
         self.came = self.came.wrapping_add(1);
@@ -422,7 +428,7 @@ impl View {
             let mut stage = m.stage;
             stage.rests();
             let act = m.player.act();
-            self.off.push(Body { of, stage, player: m.player, pipes, gpu, act, choice: m.choice });
+            self.off.push(Body { of, stage, player: m.player, pipes, gpu, act, choice: m.choice, still: m.still });
         }
         m.shown
     }
@@ -512,9 +518,20 @@ impl View {
         }
     }
 
-    /// Meshes of the avatar that are not shown.
-    pub fn set_hidden(&mut self, hidden: Vec<bool>) {
-        self.hidden = hidden;
+    /// Meshes of the avatar that are not shown, and what of it hangs still.
+    pub fn set_looks(&mut self, looks: Looks) {
+        self.looks = looks;
+    }
+
+    #[cfg(test)]
+    pub fn looks(&self) -> &Looks {
+        &self.looks
+    }
+
+    /// What of it swings by itself, and how many of each.
+    pub fn swings(&self) -> Vec<(Swing, usize)> {
+        let all = || self.made.iter().flat_map(|m| m.player.chains()).map(|c| c.kind);
+        Swing::ALL.into_iter().map(|k| (k, all().filter(|x| *x == k).count())).filter(|k| k.1 > 0).collect()
     }
 
     /// Where its face is seen in the window, the middle between its eyes, and half its width (the screenshot review's mouse goes there).
@@ -799,12 +816,13 @@ impl View {
         let time = self.made.as_ref().filter(|_| !self.again).map(|m| m.player.time);
         let another = self.made.as_ref().is_some_and(|m| m.of != making.of);
         let shown = if another { self.put_by() } else { self.made.take().and_then(|m| m.shown) };
+        let still = Still::new();
         // Another one was chosen while it was made: that comes next.
         let other = making.act.id != self.act.id || making.choice != self.choice;
         if let Some(t) = time.filter(|_| !other) {
             player.seek(t);
         }
-        self.made = Some(Made { of: making.of.clone(), whole: !self.quick, old: self.old, choice: making.choice, stage, player, shown, at: None, drawn: None, came: 0, origin: egui::Pos2::ZERO, when: f64::NEG_INFINITY, posed: false });
+        self.made = Some(Made { of: making.of.clone(), whole: !self.quick, old: self.old, choice: making.choice, stage, player, shown, at: None, drawn: None, came: 0, origin: egui::Pos2::ZERO, when: f64::NEG_INFINITY, posed: false, still });
         (self.stood, self.again, self.held, self.character) = (true, other, None, None);
         self.came = self.came.wrapping_add(1);
     }
@@ -904,8 +922,13 @@ impl View {
         let own = self.light.unwrap_or_default();
         self.told.take_if(|t| t.is_over());
         let light = self.told.as_ref().map_or(own, |t| own.mix(lit(&daylight(), 1.0), smoothed(t.lit)));
-        if made.stage.hidden != self.hidden || made.stage.pointed != self.pointed {
-            (made.stage.hidden, made.stage.pointed, made.drawn) = (self.hidden.clone(), self.pointed, None);
+        if made.still != self.looks.still {
+            made.player.hold_still(&self.looks.still);
+            // (Where nothing moves it is posed once more.)
+            (made.still, made.posed, made.drawn) = (self.looks.still.clone(), false, None);
+        }
+        if made.stage.hidden != self.looks.hidden || made.stage.pointed != self.pointed {
+            (made.stage.hidden, made.stage.pointed, made.drawn) = (self.looks.hidden.clone(), self.pointed, None);
         }
         if moves.is_some() {
             let sight = Sight::new(&made.player, &shot);

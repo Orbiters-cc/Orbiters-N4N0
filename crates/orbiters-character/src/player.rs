@@ -14,6 +14,7 @@ use crate::physbone::PhysBoneChain;
 use crate::physdata::{ColliderSettings, PhysBoneSettings};
 use crate::rig::{PARTS, Part, Rig, Shaped};
 use crate::skeleton::Skeleton;
+use crate::swings::{Still, Swing};
 use crate::tail::{Gap, Living};
 use crate::touch::{self, Hit, Touch};
 use glam::{Mat4, Quat, Vec3};
@@ -79,6 +80,7 @@ impl Player {
             .iter()
             .filter(|p| p.enabled)
             .map(|p| {
+                let kind = Swing::of(p, c, &rig);
                 let mut p = p.clone();
                 // Never a bone the animations move; and where it says so, none that another PhysBone has.
                 p.ignore.extend((p.root..skel.len()).filter(|&i| rig.human[i] && skel.under(i, p.root)));
@@ -87,6 +89,7 @@ impl Player {
                 }
                 let mut chain = PhysBoneChain::new(p, colliders.clone(), &skel);
                 chain.ends_within(0.35 * rig.unit, &skel);
+                chain.kind = kind;
                 chain
             })
             .collect();
@@ -94,6 +97,7 @@ impl Player {
         // One nothing moves would follow like a board.
         for t in rig.tails.iter().filter(|t| t.len() > 1 && !chains.iter().any(|c| c.moves(t[t.len() / 2]))).collect::<Vec<_>>() {
             chains.push(PhysBoneChain::new(crate::tail::swings(t[0]), colliders.clone(), &skel));
+            chains.last_mut().unwrap().kind = Swing::Tail;
         }
         // What we bend in a tail is what it swings round here, also where VRChat would swing it round the shape it was modelled in.
         let mut tails = vec![];
@@ -229,6 +233,13 @@ impl Player {
             self.tail.stays(&act.frame_at(&self.ctx, 0.0), &act.frame_at(&self.ctx, act.intro_len + act.crossfade));
         }
         self.history.clear();
+    }
+
+    /// These do not swing by themselves from now on, and all others do.
+    pub fn hold_still(&mut self, still: &Still) {
+        for c in &mut self.chains {
+            c.hold_still(still.contains(&c.kind), &self.skel);
+        }
     }
 
     pub fn chains(&self) -> &[PhysBoneChain] {

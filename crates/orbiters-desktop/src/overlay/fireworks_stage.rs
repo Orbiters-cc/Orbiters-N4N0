@@ -24,6 +24,9 @@ const BEYOND: f32 = 0.05;
 pub(super) const FINEST: f32 = 760.0;
 /// Sizes go by this many pixels.
 const STEP: u32 = 64;
+/// Its overlay has so many pictures at most, 22 MB each at their largest and for some seconds: beside a game at half the headset's rate five were
+/// 48 pictures a second at 72 Hz, seven are all 72.
+const PICTURES: usize = 8;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 pub(super) const GONE: &str = "SteamVR is gone"; // i18n: not shown (the log)
@@ -71,17 +74,23 @@ pub(super) struct Stage3d {
     sheet: Option<(wgpu::Texture, wgpu::TextureView)>,
     pub(super) thrift: Thrift,
     ready: f64,
+    /// How often there was no picture free to draw into, and SteamVR's count of its frames as it was told last.
+    waited: u32,
+    frame: Option<u32>,
     pub(super) poses: Box<[vr::Pose; vr::MAX_DEVICES]>,
 }
 
 impl Stage3d {
     /// `key`: SteamVR's for its overlay.
     pub(super) fn new(s: &Link, luid: Option<u64>, key: &str, order: u32) -> anyhow::Result<Self> {
+        // (Before what else the ordinary queues ask of the card, as the avatar's: a picture that comes late is a hitch before the eyes.)
+        wgpu::hal::dx12::next_queue_first();
         let (adapter, device, queue) = render::device(luid)?;
         let luid = render::adapter_luid(&adapter).ok_or_else(|| fault("the headset's adapter", None, "the headset's adapter"))?; // i18n: not shown (the log)
         let engine = Engine::new(&device, &queue, &[(FORMAT, 1)]);
         let (render, overlay_side) = (RenderSide::new(&device)?, OverlaySide::new(luid)?);
-        let board = s.overlays.with(|o| Board::new(o, key, "Orbiters", order)).ok_or_else(|| fault(GONE, None, GONE))??;
+        let mut board = s.overlays.with(|o| Board::new(o, key, "Orbiters", order)).ok_or_else(|| fault(GONE, None, GONE))??;
+        board.at_most(PICTURES);
         Ok(Self {
             device,
             queue,
@@ -93,6 +102,8 @@ impl Stage3d {
             sheet: None,
             thrift: Thrift::default(),
             ready: 0.004,
+            waited: 0,
+            frame: None,
             poses: Box::new([vr::Pose::default(); vr::MAX_DEVICES]),
         })
     }
@@ -103,6 +114,7 @@ impl Stage3d {
         let began = Instant::now();
         let timing = s.overlays.frame_timing();
         let frame = timing.map(|t| t.frame_index);
+        self.frame = frame;
         let since = s.poses.time_since_vsync().unwrap_or(0.0);
         if !s.poses.poses_at(prediction(self.ready, 0.0, headset.hz, since, headset.photons, 0.0), &mut self.poses) {
             return Err(fault(GONE, None, GONE));
@@ -119,7 +131,10 @@ impl Stage3d {
         let Some((start, need)) = pane.takes(at, parts, per_metre, STEP) else { return Ok(false) };
         self.board.made_for(self.thrift.fine());
         let size = self.board.sized(need, began);
-        let Some(slot) = self.board.free(&self.device, &self.render, frame, began)? else { return Ok(false) };
+        let Some(slot) = self.board.free(&self.device, &self.render, frame, began)? else {
+            self.waited += 1;
+            return Ok(false);
+        };
         let (sides, middle, wide) = pane.sides(at, start, size, per_metre);
         // The sheet's axes, as SteamVR has them.
         let turned = seen::matrix(pane.at.flipped());
@@ -177,6 +192,17 @@ impl Stage3d {
         Ok(true)
     }
 
+    /// How often no picture was free so far, and SteamVR's count of its frames: for the log's line, before and after.
+    pub(super) fn counts(&self) -> (u32, Option<u32>) {
+        (self.waited, self.frame)
+    }
+
+    /// What [`Self::counts`] came to since `before`, in words.
+    pub(super) fn since(&self, before: (u32, Option<u32>)) -> String {
+        let frames = self.frame.zip(before.1).map_or(0, |(now, then)| now.wrapping_sub(then));
+        format!("{} times none free, {frames} frames by SteamVR's count", self.waited - before.0) // i18n: not shown (a log's line)
+    }
+
     pub(super) fn hide(&mut self, s: &Link) {
         let frame = s.overlays.frame_timing().map(|t| t.frame_index);
         let _ = s.overlays.with(|o| self.board.set(o, 0.0));
@@ -191,5 +217,38 @@ impl Stage3d {
         self.board.clear();
         let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         self.overlay_side.flush();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::overlay::floating::screen::stand_in::ONE_TEST;
+    use orbiters_core::locks::*;
+
+    /// SteamVR counts the game's frames: beside a game at half the headset's 72 Hz they stood still every third picture (145 in three seconds, as
+    /// the owner's log had it), and beside one at a third they still move more often than not.
+    #[test]
+    fn a_slow_game_does_not_make_them_stand_still() {
+        let _one = ONE_TEST.locked();
+        let client = vr::Client::connect_stand_in().unwrap();
+        let link = Link { overlays: client.overlay_source().unwrap(), poses: client.head_pose_source() };
+        // (No graphics card here.)
+        let Ok(mut it) = Stage3d::new(&link, None, "test.slow-game", 12) else { return };
+        let mut start = Instant::now();
+        for (every, least) in [(1, 216), (2, 214), (3, 160)] {
+            it.board.sized([64, 64], start);
+            let mut pictures = 0;
+            for n in 0..216u32 {
+                let (now, frame) = (start + Duration::from_secs_f64(f64::from(n) / 72.0), Some(1000 * every + n / every));
+                if let Some(k) = it.board.free(&it.device, &it.render, frame, now).unwrap() {
+                    link.overlays.with(|o| it.board.show(o, k, &mut it.overlay_side, frame, now)).unwrap().unwrap();
+                    pictures += 1;
+                }
+            }
+            assert!(pictures >= least, "a game at 1/{every}: {pictures} pictures of 216");
+            start += Duration::from_secs(10);
+        }
+        it.end(&link);
     }
 }

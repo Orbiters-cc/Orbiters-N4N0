@@ -224,8 +224,8 @@ impl ThanksHost {
 #[cfg(windows)]
 mod speaker {
     use super::super::fireworks_stage::{ahead_of, chance, let_go, Link, Stage3d, GONE};
-    use super::super::orbit::pacing::{until_after_vsync, HighResTimer, AFTER_VSYNC};
-    use super::super::worn::drawn::Headset;
+    use super::super::orbit::pacing::HighResTimer;
+    use super::super::worn::drawn::{next_turn, Headset};
     use orbiters_core::app_log::fault;
     use orbiters_core::locks::*;
     use orbiters_fireworks::{messages, shown, Moment, Show, Variant, Words, Written};
@@ -393,6 +393,7 @@ mod speaker {
             let timer = HighResTimer::new();
             let (mut since, mut ends): (Option<Instant>, Option<f32>) = (None, None);
             let (asked, mut pictures, mut worst) = (Instant::now(), 0u32, 0.0f64);
+            let (mut turn, mut before) = (None::<Instant>, None);
             loop {
                 let t = since.map_or(0.0, |s| s.elapsed().as_secs_f32());
                 if ends.is_none() && shared.stop.load(Ordering::Relaxed) {
@@ -403,13 +404,15 @@ mod speaker {
                 if t >= variant.secs || share <= 0.0 || late || shared.drop.load(Ordering::Relaxed) || (since.is_none() && ends.is_some()) {
                     break;
                 }
-                timer.sleep(until_after_vsync(headset.hz, s.poses.time_since_vsync().unwrap_or(0.0), AFTER_VSYNC), true);
+                timer.sleep(next_turn(headset.hz, s.poses.time_since_vsync().unwrap_or(0.0), turn.map(|t| t.elapsed().as_secs_f32())), true);
                 let t = since.map_or(0.0, |s| s.elapsed().as_secs_f32());
                 let began = Instant::now();
+                turn = Some(began);
                 if self.picture(s, &place, t, share, headset)? {
                     pictures += 1;
                     worst = worst.max(began.elapsed().as_secs_f64());
                     since.get_or_insert_with(Instant::now);
+                    before.get_or_insert_with(|| self.stage.counts());
                     if t >= variant.lines[0] {
                         shared.told.locked().read = true;
                     }
@@ -419,11 +422,12 @@ mod speaker {
                 }
             }
             crate::overlay::vr_log::line(&format!(
-                "the new year's thanks: {pictures} pictures in {:.2} s of {:.2}, {:.1} ms at worst, fineness {:.2}", // i18n: not shown (a log's line)
+                "the new year's thanks: {pictures} pictures in {:.2} s of {:.2}, {:.1} ms at worst, fineness {:.2}, {}", // i18n: not shown (a log's line)
                 since.map_or(0.0, |s| s.elapsed().as_secs_f32()),
                 variant.secs,
                 worst * 1000.0,
                 self.stage.thrift.fine(),
+                self.stage.since(before.unwrap_or_else(|| self.stage.counts())),
             ));
             Ok(())
         }

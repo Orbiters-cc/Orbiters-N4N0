@@ -311,6 +311,8 @@ pub(in crate::overlay) struct Board {
     wide: f32,
     /// Its pictures are drawn into again as soon as they may be.
     quick: bool,
+    /// How many pictures it has at most.
+    most: usize,
     /// How many pictures were made for it.
     made: u32,
 }
@@ -322,7 +324,13 @@ impl Board {
         let _ = overlay.set_flag(handle, overlay_flag::IS_PREMULTIPLIED, true);
         let _ = overlay.set_sort_order(handle, order);
         let _ = overlay.set_alpha(handle, 0.0);
-        Ok(Self { handle, slots: vec![], shown: None, last: None, old: vec![], size: [0; 2], roomy: None, fine: 0.0, tight: false, up: false, alpha: 0.0, wide: 0.0, quick: false, made: 0 })
+        Ok(Self { handle, slots: vec![], shown: None, last: None, old: vec![], size: [0; 2], roomy: None, fine: 0.0, tight: false, up: false, alpha: 0.0, wide: 0.0, quick: false, most: FRAMES_KEPT as usize + 2, made: 0 })
+    }
+
+    /// It may have this many pictures, where it must not stand still. SteamVR counts the game's frames, not the headset's: beside a game at half the
+    /// headset's rate three of them are six pictures long. One more is made only when none is free.
+    pub(in crate::overlay) fn at_most(&mut self, pictures: usize) {
+        self.most = pictures;
     }
 
     /// How fine what is drawn next is. A coarser one is smaller at once: in the size before, it took the card as long as that, and was judged by it.
@@ -374,7 +382,7 @@ impl Board {
         if let Some(k) = (0..self.slots.len()).find(|k| self.shown != Some(*k) && done(&self.slots[*k])) {
             return Ok(Some(k));
         }
-        if self.slots.len() + self.old.len() + usize::from(self.last.is_some()) > FRAMES_KEPT as usize + 1 {
+        if self.count() >= self.most {
             return Ok(None);
         }
         let (picture, face) = side.fresh_of(device, [2 * self.size[0], self.size[1]])?;
@@ -518,7 +526,7 @@ fn longest(parts: [f64; 4], frame: f64) -> usize {
 /// How long until the thread's next turn: just after the headset's vsync, once a frame. `since` that vsync, and `ago` the last turn began, seconds.
 /// A turn that took too long is followed by the next at once while there is time in the frame: slept until the vsync after it, one that ended
 /// within 2 ms of its frame's end cost a whole frame more.
-fn next_turn(hz: f32, since: f32, ago: Option<f32>) -> Duration {
+pub(in crate::overlay) fn next_turn(hz: f32, since: f32, ago: Option<f32>) -> Duration {
     let period = 1.0 / if hz.is_finite() { hz.clamp(30.0, 240.0) } else { 90.0 };
     let past = (since - AFTER_VSYNC.as_secs_f32()).rem_euclid(period);
     let ago = ago.unwrap_or(f32::MAX);

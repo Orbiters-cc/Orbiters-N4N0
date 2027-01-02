@@ -7,8 +7,8 @@
 //! them at once.
 
 use super::fireworks_stage::{ahead_of, chance, let_go, Link, Stage3d, FINEST, GONE};
-use super::orbit::pacing::{until_after_vsync, HighResTimer, AFTER_VSYNC};
-use super::worn::drawn::Headset;
+use super::orbit::pacing::HighResTimer;
+use super::worn::drawn::{next_turn, Headset};
 use anyhow::Context as _;
 use eframe::wgpu;
 use orbiters_core::app_log::fault;
@@ -293,7 +293,7 @@ impl Running {
         let secs = shown::closings()[k].secs;
         let timer = HighResTimer::new();
         let (mut since, mut pictures, mut worst): (Option<Instant>, u32, f64) = (None, 0, 0.0);
-        let mut coming = asked;
+        let (mut coming, mut turn, mut before) = (asked, None::<Instant>, None);
         loop {
             {
                 let ask = shared.ask.locked();
@@ -307,15 +307,17 @@ impl Running {
                 break;
             }
             let vsync = s.poses.time_since_vsync().unwrap_or(0.0);
-            timer.sleep(until_after_vsync(headset.hz, vsync, AFTER_VSYNC), true);
+            timer.sleep(next_turn(headset.hz, vsync, turn.map(|t| t.elapsed().as_secs_f32())), true);
             let t = since.map_or(0.0, |s| s.elapsed().as_secs_f32());
             let began = Instant::now();
+            turn = Some(began);
             if self.picture(s, k, &menu, t, headset)? {
                 pictures += 1;
                 worst = worst.max(began.elapsed().as_secs_f64());
                 if since.is_none() {
                     since = Some(Instant::now());
                     coming = Instant::now();
+                    before = Some(self.stage.counts());
                     shared.told.locked().shows = closing;
                 }
             } else {
@@ -324,12 +326,13 @@ impl Running {
             }
         }
         super::vr_log::line(&format!(
-            "closing with fireworks: {}, first picture after {} ms, {pictures} pictures in {:.2} s of {secs:.2}, {:.1} ms at worst, fineness {:.2}", // i18n: not shown (a log's line)
+            "closing with fireworks: {}, first picture after {} ms, {pictures} pictures in {:.2} s of {secs:.2}, {:.1} ms at worst, fineness {:.2}, {}", // i18n: not shown (a log's line)
             shown::closings()[k].id,
             coming.duration_since(asked).as_millis(),
             since.map_or(0.0, |s| s.elapsed().as_secs_f32()),
             worst * 1000.0,
             self.stage.thrift.fine(),
+            self.stage.since(before.unwrap_or_else(|| self.stage.counts())),
         ));
         Ok(since.is_some())
     }

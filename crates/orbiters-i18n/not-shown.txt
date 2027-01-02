@@ -30,6 +30,8 @@ crates/orbiters-world-map/src/sim.rs
 crates/orbiters-world-map/src/explore.rs
 # The test of Quit over the built programs (batch 1129 A).
 crates/orbiters-desktop/src/quit_tests.rs
+# Fingers on the menu and its keyboard (batch 1332): tests only.
+crates/orbiters-desktop/src/overlay/orbit/vr/fingers_tests.rs
 # A person's window against a made-up VRChat (batch 1239): tests only.
 crates/orbiters-desktop/src/controller/launcher_person_tests.rs
 # What AI clients read, not people.

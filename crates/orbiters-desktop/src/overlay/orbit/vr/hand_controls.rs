@@ -654,7 +654,7 @@ impl Bar {
         let head = poses[0].device_to_absolute;
         let lasers = std::array::from_fn(|h| {
             let ((end, surface), device) = ends[h].zip(devices[h])?;
-            Some(Laser { device, grip: poses[device as usize].device_to_absolute, tip: lasers[h]?, eyes: space::position(&head), end, surface, pressed: triggers[h] })
+            Some(Laser { device, finger: None, grip: poses[device as usize].device_to_absolute, tip: lasers[h]?, eyes: space::position(&head), end, surface, pressed: triggers[h] })
         });
         (pressed, lasers)
     }

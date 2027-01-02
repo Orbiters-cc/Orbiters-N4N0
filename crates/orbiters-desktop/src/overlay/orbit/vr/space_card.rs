@@ -343,7 +343,7 @@ impl SpaceCard {
         let devices = [cx.steamvr.controller_index(vr::ControllerRole::LeftHand), cx.steamvr.controller_index(vr::ControllerRole::RightHand)];
         std::array::from_fn(|h| {
             let (hit, device) = hits[h].zip(devices[h])?;
-            Some(Laser { device, grip: poses.get(device as usize)?.device_to_absolute, tip: tips[h]?, eyes: space::position(&head), end: hit.point, surface: place, pressed: triggers[h] })
+            Some(Laser { device, finger: None, grip: poses.get(device as usize)?.device_to_absolute, tip: tips[h]?, eyes: space::position(&head), end: hit.point, surface: place, pressed: triggers[h] })
         })
     }
 }

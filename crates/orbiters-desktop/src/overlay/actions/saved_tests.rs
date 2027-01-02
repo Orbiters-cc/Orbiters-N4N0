@@ -201,3 +201,19 @@ fn the_grips_let_go_of_the_old_space_drag_and_another_button_keeps_it() {
     assert_eq!(left.len(), 1);
     assert_eq!(left[0]["inputs"]["click"]["output"], "/actions/space/in/drag_right", "held, it drags");
 }
+
+/// Batch 1332: a binding someone made before fingers touched the menus gets the hands' skeletons and their buzz whole, with nothing to do, and keeps its own.
+#[test]
+fn a_binding_from_before_the_fingers_gets_them_whole() {
+    for (controller, input, mode) in CONTROLLERS {
+        let ours = bindings(controller, input, mode);
+        let mut theirs: Value = serde_json::from_str(&ours).unwrap();
+        theirs["bindings"].as_object_mut().unwrap().remove("/actions/fingers");
+        theirs["bindings"]["/actions/walk"]["sources"][0]["parameters"] = serde_json::json!({ "deadzone_pct": "20" });
+        let whole: Value = serde_json::from_str(&whole_binding(&theirs.to_string(), &ours, false).unwrap()).unwrap();
+        let defaults: Value = serde_json::from_str(&ours).unwrap();
+        assert_eq!(whole["bindings"]["/actions/fingers"], defaults["bindings"]["/actions/fingers"], "{controller}");
+        assert_eq!(whole["bindings"]["/actions/walk"], theirs["bindings"]["/actions/walk"], "{controller}: theirs stays");
+        assert!(!whole["bindings"]["/actions/fingers"]["haptics"].as_array().unwrap().is_empty());
+    }
+}

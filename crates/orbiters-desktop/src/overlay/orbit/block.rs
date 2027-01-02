@@ -222,6 +222,10 @@ impl Stuck {
         let watch = this.clone();
         std::thread::Builder::new().name("orbit-block-watch".into()).spawn(move || loop {
             std::thread::sleep(Duration::from_millis(250));
+            // (The menu it watched is gone, and what it had taken with it: nothing beats any more.)
+            if Arc::strong_count(&watch.blocked) == 1 {
+                return;
+            }
             let silent = Duration::from_millis((watch.started.elapsed().as_millis() as u64).saturating_sub(watch.beat_ms.load(Ordering::Relaxed)));
             if stuck(watch.blocked.load(Ordering::Relaxed), silent) {
                 // Said where the overlay's other lines are, and written before the end (batch 1205: `exit` dropped the line, and the

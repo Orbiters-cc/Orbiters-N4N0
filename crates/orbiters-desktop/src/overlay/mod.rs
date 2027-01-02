@@ -30,6 +30,7 @@ pub mod voice_chip;
 mod space_chip;
 pub(crate) mod presented;
 pub mod eye_picture;
+pub mod fingers;
 pub mod floating;
 pub(crate) mod mic_line;
 mod frame_news;
@@ -2400,6 +2401,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 launching: t.launching.card(),
                 controllers,
                 since_vsync,
+                fingers_away: [0, 1].map(|h| t.orbit.as_ref().is_some_and(|o| o.finger_here(h))),
             };
             let turn = floating.update(cx);
             if turn.stop_translating {

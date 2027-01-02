@@ -76,6 +76,26 @@ pub struct PoseData {
     pub pose: crate::Pose,
 }
 
+/// `InputSkeletalActionData_t` (16 bytes).
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+struct SkeletalData {
+    active: bool,
+    active_origin: u64,
+}
+
+/// `VRBoneTransform_t` (32 bytes): a bone in the space of its skeleton's root, metres; its turn w, x, y, z.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+struct Bone {
+    position: [f32; 4],
+    turn: [f32; 4],
+}
+
+/// The bones of SteamVR's hand, and the one at the index finger's very tip.
+const HAND_BONES: usize = 31;
+const INDEX_TIP: usize = 10;
+
 pub struct Input<'a> {
     table: *const usize,
     _connected: &'a Session,
@@ -230,6 +250,31 @@ impl Input<'_> {
         result(unsafe { entry::<F>(self.table, 7)(action, universe as i32, seconds, &mut data, std::mem::size_of::<PoseData>() as u32, 0) })?;
         Ok(data)
     }
+
+    /// Where the tip of a hand's index finger is, by its skeleton action, in `universe` as SteamVR predicts it `seconds` from now: on a controller as
+    /// its driver has the hand on it, without one as the hand is seen. None where there is no skeleton (not bound, or a driver that gives none).
+    pub fn index_tip(&self, action: ActionHandle, universe: crate::Universe, seconds: f32) -> Option<[f32; 3]> {
+        type Active = unsafe extern "system" fn(u64, *mut SkeletalData, u32) -> i32;
+        type Bones = unsafe extern "system" fn(u64, i32, i32, *mut Bone, u32) -> i32;
+        let mut data = SkeletalData::default();
+        // SAFETY: entry 9 is GetSkeletalActionData.
+        result(unsafe { entry::<Active>(self.table, 9)(action, &mut data, std::mem::size_of::<SkeletalData>() as u32) }).ok()?;
+        // (A skeleton action is a pose too: its root's.)
+        let root = self.pose(action, universe, seconds).ok().filter(|p| data.active && p.active && p.pose.pose_is_valid)?.pose.device_to_absolute.m;
+        let mut bones = [Bone::default(); HAND_BONES];
+        // SAFETY: entry 19 is GetSkeletalBoneData (IVRInput_011), in the root's space (0) and with the controller in the hand (0); 31 bones.
+        result(unsafe { entry::<Bones>(self.table, 19)(action, 0, 0, bones.as_mut_ptr(), HAND_BONES as u32) }).ok()?;
+        let [x, y, z, _] = bones[INDEX_TIP].position;
+        // (All at the root: a driver that has not said anything yet.)
+        ([x, y, z].iter().all(|v| v.is_finite()) && x.hypot(y).hypot(z) > 0.01).then(|| std::array::from_fn(|i| root[i][0] * x + root[i][1] * y + root[i][2] * z + root[i][3]))
+    }
+
+    /// A short buzz of the controller `action` is bound to.
+    pub fn buzz(&self, action: ActionHandle, seconds: f32, hertz: f32, strength: f32) -> Result<(), i32> {
+        type F = unsafe extern "system" fn(u64, f32, f32, f32, f32, u64) -> i32;
+        // SAFETY: entry 23 is TriggerHapticVibrationAction (IVRInput_011); from now, no device restriction.
+        result(unsafe { entry::<F>(self.table, 23)(action, 0.0, seconds, hertz, strength, 0) })
+    }
 }
 
 #[cfg(test)]
@@ -243,6 +288,8 @@ mod tests {
         assert_eq!(std::mem::offset_of!(super::DigitalData, state), 16);
         assert_eq!(std::mem::offset_of!(super::DigitalData, changed), 17);
         assert_eq!(std::mem::offset_of!(super::DigitalData, update_time), 20);
+        assert_eq!(std::mem::size_of::<super::SkeletalData>(), 16);
+        assert_eq!(std::mem::size_of::<super::Bone>(), 32);
         assert_eq!(std::mem::size_of::<super::PoseData>(), 96);
         assert_eq!(std::mem::offset_of!(super::PoseData, active_origin), 8);
         assert_eq!(std::mem::offset_of!(super::PoseData, pose), 16);

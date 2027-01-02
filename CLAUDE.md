@@ -1,6 +1,9 @@
 **The sole and main goal of N4N0 is to remove friction around playing VRChat** (owner, 2027-01-01; AGENTS.md, section 0): no verification,
 no proof, no extra question, and none proposed again.
 
+**LINKING A VRCHAT ACCOUNT TO AN ORBITERS ACCOUNT IS AUTOMATIC: ZERO USER INTERACTION, NO "YES" BUTTON, NO QUESTION, EVER, UNLESS THE OWNER
+EXPLICITLY ASKS FOR ONE** (owner, 2027-01-02; AGENTS.md, section 0).
+
 Read AGENTS.md in the root of this repository before working here; where this file and AGENTS.md differ, AGENTS.md
 is right. Above all: every change to Orbiters - N4N0 that Enzo is to try ends as a release he can install, a nightly
 through the gated script (AGENTS.md, section 3), posted at https://github.com/Orbiters-cc/Orbiters-N4N0/releases.

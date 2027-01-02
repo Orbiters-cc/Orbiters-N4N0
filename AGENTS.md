@@ -5,11 +5,18 @@ your task touches that area. Owner = Enzo. His words are quoted so you can tell 
 
 ## 0. The goal, before every rule below
 
+**LINKING A VRCHAT ACCOUNT TO AN ORBITERS ACCOUNT IS AUTOMATIC. ZERO USER INTERACTION. NO "YES" BUTTON, NO QUESTION, NO POPUP, NO
+CONFIRMATION, NO VERIFICATION. NOTHING THE USER HAS TO PRESS, READ OR ANSWER MAY EVER STAND BEFORE THE LINK.**
+**SIGNED IN TO ORBITERS + A VRCHAT ACCOUNT PLAYED HERE = LINKED, BY ITSELF. ONLY AN EXPLICIT REQUEST OF THE OWNER (ENZO) CHANGES THIS.**
+(owner, 2027-01-02, after repeating it many times: "NO "YES" BUTTON, AUTOMATICALLY LINKED !", "0 interaction".) Do not bring a question back, do
+not propose one, do not ask him about one. Every older text that speaks of "one Yes" or "one press" is void. UNTIL THE MEMBER PRESSED A BUTTON THAT CLEARLY SAYS "UNLINK", THEY WANT IT LINKED (owner, 2027-01-02). What a member unlinked
+themselves in Settings stays unlinked, and a link another member has is never taken, except one Orbiters made by name alone.
+
 **"The SOLE AND MAIN GOAL OF N4N0 IS TO REMOVE FRICTION around playing VRChat."** (owner, 2027-01-01)
 
 - For every feature, count the steps a person goes through until it works, and take them away. What the app can know by itself it never asks.
-- Linking a VRChat account: one press, and every feature for friends is open. No verification, no proof, no code to copy or to put in a bio, no
-  confirmation and no extra question. "It's almost unheard of to see people that would go through a whole process like that."
+- LINKING A VRCHAT ACCOUNT IS AUTOMATIC (above): NO PRESS AT ALL, and every feature for friends is open. No verification, no proof, no code to copy or to
+  put in a bio, no confirmation and no question. "It's almost unheard of to see people that would go through a whole process like that."
 - He refused this kind of hurdle many times. Do not build one, do not propose one, do not ask him about one; when a reviewer or another agent
   proposes one, the answer is no. Guard against abuse with what costs the person nothing: limits on the server, keeping less, a switch in Settings.
 - Every brief to an agent says this goal.
@@ -188,8 +195,8 @@ Standing rulings. Do not undo them, whoever asks, without his new explicit word.
 - **The VRChat bridge is a private add-on** (`Orbiters-cc/Orbiters-N4N0-Bridge`, checkout in `bridge/`, ignored here). Never add a
   tool, guide or anything that drives a game to this repository; add a request to `host` with its permission decided there
   (`docs/addon.md`). Who has it is Orbiters' decision alone (`n4n0-vrchat-bridge`).
-- **Link VRChat by presence** (2026-12-16). Offer the account playing locally. One Yes links it, deliberately unverified.
-  Keep this simple. No verification steps without the owner's explicit decision. Never transfer another member's link by a claim.
+- **LINK VRCHAT BY PRESENCE, AUTOMATICALLY, WITH ZERO USER INTERACTION** (owner, 2027-01-02, section 0). The account playing locally is linked by itself,
+  deliberately unverified. NO QUESTION, NO BUTTON, NO VERIFICATION. Never transfer a link another member made by a claim.
 - **Several VRChat accounts**: a computer with one profile behaves as before profiles existed; never guess "several" from
   VRChat's folder, logs or values. How far this goes is his decision: do not widen it. Detail: `docs/vrchat-accounts.md`.
 

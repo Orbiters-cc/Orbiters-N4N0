@@ -541,6 +541,7 @@ impl ScreenHost {
                     eyes: space::position(&head),
                     end: hit.point,
                     surface: quads[k].transform,
+                    finger: None,
                     pressed: triggers[hand],
                 });
                 lasers.update(cx.overlay, cx.presenter, hand, laser);

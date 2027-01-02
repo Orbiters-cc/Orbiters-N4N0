@@ -28,6 +28,10 @@ pub struct Controls {
     pub dashboard: AtomicBool,
     /// Device poses: the headset, the left and the right controller.
     pub poses: Mutex<[Matrix34; 3]>,
+    /// How far the play space has carried the person: raw poses are the standing ones less this. (A place stays in the standing space whatever it was told in, as in SteamVR.)
+    pub carried: Mutex<[f32; 3]>,
+    /// The headset as the scene application was given it for the frame it draws now.
+    pub draws_from: Mutex<Option<Matrix34>>,
     /// How fast each goes, metres a second: asked for a pose ahead of now, the stand-in foresees it by that, as SteamVR does. At rest unless set.
     pub speeds: Mutex<[[f32; 3]; 3]>,
     /// How many frames a second the game that has the scene shows; 0: SteamVR has no record of any.
@@ -114,12 +118,19 @@ impl Controls {
         self.log.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().find(|(at, k, _)| *at >= since && *k == kind).map(|(at, _, h)| (*at, *h))
     }
 
-    /// Every overlay there is: its key, whether it shows, and where it was last placed (in the room, or on that device).
+    fn carry(&self, m: &mut Matrix34, way: f32) {
+        let by = *self.carried.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (0..3).for_each(|i| m.m[i][3] += way * by[i]);
+    }
+
+    /// Every overlay there is: its key, whether it shows, and where it is now (in the standing space, or on that device).
     pub fn overlays(&self) -> Vec<(String, bool, Option<(Option<u32>, Matrix34)>)> {
         let keys = self.keys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let shown = self.shown.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
         let places = self.places.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
-        keys.into_iter().map(|(h, key)| (key, shown.contains(&h), places.get(&h).copied())).collect()
+        keys.into_iter().map(|(h, key)| {
+            (key, shown.contains(&h), places.get(&h).copied())
+        }).collect()
     }
 
     fn note(&self, kind: Answer, handle: u64) {
@@ -158,6 +169,8 @@ pub fn controls() -> &'static Controls {
             worn: AtomicBool::new(true),
             dashboard: AtomicBool::new(false),
             // Standing, the hands down at the sides, palms in: nothing of ours in view.
+            carried: Mutex::new([0.0; 3]),
+            draws_from: Mutex::new(None),
             poses: Mutex::new([at(0.0, 1.7, 0.0), at(-0.25, 0.9, -0.1), at(0.25, 0.9, -0.1)]),
             speeds: Mutex::new([[0.0; 3]; 3]),
             game_hz: AtomicU32::new(0),
@@ -252,6 +265,8 @@ fn tables() -> &'static Tables {
         input[6] = analog as *const () as usize;
         input[7] = pose_action as *const () as usize;
         let mut compositor = blank();
+        compositor[1] = tracking_space as *const () as usize;
+        compositor[3] = last_poses as *const () as usize;
         compositor[10] = frame_timing as *const () as usize;
         compositor[11] = frame_timings as *const () as usize;
         compositor[24] = scene_focus as *const () as usize;
@@ -309,8 +324,11 @@ unsafe extern "system" fn since_vsync(seconds: *mut f32, frame: *mut u64) -> boo
     true
 }
 
-unsafe extern "system" fn poses(_: i32, seconds: f32, out: *mut Pose, count: u32) {
-    let at = controls().ahead(seconds);
+unsafe extern "system" fn poses(universe: i32, seconds: f32, out: *mut Pose, count: u32) {
+    let mut at = controls().ahead(seconds);
+    if universe == crate::Universe::Raw as i32 {
+        at.iter_mut().for_each(|m| controls().carry(m, -1.0));
+    }
     // SAFETY: `count` poses, from `Client::poses`.
     let out = unsafe { std::slice::from_raw_parts_mut(out, (count as usize).min(MAX_DEVICES)) };
     for (i, pose) in out.iter_mut().enumerate() {
@@ -418,9 +436,13 @@ unsafe extern "system" fn wait_frame_sync(_: u32) -> i32 {
     0
 }
 
-unsafe extern "system" fn placed(handle: u64, _: i32, at: *const Matrix34) -> i32 {
+unsafe extern "system" fn placed(handle: u64, universe: i32, at: *const Matrix34) -> i32 {
     // SAFETY: a valid matrix, from `Overlay::set_transform_absolute`.
-    put(handle, None, unsafe { *at })
+    let mut at = unsafe { *at };
+    if universe == crate::Universe::Raw as i32 {
+        controls().carry(&mut at, 1.0);
+    }
+    put(handle, None, at)
 }
 
 unsafe extern "system" fn placed_on(handle: u64, device: u32, at: *const Matrix34) -> i32 {
@@ -514,6 +536,17 @@ unsafe extern "system" fn pose_action(action: u64, _: i32, seconds: f32, data: *
 }
 
 /// The newest frame's, as SteamVR has it; none while no game's frames are counted.
+unsafe extern "system" fn tracking_space() -> i32 {
+    crate::Universe::Standing as i32
+}
+
+unsafe extern "system" fn last_poses(_: *mut Pose, _: u32, game: *mut Pose, _: u32) -> i32 {
+    let at = *controls().draws_from.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // SAFETY: room for one pose, from `Compositor::draws_from`.
+    unsafe { *game = Pose { device_to_absolute: at.unwrap_or(Matrix34::IDENTITY), pose_is_valid: at.is_some(), ..Pose::default() } };
+    0
+}
+
 unsafe extern "system" fn frame_timing(out: *mut crate::compositor::FrameTiming, _: u32) -> bool {
     // SAFETY: one entry, from `Compositor::frame_timing`.
     unsafe { frame_timings(out, 1) == 1 }

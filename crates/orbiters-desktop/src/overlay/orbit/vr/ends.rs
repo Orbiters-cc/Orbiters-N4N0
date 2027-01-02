@@ -5,6 +5,7 @@ use super::layout::SORT_ORDER;
 use crate::overlay::floating::screen::Told;
 use crate::overlay::floating::space::{self, Follow, Quad, V3};
 use crate::overlay::orbit::standalone::stretch::{to_an_end, End};
+use crate::overlay::room::On;
 use crate::overlay::{slots, Presenter};
 use egui::Color32;
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
@@ -80,7 +81,7 @@ pub(super) struct Ends {
 impl Ends {
     /// A turn: each bar as much there as `shows` says, beside the menu's `ends`. `held`: they light up.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn turn(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, key: &str, ends: &[End; 2], shows: [f32; 2], held: bool, accent: Color32, on: Option<(u32, Matrix34)>, now: Instant, dt: f32) {
+    pub(super) fn turn(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, key: &str, ends: &[End; 2], shows: [f32; 2], held: bool, accent: Color32, on: On, now: Instant, dt: f32) {
         let wanted = shows.iter().any(|s| *s > 0.0);
         if !wanted && self.alpha == [0.0; 2] {
             return;
@@ -107,7 +108,7 @@ impl Ends {
             let alpha = if fade.value < 0.01 && shows[end] == 0.0 { 0.0 } else { fade.value.clamp(0.0, 1.0) };
             let lies = space::from_axes([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [x, 0.0, 0.0]);
             if alpha > 0.0 {
-                self.told[end].tell(overlay, made[end], &Quad { transform: space::compose(&ends[end].at, &lies), width: WIDE_M, height: tall }, on);
+                self.told[end].tell_on(overlay, made[end], &Quad { transform: space::compose(&ends[end].at, &lies), width: WIDE_M, height: tall }, on);
             }
             if (alpha - self.alpha[end]).abs() >= 0.01 || (alpha == 0.0) != (self.alpha[end] == 0.0) {
                 let _ = overlay.set_alpha(made[end], alpha);

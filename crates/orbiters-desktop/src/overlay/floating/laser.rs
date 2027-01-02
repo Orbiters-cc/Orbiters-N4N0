@@ -5,6 +5,7 @@
 //! its length and its turn about itself (towards the eyes, never seen edge on) change from turn to turn.
 
 use super::space::{self, V3};
+use crate::overlay::room::On;
 use crate::overlay::{Canvas, Presenter};
 use egui::{pos2, vec2, Color32, Rect};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
@@ -43,7 +44,7 @@ pub struct Laser {
 struct Shown {
     device: u32,
     beam: Option<Matrix34>,
-    /// The dot's pose in the room (sent again only when it moved by more than a fifth of a millimetre or turned: a
+    /// The dot's pose where it is told (sent again only when it moved by more than a fifth of a millimetre or turned: a
     /// still hand pointing at a still panel tells SteamVR nothing).
     dot: Option<Matrix34>,
     aspect: Option<f32>,
@@ -66,6 +67,8 @@ pub struct Lasers {
     shown: [Option<Shown>; 2],
     /// The accent colour last painted onto the SteamVR beam and dot overlays (repainted at once when Settings › Appearance changes).
     painted_accent: Option<Color32>,
+    /// What the dots are told in: what they point at stands in it.
+    dots_on: On,
 }
 
 impl Lasers {
@@ -113,7 +116,15 @@ impl Lasers {
                 let _ = overlay.set_sort_order(h, SORT_ORDER);
             }
         }
-        Ok(Self { beams, dots, shown: [None; 2], painted_accent: None })
+        Ok(Self { beams, dots, shown: [None; 2], painted_accent: None, dots_on: On::Standing })
+    }
+
+    /// What the lasers point at stands in the person's room (`overlay::room`), or wherever `on` says: the dots go with it.
+    pub(in crate::overlay) fn dots_on(&mut self, on: On) {
+        if !self.dots_on.like(&on) {
+            self.shown.iter_mut().flatten().for_each(|s| s.dot = None);
+        }
+        self.dots_on = on;
     }
 
     pub fn destroy(&self, overlay: &vr::Overlay) {
@@ -175,7 +186,8 @@ impl Lasers {
         let mut dot = laser.surface;
         let at = space::add(laser.end, space::scale(normal, 0.002 * side));
         (0..3).for_each(|i| dot.m[i][3] = at[i]);
-        let dot_told = sends_dot(was.as_ref(), &dot).then(|| overlay.set_transform_absolute(self.dots[hand], &dot));
+        let dot = self.dots_on.told(&dot);
+        let dot_told = sends_dot(was.as_ref(), &dot).then(|| self.dots_on.tell(overlay, self.dots[hand], &dot));
         let beam_shown = laser.finger.is_none();
         if was.is_some_and(|w| w.beam_shown) != beam_shown {
             let _ = if beam_shown { overlay.show(self.beams[hand]) } else { overlay.hide(self.beams[hand]) };

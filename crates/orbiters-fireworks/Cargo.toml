@@ -9,3 +9,9 @@ publish.workspace = true
 bytemuck = { workspace = true }
 # The version egui-wgpu draws with: its device is the one the fireworks are drawn on.
 wgpu = { version = "30.0.1", default-features = false, features = ["wgsl"] }
+
+# What they cost a graphics card (`examples/cost.rs`).
+[target.'cfg(windows)'.dev-dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["wgsl", "dx12"] }
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+wgpu = { version = "30.0.1", default-features = false, features = ["wgsl", "metal"] }

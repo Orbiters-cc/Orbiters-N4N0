@@ -5,8 +5,9 @@
 //!
 //! Where: placed once from the head at its opening ([`place`]), then FIXED in the play space (SteamVR's standing universe): it does not
 //! follow the head or a hand. A second press, or its page's close, closes it; reopening places it afresh. It places itself again when
-//! the person is far from it or it ended up behind them ([`needs_placing`]). Walking in the room it stays put; moving with the stick
-//! (VRChat moving its world through the play space) it stays in the play space, so with the person: truly world-fixed would need the
+//! the person is far from it or it ended up behind them ([`needs_placing`]), and goes there, it does not jump. Walking in the room it stays put;
+//! moving with the stick (VRChat moving its world through the play space) it stays in the play space, so with the person, and so it does with
+//! Fast walk, a drag or a turn of the play space, which carry the person's whole room (`overlay::room`): truly world-fixed would need the
 //! avatar's anchor in VRChat's world, which is not followed here (`docs` and the report say so).
 //!
 //! While it is up VRChat's own menus do not move it and the parts around them do not show as well: VRChat's Quick Menu or wheel opened
@@ -21,9 +22,15 @@
 //! the menu and while it holds it (`orbit::block`'s rules, the trigger's), so it never also grabs something of VRChat's. Left by a hand,
 //! it is no longer placed again when far or behind until it closes, and its next opening is where a hand last left it, from the head as
 //! it is then ([`Kept`], for as long as the app runs).
+//!
+//! **Held by both hands** (batch 1332) it grows and shrinks, turns and goes with the two of them ([`stretch`]); the one that lets go leaves it in the other.
 
-use crate::overlay::floating::space::{self, V3};
+use crate::overlay::floating::space::{self, Follow, V3};
+use crate::overlay::room::Stays;
+use orbiters_ui::anim::Spring;
 use orbiters_openvr::Matrix34;
+
+pub mod stretch;
 
 /// How far in front of the eyes it opens, and how far below them its middle is.
 pub const DISTANCE_M: f32 = 0.9;
@@ -65,6 +72,16 @@ pub struct Standalone {
     /// How far before the eyes and below them it opens, when not [`DISTANCE_M`] and [`BELOW_M`] (the translation screen, batch 1205,
     /// held nearer as a camera's screen is); kept when it closes.
     opens: Option<[f32; 2]>,
+    /// What keeps it in the person's room while Fast walk or a drag carries them ([`Standalone::in_room`]).
+    stays: Stays,
+    /// On its way to where it is placed again: how fast, round the person, in distance and in height.
+    goes: Option<[Follow; 3]>,
+    /// Two hands can size it, and its size against the one it comes in; kept when it closes. None: it has one size.
+    size: Option<f32>,
+    /// Both hands hold it.
+    stretch: Option<stretch::Stretch>,
+    /// In one hand again, turned as both left it: it turns to the eyes.
+    turns: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,6 +96,8 @@ pub enum Grabbed {
     Taken(usize),
     /// The other hand took it over.
     Passed { from: usize, to: usize },
+    /// Both hold it ([`stretch`]).
+    Both,
     LetGo(usize),
 }
 
@@ -136,6 +155,23 @@ impl Standalone {
         Self { opens: Some([distance, below]), ..Self::default() }
     }
 
+    /// One that two hands can size, `size` times as large as it comes.
+    pub fn resizable(size: f32) -> Self {
+        Self { size: Some(size), ..Self::default() }
+    }
+
+    /// How large it is against how it comes.
+    pub fn size(&self) -> f32 {
+        self.size.unwrap_or(1.0)
+    }
+
+    /// The size the settings have, unless hands are at it now.
+    pub fn set_size(&mut self, size: f32) {
+        if self.stretch.is_none() {
+            self.size = Some(size);
+        }
+    }
+
     pub fn is_open(&self) -> bool {
         self.frame.is_some()
     }
@@ -172,22 +208,51 @@ impl Standalone {
 
     /// Closed; where a hand last left it is kept for the next opening.
     pub fn close(&mut self) {
-        *self = Self { kept: self.kept, opens: self.opens, ..Self::default() };
+        *self = Self { kept: self.kept, opens: self.opens, stays: self.stays, size: self.size, ..Self::default() };
+    }
+
+    /// The person's room is at `room` now: whatever carried it there carried the menu with it.
+    pub fn in_room(&mut self, room: &Matrix34) {
+        match self.frame.as_mut() {
+            Some(frame) => *frame = self.stays.now(frame, room),
+            None => self.stays.empty(room),
+        }
     }
 
     /// A turn: placed again when the person is far from it or it is behind them, unless a hand holds it or left it somewhere since it opened (that
-    /// stays until it closes: a placement chosen is never undone). Returns whether it moved.
+    /// stays until it closes: a placement chosen is never undone). Returns whether it is. At once: [`Standalone::follow_in`] has it go there.
     pub fn follow(&mut self, head: &Matrix34) -> bool {
-        if self.held.is_some() || self.by_hand {
+        self.follow_in(head, None)
+    }
+
+    /// [`Standalone::follow`], on its way there round the person for a moment, `dt` seconds of it at this turn (none: it is there at once).
+    pub fn follow_in(&mut self, head: &Matrix34, dt: Option<f32>) -> bool {
+        let Some(frame) = self.frame.filter(|_| self.held.is_none() && !self.by_hand) else {
+            self.goes = None;
             return false;
+        };
+        let begins = self.goes.is_none() && needs_placing(&frame, head);
+        if begins && dt.is_some() {
+            self.goes = Some(Default::default());
         }
-        match self.frame {
-            Some(frame) if needs_placing(&frame, head) => {
-                self.frame = Some(self.opening(head));
-                true
+        let to = self.opening(head);
+        let going = self.goes.take();
+        match going.zip(dt) {
+            Some((mut goes, dt)) => {
+                let (from, goal) = (round(&frame, head), round(&to, head));
+                let mut on_its_way = false;
+                for ((value, from), goal) in goes.iter_mut().zip(from).zip(goal) {
+                    value.value = from;
+                    on_its_way |= value.step(goal, dt, Spring::SOFT);
+                }
+                let [angle, far, below] = goes.map(|v| v.value);
+                self.frame = Some(space::before_eyes_aside(head, far * angle.cos(), below, far * angle.sin()));
+                self.goes = on_its_way.then_some(goes);
             }
-            _ => false,
+            None if going.is_some() || begins => self.frame = Some(to),
+            None => {}
         }
+        begins
     }
 
     /// The hand holding it.
@@ -201,6 +266,11 @@ impl Standalone {
     pub fn grip(&mut self, took: [bool; 2], grips: [bool; 2], hands: [Option<Matrix34>; 2], head: &Matrix34) -> Option<Grabbed> {
         let frame = self.frame?;
         let holder = self.held();
+        if self.size.is_some() {
+            if let Some(grabbed) = self.both(took, grips, hands, head) {
+                return grabbed;
+            }
+        }
         if let Some((hand, pose)) = (0..2).filter(|&i| took[i] && holder != Some(i)).find_map(|i| hands[i].map(|pose| (i, pose))) {
             self.held = Some(Held { hand, at_hand: point_in(&pose, space::position(&frame)) });
             return Some(holder.map_or(Grabbed::Taken(hand), |from| Grabbed::Passed { from, to: hand }));
@@ -209,10 +279,80 @@ impl Standalone {
         if grips[held.hand] {
             return None;
         }
-        self.held = None;
+        (self.held, self.turns) = (None, false);
         self.by_hand = true;
         self.kept = Some(Kept::of(&frame, head));
         Some(Grabbed::LetGo(held.hand))
+    }
+
+    /// The grips of a menu that two hands can size. None: what one hand does.
+    fn both(&mut self, took: [bool; 2], grips: [bool; 2], hands: [Option<Matrix34>; 2], head: &Matrix34) -> Option<Option<Grabbed>> {
+        let frame = self.frame?;
+        if self.stretch.is_some() {
+            if grips == [true; 2] {
+                return Some(None);
+            }
+            self.stretch = None;
+            let from = self.held.map_or(0, |h| h.hand);
+            let stays = (0..2).find(|&h| grips[h]).and_then(|h| Some((h, hands[h]?)));
+            let Some((to, pose)) = stays else {
+                self.held = None;
+                self.by_hand = true;
+                self.kept = Some(Kept::of(&frame, head));
+                return Some(Some(Grabbed::LetGo(from)));
+            };
+            self.held = Some(Held { hand: to, at_hand: point_in(&pose, space::position(&frame)) });
+            self.turns = true;
+            return Some(Some(if to == from { Grabbed::Taken(to) } else { Grabbed::Passed { from, to } }));
+        }
+        let holds = |h: usize| took[h] || self.held() == Some(h) && grips[h];
+        let [Some(left), Some(right)] = hands else { return None };
+        if !(holds(0) && holds(1)) {
+            return None;
+        }
+        let first = self.held().unwrap_or(0);
+        self.held = Some(Held { hand: first, at_hand: point_in(if first == 0 { &left } else { &right }, space::position(&frame)) });
+        self.stretch = Some(stretch::Stretch::of(&[left, right], &frame, self.size()));
+        Some(Some(Grabbed::Both))
+    }
+
+    /// Both hands hold it.
+    pub fn in_both(&self) -> bool {
+        self.stretch.is_some()
+    }
+
+    /// The hand it is told on, as it went at the last [`Standalone::carry_in`]: the one that holds it; of two, the one it goes with, if any.
+    pub fn carrier(&mut self, hands: [Option<Matrix34>; 2]) -> Option<usize> {
+        let (Some(held), Some(frame)) = (self.held, self.frame) else { return None };
+        match (self.stretch.as_mut(), hands) {
+            (None, _) => Some(held.hand),
+            (Some(stretch), [Some(left), Some(right)]) => stretch.with(&[left, right], &frame),
+            _ => None,
+        }
+    }
+
+    /// [`Standalone::carry`], also by both hands, `dt` seconds after the last one.
+    pub fn carry_in(&mut self, hands: [Option<Matrix34>; 2], head: &Matrix34, dt: f32) -> bool {
+        /// How soon it faces the eyes again in one hand.
+        const TURNS_IN_S: f32 = 0.12;
+        let Some(frame) = self.frame else { return false };
+        if let Some(stretch) = self.stretch.as_mut() {
+            let [Some(left), Some(right)] = hands else { return false };
+            let (to, size) = stretch.now(&[left, right], head, &frame);
+            (self.frame, self.size) = (Some(to), Some(size));
+            return true;
+        }
+        if !self.carry(hands, head) {
+            return false;
+        }
+        if let Some(facing) = self.frame.filter(|_| self.turns) {
+            let mut was = frame;
+            (0..3).for_each(|i| was.m[i][3] = facing.m[i][3]);
+            let to = super::camera_reposition::between(&was, &facing, 1.0 - (-dt.max(0.0) / TURNS_IN_S).exp());
+            self.turns = space::dot(space::axis(&to, 0), space::axis(&facing, 0)) < 0.99999;
+            self.frame = Some(to);
+        }
+        true
     }
 
     /// A turn while a hand holds it: it goes where that hand carries it ([`held_frame`]). A hand out of tracking leaves it where it was. Returns whether it moved.
@@ -222,6 +362,15 @@ impl Standalone {
         self.frame = Some(held_frame(&hand, held.at_hand, head, &frame));
         true
     }
+}
+
+/// Where `frame` is from `head`: how far round to the right of where it looks (radians, level), how far off on the floor, how far below the eyes.
+fn round(frame: &Matrix34, head: &Matrix34) -> [f32; 3] {
+    let back = space::axis(head, 2);
+    let ahead = space::unit([-back[0], 0.0, -back[2]]).unwrap_or([0.0, 0.0, -1.0]);
+    let to = space::sub(space::position(frame), space::position(head));
+    let (on, aside) = (space::dot(to, ahead), space::dot(to, [-ahead[2], 0.0, ahead[0]]));
+    [aside.atan2(on), on.hypot(aside), -to[1]]
 }
 
 /// Where it opens: in front of where the head looks (its heading only), a little below the eyes, upright and facing them.

@@ -149,7 +149,8 @@ impl Sliders {
     pub fn shown(&self) -> Shown<'_> {
         match self.is {
             Is::Closed => Shown::Closed,
-            Is::Reading => Shown::Reading,
+            Is::Reading if self.rows.is_empty() => Shown::Reading,
+            Is::Reading => Shown::There(&self.rows),
             Is::Nowhere => Shown::Nowhere,
             Is::Failed => Shown::Failed,
             Is::There => Shown::There(&self.rows),
@@ -162,8 +163,13 @@ impl Sliders {
 
     /// They are looked at from now on. `read`: none, where there is no project of the avatar.
     pub fn open(&mut self, ctx: &egui::Context, of: &str, files: Option<u64>, read: Option<Read>) {
+        // (Something else of it was set meanwhile: those that are there stay where they are until they were read again.)
+        let before = std::mem::take(self);
         *self = Self { of: of.into(), files, is: Is::Nowhere, ..Self::default() };
         let Some(read) = read else { return };
+        if before.of == of {
+            (self.rows, self.all, self.held) = (before.rows, before.all, before.held);
+        }
         let ((ask, asks), (says, said)) = (channel(), channel());
         let (cancel, wake) = (Arc::new(AtomicBool::new(false)), ctx.clone());
         let stop = Stop(cancel.clone());
@@ -188,7 +194,10 @@ impl Sliders {
         for said in work.said.try_iter() {
             self.stirs = true;
             match said {
-                Said::Rows(rows, all) => (self.is, self.rows, self.all, self.came) = (Is::There, rows, all, None),
+                Said::Rows(rows, all) => {
+                    let held = self.held.and_then(|h| self.rows.get(h)).and_then(|h| rows.iter().position(|r| r.name == h.name && r.of == h.of));
+                    (self.is, self.rows, self.all, self.came, self.held) = (Is::There, rows, all, None, held);
+                }
                 Said::Failed => self.is = Is::Failed,
                 Said::Done(d) => {
                     self.asked = false;

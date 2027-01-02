@@ -20,9 +20,9 @@ use std::sync::{Mutex, PoisonError};
 
 /// One more whenever a byte of this, of `orbiters_character::format`'s types in it, or of the messages about it changes. Two computers
 /// speak only when theirs is the same.
-pub const FORMAT: u32 = 3;
+pub const FORMAT: u32 = 4;
 /// The oldest a kept file may be of: all since then is read as it always was, and an avatar whose project is away has no other copy.
-/// ([`FORMAT`] 3 has one more way to lie over what is behind, after those that were there.)
+/// ([`FORMAT`] 3 has one more way to lie over what is behind, and 4 one more kind of rim, each after those that were there.)
 const OLDEST: u32 = 2;
 /// One more when what is packed changes and its form does not (another blend shape the engine moves): packed again where it is from.
 pub const PACKER: u32 = 5;

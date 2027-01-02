@@ -151,7 +151,7 @@ pub(crate) fn read(doc: &super::yaml::Doc<'_>) -> Option<Box<Value>> {
 
 /// What says which components are kept, wherever it is in one.
 pub(crate) const BUILD_TOOLS: [&str; 3] = ["mcbInstanceId:", "batchFolder:", "convertAtBuild:"];
-pub(crate) const RELEVANT: [&str; 13] = [
+pub(crate) const RELEVANT: [&str; 20] = [
     "blueprintId:",
     "ViewPosition:",
     "integrationType:",
@@ -165,6 +165,13 @@ pub(crate) const RELEVANT: [&str; 13] = [
     "FreezeToWorld:",
     "VRCFury",
     "bonePathOnAvatar:",
+    "pathMode:",
+    "menuToAppend:",
+    "MenuSource:",
+    "m_inverted:",
+    "m_shapes:",
+    "LocalBlendshape:",
+    "ReferenceMesh:",
 ];
 
 fn build_tool(doc: &super::yaml::Doc<'_>) -> Option<&'static str> {

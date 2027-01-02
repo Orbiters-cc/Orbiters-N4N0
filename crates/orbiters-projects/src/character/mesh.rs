@@ -73,7 +73,7 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
     };
     // How much of it somebody wants, where they said so.
     let set = |k: i64, i: usize, n: &str| chosen.get(&k)?.get(n).filter(|_| !moved(k, i, n)).map(|&percent| f32::from(percent) / 100.);
-    let wanted = |k: i64, r: &Renderer, i: usize, n: &str| all || set(k, i, n).is_some() || r.blend_weights.get(i).is_some_and(|&w| w != 0.) || moved(k, i, n);
+    let wanted = |k: i64, r: &Renderer, i: usize, n: &str| all || set(k, i, n).is_some() || r.blend_weights.get(i).is_some_and(|&w| w != 0.) || r.shapes.contains_key(n) || moved(k, i, n);
     // Those Unity keeps in files of its own are read side by side.
     let mut natives = vec![];
     let mut said = HashMap::new();
@@ -227,7 +227,10 @@ pub(super) fn read(c: &mut Character, rig: &Rig, g: &Graph, d: &Value, loader: &
         let (mut offered, mut given) = (vec![], HashSet::new());
         let least = (all || chosen.contains_key(&k)).then(|| shapes::least(&m));
         for (i, shape) in model.blend_shapes.iter().enumerate() {
-            let weight = r.blend_weights.get(i).copied().unwrap_or(shape.default_weight) / 100.;
+            let weight = r.blend_weights.get(i).copied().unwrap_or(shape.default_weight);
+            // (A face is moved here as it is in the game: what its own logic rests in is not in the way of that.)
+            let weight = r.shapes.get(&shape.name).filter(|_| !moved(k, i, &shape.name)).map_or(weight, |(v, own)| v + own * weight);
+            let weight = weight.clamp(0., shape.whole().max(100.)) / 100.;
             let weight = if weight.is_finite() { weight } else { 0. };
             let does = least.is_some_and(|least| shapes::does(shape, least));
             if all && !moved(k, i, &shape.name) {
@@ -359,7 +362,7 @@ pub(super) fn bumps(c: &mut Character, limits: &Limits) {
 
 /// Unity's own file with the mesh in it: a binary asset, whose word is the last, or what it made of a model at its import, which can be
 /// read from its own file instead. Only the shapes that are wanted are taken out of it: there can be hundreds of megabytes of others.
-fn native(loader: &mut Loader, reference: &scene::yaml::Ref) -> Option<(Arc<scene::artifact::Artifact>, bool)> {
+pub(super) fn native(loader: &mut Loader, reference: &scene::yaml::Ref) -> Option<(Arc<scene::artifact::Artifact>, bool)> {
     let guid = reference.guid.as_deref().filter(|g| *g != "0000000000000000e000000000000000")?;
     let path = loader.assets.path(guid)?;
     let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
@@ -410,6 +413,7 @@ impl<'a> Keys<'a> {
         let is = |of: &Value| k == id(of);
         let (lids, mouth) = (is(self.d.at(&["customEyeLookSettings", "eyelidsSkinnedMesh"])), is(self.d.get("VisemeSkinnedMesh")));
         let mut what = format!("{source:?} {scene} {} {:?} {lids} {mouth} {}", r.skinned, r.blend_weights, self.all);
+        what += &if r.shapes.is_empty() { String::new() } else { format!(" {:?}", r.shapes) };
         what += &self.chosen.get(&k).map(|shapes| format!(" {shapes:?}")).unwrap_or_default();
         Some(scene::model::xxh64(what.as_bytes(), 0))
     }
@@ -555,7 +559,8 @@ pub(super) fn offsets(shape: &scene::model::BlendShape, weight: f32, m: &Mesh) -
     if shape.frames.is_empty() {
         return vec![];
     }
-    let at = if weight == 0. { 100. } else { weight * 100. };
+    let wanted = if weight == 0. { 100. } else { weight * 100. };
+    let at = shape.held(wanted);
     let upper = shape.frames.partition_point(|f| f.0 < at).min(shape.frames.len() - 1);
     let hi = &shape.frames[upper];
     let lo = upper.checked_sub(1).map(|i| &shape.frames[i]);
@@ -566,7 +571,7 @@ pub(super) fn offsets(shape: &scene::model::BlendShape, weight: f32, m: &Mesh) -
         if let Some(frame) = frame {
             for &(v, d) in &frame.1 {
                 if (v as usize) < m.positions.len() {
-                    *delta.entry(v).or_insert(Vec3::ZERO) += Vec3::from(d) * (100. * k / at);
+                    *delta.entry(v).or_insert(Vec3::ZERO) += Vec3::from(d) * (100. * k / wanted);
                 }
             }
         }

@@ -427,6 +427,7 @@ pub struct TranslateHost {
     /// line said why).
     camera_why: Option<&'static str>,
     screen: super::translate_screen::ScreenHost,
+    room: super::room::Room,
     /// The last flat picture taken from the reading thread, and whether VRChat's camera moves now.
     flat: Option<Arc<Flat>>,
     flat_stale: bool,
@@ -481,6 +482,7 @@ impl Default for TranslateHost {
             camera_overlay: None,
             camera_why: None,
             screen: super::translate_screen::ScreenHost::new(),
+            room: Default::default(),
             flat: None,
             flat_stale: false,
             flat_shift: [0.0; 2],
@@ -730,6 +732,8 @@ impl TranslateHost {
                 flat,
                 status: &self.status,
                 target: &target,
+                room: self.room,
+                still: cx.snap.settings.reduce_motion,
             })
         };
         if let Some(patch) = screen.patch.clone() {
@@ -1350,6 +1354,11 @@ impl TranslateHost {
             let _ = overlay.destroy(c.handle);
         }
         self.screen.destroy(overlay);
+    }
+
+    /// Where the person's room is from this turn on.
+    pub fn room_is(&mut self, room: super::room::Room) {
+        self.room = room;
     }
 
     /// The reading thread runs (translation is on).

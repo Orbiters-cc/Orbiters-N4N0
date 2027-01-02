@@ -709,6 +709,10 @@ pub enum ToService {
     SteamVrDevices {
         kinds: Vec<crate::tracking::DeviceKind>,
     },
+    /// The headset's and the controllers' models, for the error reports: read by the overlay when a device comes or goes.
+    VrModels {
+        models: orbiters_core::diagnostics::vr_models::VrModels,
+    },
     /// Persistent missing bindings or a runtime that is refusing input.
     ControllerWarning { unavailable: bool },
     /// The avatar is worn in the headset, or no more, and who tells what its face does.

@@ -334,6 +334,19 @@ impl SerializedFile {
         bail!("{}", tr("cut short"))
     }
 
+    /// One field of an object alone, from its first bytes: those up to its end.
+    pub(crate) fn field(&self, info: &ObjectInfo, head: &[u8], name: &str) -> anyhow::Result<Value> {
+        let t = self.types.get(info.ty).with_context(|| tr("an object of an unknown type"))?;
+        let mut d = Reader { b: head, at: 0, big: self.big, values: 0, shape_range: Some(0..0), externals: &self.externals };
+        for k in children(&t.nodes, 0) {
+            let value = read(&t.nodes, k, &mut d, 1)?.0;
+            if t.nodes[k].name == name {
+                return Ok(value);
+            }
+        }
+        bail!("{}", tr("cut short"))
+    }
+
     /// Where in a mesh the corners of its shapes are, which can be nearly all of it, from its first bytes (more than those before
     /// them): their place among its bytes, after how many there are.
     pub(crate) fn shape_corners(&self, info: &ObjectInfo, head: &[u8]) -> Option<std::ops::Range<usize>> {

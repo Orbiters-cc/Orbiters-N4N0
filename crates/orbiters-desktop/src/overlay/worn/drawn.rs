@@ -1543,6 +1543,7 @@ mod tests {
     use crate::overlay::worn::wardrobe::Load;
     use anyhow::anyhow;
     use orbiters_character::made_up::{character, Build};
+    use orbiters_character::parts::Looks;
     use orbiters_openvr::compositor::Eye as Side;
     use orbiters_openvr::stand_in;
 
@@ -1565,7 +1566,7 @@ mod tests {
     }
 
     fn made_up() -> Load {
-        Box::new(|_| Ok((Arc::new(character(Build::DIGITIGRADE)), vec![])))
+        Box::new(|_| Ok((Arc::new(character(Build::DIGITIGRADE)), Looks::default())))
     }
 
     /// One that has this avatar, as `load` gives it.
@@ -1985,7 +1986,7 @@ mod tests {
                     let slow = slow.take().unwrap();
                     Box::new(move |_| {
                         let _ = slow.recv();
-                        Ok((Arc::new(character(Build::HUMAN)), vec![]))
+                        Ok((Arc::new(character(Build::HUMAN)), Looks::default()))
                     })
                 }
                 _ => Box::new(|_| Err(anyhow!("nobody has it"))),

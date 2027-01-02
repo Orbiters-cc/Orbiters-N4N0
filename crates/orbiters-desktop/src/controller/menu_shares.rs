@@ -2,7 +2,8 @@
 //! computer's captures listed for History, the last one the desktop made, and the shares menus asked, handed to N4N0
 //! ([`orbiters_n4n0::N4n0::set_captures`]) whenever where they stand changes (looked at once a second). A share is a
 //! Photos & captures job ([`super::shares`]: the same upload records, preparation and server calls); one asked before
-//! the capture's 3D view is made waits here, and its reconstruction is queued when nothing makes it.
+//! the capture's 3D view is made waits here, and its reconstruction is queued when nothing makes it. A photo goes the same way from the
+//! overlay's gallery ([`orbiters_n4n0_core::menu::Menu::share_item`]): it waits for nothing and is in no list.
 
 use orbiters_core::locks::*;
 use super::shares::{self, Entry, Local, Operation, Outcome, Request};
@@ -49,7 +50,9 @@ pub(super) struct MenuShares {
     /// The last capture made: its folder, and its row as its manifest and content say (read again while they are not
     /// there yet).
     latest: Option<(PathBuf, CaptureRow)>,
-    /// What menus asked, by the capture's folder name.
+    /// What was last shared of what History does not list: a photo, an older capture.
+    apart: Option<CaptureRow>,
+    /// What menus asked, by the capture's folder name (a photo's file name).
     asked: HashMap<String, Asked>,
     /// Captures whose 3D view was made since they were listed, by folder name, and the reconstruction running at the
     /// last look.
@@ -77,6 +80,11 @@ fn server(development: bool) -> Server {
     } else {
         Server::Production
     }
+}
+
+/// The photo whose file is `key`, of those listed.
+fn photo_of(entries: &[Entry], key: &str) -> Option<Entry> {
+    entries.iter().find(|e| matches!(&e.local, Some(Local::Picture(path)) if path == Path::new(key))).cloned()
 }
 
 /// History's row for a capture as Photos & captures lists it (where its 3D view and shares stand comes after).
@@ -188,7 +196,11 @@ impl MenuShares {
                 row
             })
             .collect();
-        CapturesView { latest, history, listed: self.listed_once, note: self.note.clone() }
+        let apart = self.apart.clone().map(|mut row| {
+            self.live(&mut row, snap);
+            row
+        });
+        CapturesView { latest, history, listed: self.listed_once, note: self.note.clone(), apart }
     }
 
     /// History's captures from Photos & captures' listing: the sessions, newest first.
@@ -316,7 +328,10 @@ impl super::Controller {
         let settings = self.settings();
         let entries = shares::local_entries(&settings.sessions_dir, server(settings.development));
         let entry = entries.iter().find(|e| matches!(e.local, Some(Local::Session(_))) && folder_of(&e.key) == name).cloned();
+        let entry = entry.or_else(|| photo_of(&entries, &ask.key));
         let Some(mut entry) = entry else { return Err(tr_latin("This capture is no longer on the computer").into()) };
+        // Named as it was asked for.
+        let row = CaptureRow { key: ask.key.clone(), ..listed_row(&entry) };
         let made = self.menu_shares.locked().made.contains(&name);
         entry.ready |= made;
         let asked = if entry.ready {
@@ -331,9 +346,12 @@ impl super::Controller {
         };
         {
             let mut m = self.menu_shares.locked();
-            m.asked.insert(name, asked);
+            m.asked.insert(name.clone(), asked);
             // The listing it just read is History's too.
             m.list(entries);
+            if !m.listed.iter().any(|e| folder_of(&e.key) == name) {
+                m.apart = Some(row);
+            }
         }
         self.menu_captures_tick();
         Ok(())
@@ -545,5 +563,34 @@ mod tests {
         assert!(view.listed && view.history[0].key.ends_with("000"), "pictures are not 3D captures");
         m.list(Vec::new());
         assert!(m.view(&Snapshot::new(Default::default())).note.starts_with("None on this computer"));
+    }
+
+    /// Batch 1332: a photo shared from the overlay's gallery is found by its file, never a capture nor another photo, and the menus are told where
+    /// its share stands, though no list has it.
+    #[test]
+    fn a_photo_shared_from_the_gallery_says_where_its_share_stands() {
+        let at = |path: &str| {
+            let mut e = entry(Path::new(path), true);
+            e.local = Some(Local::Picture(PathBuf::from(path)));
+            e
+        };
+        let entries = [entry(Path::new("C:/S/2026-10-29_10-00-00"), true), at("C:/Pictures/a.png"), at("C:/Pictures/b.png")];
+        let found = photo_of(&entries, "C:/Pictures/b.png").expect("the photo");
+        assert_eq!(found.key, "C:/Pictures/b.png");
+        assert!(photo_of(&entries, "C:/S/2026-10-29_10-00-00").is_none() && photo_of(&entries, "C:/Pictures/gone.png").is_none());
+
+        let mut m = MenuShares::default();
+        m.list(entries.to_vec());
+        m.apart = Some(listed_row(&found));
+        let mut snap = Snapshot::new(Default::default());
+        let ask = ShareAsk { key: found.key.clone(), recipients: vec![Friend { id: "usr_a".into(), name: "Ann".into() }], ..Default::default() };
+        m.asked.insert(folder_of(&found.key), Asked::Job { id: "j".into(), ask: ask.clone(), since: Instant::now() });
+        snap.capture_shares.push(ShareJob { id: "j".into(), key: ask.key.clone(), stage: Default::default(), outcome: None, update: false, refused: None });
+        let view = m.view(&snap);
+        assert_eq!(view.apart.as_ref().map(|p| p.sharing.clone()), Some(Sharing::Busy { public: false, people: 1 }));
+        assert!(view.find(&found.key).is_some_and(|p| !p.shareable()), "one share of it at a time");
+        assert!(view.history.iter().all(|row| row.key != found.key), "History stays the captures'");
+        snap.capture_shares[0].outcome = Some(Outcome::Failed { message: "Sign in to Orbiters in Settings first.".into(), explicit: false });
+        assert!(matches!(m.view(&snap).apart.unwrap().sharing, Sharing::Failed { .. }));
     }
 }

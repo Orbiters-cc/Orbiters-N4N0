@@ -333,7 +333,7 @@ fn words(ui: &mut Ui, text: &str, size: f32, color: Color32) {
 }
 
 /// Chips in rows; the one pressed.
-fn chips(ui: &mut Ui, salt: &str, all: &[(Option<&str>, &str, bool)]) -> Option<usize> {
+pub(super) fn chips(ui: &mut Ui, salt: &str, all: &[(Option<&str>, &str, bool)]) -> Option<usize> {
     let chip = |i: usize| {
         let (glyph, label, selected) = all[i];
         let chip = Chip::new(label).selected(selected).id_salt((salt, i));

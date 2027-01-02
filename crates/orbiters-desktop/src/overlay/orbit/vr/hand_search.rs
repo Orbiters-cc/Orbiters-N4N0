@@ -362,7 +362,7 @@ impl Search {
         let head = space::position(&poses[0].device_to_absolute);
         let beams = std::array::from_fn(|h| {
             let ((end, surface), device) = ends[h].zip(devices[h])?;
-            Some(Laser { device, grip: poses[device as usize].device_to_absolute, tip: lasers[h]?, eyes: head, end, surface, pressed: triggers[h] })
+            Some(Laser { device, finger: None, grip: poses[device as usize].device_to_absolute, tip: lasers[h]?, eyes: head, end, surface, pressed: triggers[h] })
         });
         (ask, beams)
     }

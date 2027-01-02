@@ -1,0 +1,23 @@
+{
+  "Your avatar's own menu": "아바타 자체 메뉴",
+  "Movement": "움직임",
+  "Reading the menu from your Unity project…": "Unity 프로젝트에서 메뉴를 읽는 중…",
+  "This avatar's Unity project isn't on this computer, so its menu can't be used here.": "이 아바타의 Unity 프로젝트가 이 컴퓨터에 없어서 여기서는 메뉴를 사용할 수 없습니다.",
+  "The menu couldn't be read from the Unity project.": "Unity 프로젝트에서 메뉴를 읽지 못했습니다.",
+  "This avatar's menu has nothing that changes how it looks.": "이 아바타의 메뉴에는 모습을 바꾸는 항목이 없습니다.",
+  "Switches that N4N0 can't show yet are not in this list.": "N4N0가 아직 보여줄 수 없는 스위치는 이 목록에 없습니다.",
+  "only partly shown here": "여기서는 일부만 표시",
+  "What swings by itself as your avatar moves. Switch off what misbehaves: it then stays as it was posed.": "아바타가 움직일 때 저절로 흔들리는 부분입니다. 이상하게 움직이는 것은 끄세요. 그러면 자세 그대로 멈춥니다.",
+  "All movement": "모든 움직임",
+  "skirt, straps": "치마, 끈",
+  "Tail": "꼬리",
+  "Ears": "귀",
+  "Hair": "머리카락",
+  "Clothes": "옷",
+  "Body": "몸",
+  "Everything else": "나머지 전부",
+  "Search parts, switches and shapes": "파츠, 스위치, 셰이프 검색",
+  "Nothing of your avatar has that name.": "아바타에 그런 이름이 없습니다.",
+  "Looking in your Unity project too…": "Unity 프로젝트에서도 찾는 중…",
+  "Parts": "파츠"
+}

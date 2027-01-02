@@ -20,6 +20,8 @@ pub(super) struct Map {
     mesh: bool,
     /// Of what is not laid by the mesh: a matcap, of which only the disc in the middle is ever seen.
     disc: bool,
+    /// How much of a matcap is from its middle to where a surface is seen from the side; 0 where it cannot be shown as the ball it is.
+    ball: f32,
     /// Which of a stack of pictures.
     frame: u32,
 }
@@ -146,7 +148,7 @@ enum Step {
     /// All of an eye but its iris ([`White`]).
     White(White),
     /// Poiyomi's: one colour, of what was there before any of its blends, laid by each of them in turn ([`MATCAP`]).
-    Matcap { map: Option<Map>, color: [f32; 4], hue: Option<Hue>, mask: Mask, amounts: [f32; 5], of_base: f32 },
+    Matcap { map: Option<Map>, color: [f32; 4], hue: Option<Hue>, mask: Mask, amounts: [f32; 5], of_base: f32, in_light: f32 },
 }
 
 /// An eye whose shader lays a small picture of an iris in the middle and draws the white round it by arithmetic ("EyeV2" of Vilar's
@@ -336,12 +338,13 @@ impl Default for Mask {
 pub(super) fn map(p: &Props, name: &str, uv: &str) -> Option<Map> {
     let (guid, scale, offset) = p.placed(name)?;
     let uv = p.f(uv, 0.).round() as i64;
-    Some(Map { short: short(&guid), guid, scale, offset, mesh: uv == 0, disc: uv == 9, frame: 0 })
+    Some(Map { short: short(&guid), guid, scale, offset, mesh: uv == 0, disc: uv == 9, ball: 0., frame: 0 })
 }
 
-fn matcap(p: &Props, name: &str) -> Option<Map> {
+/// `ball`: how far its disc goes ([`Map::ball`]).
+fn matcap(p: &Props, name: &str, ball: f32) -> Option<Map> {
     let (guid, ..) = p.placed(name)?;
-    Some(Map { short: short(&guid), guid, scale: [1.; 2], offset: [0.; 2], mesh: false, disc: true, frame: 0 })
+    Some(Map { short: short(&guid), guid, scale: [1.; 2], offset: [0.; 2], mesh: false, disc: true, ball, frame: 0 })
 }
 
 /// Poiyomi's numbered mask (1 is the first picture's red) and how it meets another.
@@ -611,7 +614,9 @@ impl Paint {
                 ..Mask::default()
             };
             let hue = on(&key("HueShiftEnabled")).then(|| hue(&key("HueShift"), &key("HueShiftColorSpace"), &key("HueSelectOrShift")));
-            let picture = matcap(p, &format!("_Matcap{n}"));
+            // (Laid by the reflection, as a ramp or by the light: its middle colour. One that is turned is rare, and that as well.)
+            let round = matches!(p.number(&key("UVMode"), 1.).round() as i64, 0 | 1) && p.number(&key("Rotation"), 0.) == 0.;
+            let picture = matcap(p, &format!("_Matcap{n}"), if round { p.number(&key("Border"), 0.5).clamp(0., 0.5) } else { 0. });
             let of_base = p.f(&key("BaseColorMix"), 0.);
             let own = p.number(&key("AlphaOverride"), 0.);
             let light = p.switched(&key("ApplyToAlphaEnabled")).then(|| {
@@ -629,7 +634,8 @@ impl Paint {
             }
             let amounts = MATCAP.map(|(k, how)| p.f(&key(k), if i == 0 && how == Blend::Replace { 1. } else { 0. }));
             if amounts.iter().any(|a| *a > 0.) {
-                s.base.push(Step::Matcap { map: picture, color: tint, hue, mask, amounts, of_base });
+                let in_light = p.number(&key("LightMask"), 0.).clamp(0., 1.);
+                s.base.push(Step::Matcap { map: picture, color: tint, hue, mask, amounts, of_base, in_light });
             }
         }
         if let Some(mut film) = map(p, "_FlipbookTexArray", "_FlipbookTexArrayUV").filter(|_| on("_EnableFlipbook")) {
@@ -787,7 +793,7 @@ impl Paint {
             if !on(flag) || matches!(uv, 1..=3) || on(&format!("{name}IsLeftOnly")) || on(&format!("{name}IsRightOnly")) || on(&format!("{name}IsMSDF")) {
                 continue;
             }
-            let picture = if uv == 4 { matcap(p, &name) } else { map(p, &name, "") };
+            let picture = if uv == 4 { matcap(p, &name, 0.) } else { map(p, &name, "") };
             let place = Place {
                 at: [0.5; 2],
                 size: [1.; 2],
@@ -812,7 +818,7 @@ impl Paint {
         for (flag, tint, k) in [("_UseMatCap", "_MatCapColor", "_MatCap"), ("_UseMatCap2nd", "_MatCap2ndColor", "_MatCap2nd")] {
             if on(flag) {
                 s.base.push(Step::Layer {
-                    map: matcap(p, &format!("{k}Tex")),
+                    map: matcap(p, &format!("{k}Tex"), 0.5),
                     place: None,
                     clip: false,
                     color: p.linear(tint, [1.; 4]),
@@ -871,7 +877,7 @@ impl Paint {
         let mut s = Self::default();
         if p.f("_MatCap", 0.) > 0.5 {
             s.base.push(Step::Layer {
-                map: matcap(p, "_MatCap_Sampler"),
+                map: matcap(p, "_MatCap_Sampler", 0.5),
                 place: None,
                 clip: false,
                 color: p.linear("_MatCapColor", [1.; 4]),
@@ -935,6 +941,55 @@ impl Paint {
     /// The files it paints with.
     pub(super) fn files(&self) -> Vec<&str> {
         self.maps().into_iter().chain(&self.around).chain(self.rims.iter().flat_map(rims::Rimmed::maps)).map(|m| m.guid.as_str()).collect()
+    }
+
+    /// Takes one matcap out of what is painted, to be shown as the ball it is, coloured by where a surface faces: painted, only its middle
+    /// colour is known. The ball and how it is laid, as the two rims they are ([`RimBlend::Ball`]).
+    fn ball(&mut self) -> Option<[rims::Rimmed; 2]> {
+        let of_a_rim = |b: Blend| match b {
+            Blend::Replace => Some(RimBlend::Replace),
+            Blend::Multiply => Some(RimBlend::Multiply),
+            Blend::Add => Some(RimBlend::Add),
+            Blend::Screen => Some(RimBlend::Screen),
+            Blend::Mixed => Some(RimBlend::Mixed),
+            _ => None,
+        };
+        let base = self.base.iter().enumerate().find_map(|(at, s)| {
+            let (map, color, hue, mask, how, much, of_base, in_light) = match s {
+                Step::Matcap { map: Some(map), color, hue, mask, amounts, of_base, in_light } => {
+                    let mut laid = MATCAP.iter().zip(amounts).filter(|(_, a)| **a > 0.);
+                    let (((_, how), much), None) = (laid.next()?, laid.next()) else { return None };
+                    (map, *color, *hue, mask, *how, *much, *of_base, *in_light)
+                }
+                Step::Layer { map: Some(map), place: None, clip: false, color, amount, plus: 0., hue, mask, blend, of_base } => (map, *color, *hue, mask, *blend, *amount, *of_base, 0.),
+                _ => return None,
+            };
+            (map.ball > 0. && color[3] > 0.).then_some((Some(at), map.clone(), color, hue, mask.clone(), of_a_rim(how)?, much.clamp(0., 1.), 0., of_base, in_light))
+        });
+        // (Or one that only glows.)
+        let glows = || {
+            let g = self.glow.iter().find(|g| g.place.is_none() && g.over == Over::Nothing && g.map.as_ref().is_some_and(|m| m.ball > 0.))?;
+            let [r, green, b] = g.color;
+            Some((None, g.map.clone()?, [r, green, b, 1.], g.hue, g.mask.clone(), RimBlend::Add, 0., g.strength, g.of_base, 0.))
+        };
+        let (at, map, color, hue, mask, blend, laid, mut glow, of_base, in_light) = base.or_else(glows)?;
+        // What glows of it is laid with it.
+        self.glow.retain(|g| {
+            let of_it = g.map.as_ref() == Some(&map) && g.place.is_none() && g.over == Over::Nothing && if at.is_some() { g.after == at } else { g.strength == glow && g.mask == mask };
+            if of_it && at.is_some() {
+                glow = g.strength / color[3];
+            }
+            !of_it
+        });
+        if let Some(at) = at {
+            self.base.remove(at);
+            self.glow.iter_mut().filter_map(|g| g.after.as_mut()).filter(|n| **n > at).for_each(|n| *n -= 1);
+        }
+        let (wide, short, guid) = (map.ball, map.short, map.guid);
+        let round = Map { guid, short, scale: [2. * wide; 2], offset: [0.5 - wide; 2], mesh: true, disc: false, ball: 0., frame: 0 };
+        let plain = Rim { of_base, laid, glow, power: 1., begins: -2., whole: -1., blend, light: [in_light, rims::IN_LIGHT[0], rims::IN_LIGHT[1]], ..Rim::default() };
+        let ball = rims::Rimmed::new(Rim { blend: RimBlend::Ball, ..Rim::default() }, Some(round), [color[0], color[1], color[2], 1.], 1., hue, Mask::default());
+        Some([ball, rims::Rimmed::new(plain, None, [1., 1., 1., color[3].min(1.)], 1., None, mask)])
     }
 
     /// Its base colour is not the main picture as it is.
@@ -1389,7 +1444,7 @@ impl Job {
                     let laid = hue.map_or(laid, |h| h.on(laid));
                     base = base.lerp(blend(base, laid, *how), there);
                 }
-                Step::Matcap { map, color, hue, mask, amounts, of_base } => {
+                Step::Matcap { map, color, hue, mask, amounts, of_base, .. } => {
                     let mask = mask.at(pics, uv);
                     if mask == 0. {
                         continue;
@@ -1622,8 +1677,11 @@ pub(super) struct Done {
 #[derive(Default)]
 pub(super) struct Jobs(pub Vec<(Job, Vec<(usize, Option<usize>)>)>);
 
-/// A rim is a line: its picture need not be fine.
+/// A rim is a line: its picture need not be fine. Where a ball is laid has edges of its own, those of a decal among them.
 const RIM_SIDE: u32 = 512;
+const LAID_SIDE: u32 = 1024;
+/// A ball is smooth, and never seen larger than a part of the body.
+const BALL_SIDE: u32 = 256;
 
 impl Jobs {
     /// Takes over the base picture and the glow of material `at`; says whether the main picture itself is still wanted.
@@ -1637,20 +1695,32 @@ impl Jobs {
             paint.fade = None;
         }
         paint.fade.iter_mut().for_each(|f| f.thin = m.alpha != Alpha::Cutout);
-        for (i, rims::Rimmed { rim, main, color, hue, mask }) in std::mem::take(&mut paint.rims).into_iter().enumerate() {
+        // (What one sees through is as thick as its matcap says, which is worked out of its middle: that stays with it.)
+        let ball = if matches!(m.alpha, Alpha::Opaque | Alpha::Cutout) && paint.rims.len() < RIMS { paint.ball() } else { None };
+        let mut after_ball = false;
+        for (i, rims::Rimmed { rim, main, color, hue, mask }) in ball.into_iter().flatten().chain(std::mem::take(&mut paint.rims)).enumerate() {
             m.rims.push(rim);
+            let (is_ball, side) = (rim.blend == RimBlend::Ball, if after_ball { LAID_SIDE } else { RIM_SIDE });
+            after_ball = is_ball;
             let base = hue.map(|hue| Step::Hue { mask: Mask::default(), hue, less: false }).into_iter().collect();
             let holes = Some(Holes { mask, how: 2, scale: 1., add: 0., invert: false });
-            let paint = Paint { base, holes, post: paint.post.clone(), ..Paint::default() };
             let color = [color[0], color[1], color[2], 1.];
-            self.push(Job { paint, main, color, tiling: m.tiling, offset: m.offset, side: RIM_SIDE, rim: true }, (at, Some(i)));
+            if is_ball {
+                // (It is laid by no UV: what is done to all of the surface is done to it, and nothing that has a place.)
+                let post = paint.post.clone().filter(|p| p.mask.map.is_none());
+                let paint = Paint { base, post, ..Paint::default() };
+                self.push(Job { paint, main, color, tiling: [1.; 2], offset: [0.; 2], side: BALL_SIDE, rim: true }, (at, Some(i)));
+                continue;
+            }
+            let paint = Paint { base, holes, post: paint.post.clone(), ..Paint::default() };
+            self.push(Job { paint, main, color, tiling: m.tiling, offset: m.offset, side, rim: true }, (at, Some(i)));
         }
         let covers = paint.covers();
         if !covers && paint.glow.is_empty() {
             return true;
         }
         let around = paint.around.clone();
-        let main = around.or_else(|| main.clone().map(|guid| Map { short: short(&guid), guid, scale: m.tiling, offset: m.offset, mesh: true, disc: false, frame: 0 }));
+        let main = around.or_else(|| main.clone().map(|guid| Map { short: short(&guid), guid, scale: m.tiling, offset: m.offset, mesh: true, disc: false, ball: 0., frame: 0 }));
         self.push(Job { paint, main, color: m.color, tiling: m.tiling, offset: m.offset, side, rim: false }, (at, None));
         !covers
     }

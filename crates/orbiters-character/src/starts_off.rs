@@ -56,7 +56,7 @@ impl Character {
         });
         // What the face is on is the avatar, whatever holds it.
         let face = |mesh: usize| self.eyelids.iter().chain(&self.visemes).flatten().any(|s| s.0 == mesh);
-        for part in parts.iter_mut().filter(|p| p.worn && !p.mesh().is_some_and(face)) {
+        for part in parts.iter_mut().filter(|p| p.worn && !p.told && !p.mesh().is_some_and(face)) {
             // Which object it is of is known by its name. Of several of one name: that which a mesh without a skin hangs from; else all.
             let mut at: Vec<usize> = (1..s.len()).filter(|o| s.names[*o] == part.name).collect();
             if let Some(&[bone]) = part.mesh().and_then(|m| self.meshes.get(m)).map(|m| m.skin_bones.as_slice()) {

@@ -69,6 +69,8 @@ pub enum MatSource {
     Asset(Ref),
     /// A look the build made itself (a terrain's blended picture), by its number.
     Baked(usize),
+    /// One with other numbers, as the avatar's logic sets them (`_Hue`, `_Color.r`). Only the character reader's.
+    Tuned(Box<MatSource>, Vec<(String, f32)>),
 }
 
 #[derive(Clone, Debug)]
@@ -99,6 +101,8 @@ pub struct Renderer {
     /// A skinned one without bones is where this is.
     pub root_bone: i64,
     pub blend_weights: Vec<f32>,
+    /// What the avatar's logic makes of them, by name: so much, and so much of its own. Only the character reader's.
+    pub(crate) shapes: std::collections::BTreeMap<String, (f32, f32)>,
     /// The scene's lightmap it samples (65534 and above: none), and where in it (`uv2 * xy + zw`).
     pub lightmap_index: i64,
     pub lightmap_st: [f32; 4],
@@ -322,6 +326,8 @@ pub struct Loader<'a> {
     pub(crate) laid: HashMap<String, super::material::Laid>,
     /// What a Poiyomi shader's file says of itself, by the shader's GUID.
     pub(crate) says: HashMap<String, std::sync::Arc<super::material::Says>>,
+    /// The numbers the next material is read with ([`MatSource::Tuned`]).
+    pub(crate) tuned: Vec<(String, f32)>,
 }
 
 const MAX_DEPTH: usize = 24;
@@ -384,6 +390,7 @@ impl<'a> Loader<'a> {
             declared: HashMap::new(),
             laid: HashMap::new(),
             says: HashMap::new(),
+            tuned: vec![],
         }
     }
 
@@ -808,6 +815,7 @@ pub fn object_of(class: i32, v: &Value) -> Option<Obj> {
                 lightmap_index: v.get("m_LightmapIndex").as_i64().unwrap_or(65535),
                 lightmap_st: scale_offset(v.get("m_LightmapTilingOffset")),
                 casts_shadows: v.get("m_CastShadows").as_i64().unwrap_or(1) != 0,
+                shapes: Default::default(),
             }))
         }
         33 => Obj::Filter(Filter { game_object: go_of(v), mesh: mesh_source(v.get("m_Mesh").as_ref()) }),
@@ -1085,6 +1093,7 @@ fn model_graph(guid: &str, m: &Model, path: &Path) -> Graph {
                 lightmap_index: 65535,
                 lightmap_st: [1.0, 1.0, 0.0, 0.0],
                 casts_shadows: true,
+                shapes: Default::default(),
             })),
         );
         if !skinned {

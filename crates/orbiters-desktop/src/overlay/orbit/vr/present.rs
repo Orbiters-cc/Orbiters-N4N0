@@ -20,6 +20,7 @@ use crate::overlay::orbit::camera_track;
 use crate::overlay::orbit::zones::{self, Around, Placed, Zone};
 #[allow(unused_imports)]
 use crate::overlay::orbit::Panels;
+use crate::overlay::room::DRAWN;
 #[allow(unused_imports)]
 use crate::overlay::Presenter;
 #[allow(unused_imports)]
@@ -365,7 +366,7 @@ pub(super) struct Sent1 {
     /// In the room: what it was told, or (carried, below) what it was meant to be, for the lasers and the parts feed.
     pub(super) transform: Told<Matrix34>,
     pub(super) shown: Told<bool>,
-    /// Carried by a controller (batch 1227 B, the held camera's tools): its device and its pose at the display this turn is for. Its
+    /// Carried by a controller (batch 1227 B, the held camera's tools), or by the game's frame (`overlay::room`): its device and its pose at the display this turn is for. Its
     /// overlay is then told relative to that controller, so SteamVR keeps it on the hand at every vsync, also while our loop stalls.
     pub(super) carrier: Option<(u32, Matrix34)>,
     /// What it was told relative to its carrier.
@@ -459,7 +460,12 @@ impl Sent1 {
         self.width.send(width, |w| tell.width(self.handle,w));
         if let Some((device, hand)) = self.carrier {
             let relative = (device, space::compose(&space::inverse(&hand), &at));
-            self.relative.send(relative, |(d, r)| tell.transform_on(self.handle, d, &r));
+            if device != DRAWN {
+                self.relative.send(relative, |(d, r)| tell.transform_on(self.handle, d, &r));
+            } else if !self.relative.0.is_some_and(|(d, was)| d == DRAWN && space::near(&was, &relative.1, 0.0003, 0.00002)) {
+                // (It is the same place from frame to frame of the game, but for what rounding makes of it.)
+                self.relative.send(relative, |(_, r)| tell.transform(self.handle, &r));
+            }
             if self.relative.0.is_some() {
                 self.transform.0 = Some(at);
                 return;

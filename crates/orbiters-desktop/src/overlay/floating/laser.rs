@@ -5,6 +5,7 @@
 //! its length and its turn about itself (towards the eyes, never seen edge on) change from turn to turn.
 
 use super::space::{self, V3};
+use crate::overlay::room::On;
 use crate::overlay::{Canvas, Presenter};
 use egui::{pos2, vec2, Color32, Rect};
 use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
@@ -32,6 +33,8 @@ pub struct Laser {
     pub surface: Matrix34,
     /// Its trigger is held (the dot shrinks a little).
     pub pressed: bool,
+    /// A finger is there itself, this far in front of the face: no beam, and a dot that closes in on where it touches.
+    pub finger: Option<f32>,
 }
 
 /// What a laser's overlays hold: what SteamVR took of what it was told. None where it refused all it was told (it is
@@ -41,11 +44,13 @@ pub struct Laser {
 struct Shown {
     device: u32,
     beam: Option<Matrix34>,
-    /// The dot's pose in the room (sent again only when it moved by more than a fifth of a millimetre or turned: a
+    /// The dot's pose where it is told (sent again only when it moved by more than a fifth of a millimetre or turned: a
     /// still hand pointing at a still panel tells SteamVR nothing).
     dot: Option<Matrix34>,
     aspect: Option<f32>,
-    pressed: bool,
+    /// How wide the dot was told to be, and whether the beam shows.
+    dot_width: f32,
+    beam_shown: bool,
 }
 
 /// What an overlay holds after a turn: `wanted` if it was told and took it, what it held before otherwise.
@@ -62,6 +67,8 @@ pub struct Lasers {
     shown: [Option<Shown>; 2],
     /// The accent colour last painted onto the SteamVR beam and dot overlays (repainted at once when Settings › Appearance changes).
     painted_accent: Option<Color32>,
+    /// What the dots are told in: what they point at stands in it.
+    dots_on: On,
 }
 
 impl Lasers {
@@ -109,7 +116,15 @@ impl Lasers {
                 let _ = overlay.set_sort_order(h, SORT_ORDER);
             }
         }
-        Ok(Self { beams, dots, shown: [None; 2], painted_accent: None })
+        Ok(Self { beams, dots, shown: [None; 2], painted_accent: None, dots_on: On::Standing })
+    }
+
+    /// What the lasers point at stands in the person's room (`overlay::room`), or wherever `on` says: the dots go with it.
+    pub(in crate::overlay) fn dots_on(&mut self, on: On) {
+        if !self.dots_on.like(&on) {
+            self.shown.iter_mut().flatten().for_each(|s| s.dot = None);
+        }
+        self.dots_on = on;
     }
 
     pub fn destroy(&self, overlay: &vr::Overlay) {
@@ -155,8 +170,15 @@ impl Lasers {
         let aspect_was = was.and_then(|w| w.aspect);
         let send_aspect = aspect_was.is_none_or(|w| (w / aspect - 1.0).abs() > 0.01);
         let aspect_told = send_aspect.then(|| overlay.set_texel_aspect(self.beams[hand], aspect));
-        if was.is_none_or(|w| w.pressed != laser.pressed) {
-            let _ = overlay.set_width_in_meters(self.dots[hand], if laser.pressed { DOT_WIDTH_M * 0.75 } else { DOT_WIDTH_M });
+        let dot_width = match laser.finger {
+            Some(gap) => crate::overlay::fingers::dot_width(gap),
+            None if laser.pressed => DOT_WIDTH_M * 0.75,
+            None => DOT_WIDTH_M,
+        };
+        // (By half a millimetre at least: a finger comes in over some ten turns.)
+        let dot_width = was.map(|w| w.dot_width).filter(|w| (w - dot_width).abs() < 0.0005 && laser.finger.is_some()).unwrap_or(dot_width);
+        if was.is_none_or(|w| w.dot_width != dot_width) {
+            let _ = overlay.set_width_in_meters(self.dots[hand], dot_width);
         }
         // The dot flat on the face it ends on, a little in front of it (on the eyes' side).
         let normal = space::axis(&laser.surface, 2);
@@ -164,15 +186,19 @@ impl Lasers {
         let mut dot = laser.surface;
         let at = space::add(laser.end, space::scale(normal, 0.002 * side));
         (0..3).for_each(|i| dot.m[i][3] = at[i]);
-        let dot_told = sends_dot(was.as_ref(), &dot).then(|| overlay.set_transform_absolute(self.dots[hand], &dot));
+        let dot = self.dots_on.told(&dot);
+        let dot_told = sends_dot(was.as_ref(), &dot).then(|| self.dots_on.tell(overlay, self.dots[hand], &dot));
+        let beam_shown = laser.finger.is_none();
+        if was.is_some_and(|w| w.beam_shown) != beam_shown {
+            let _ = if beam_shown { overlay.show(self.beams[hand]) } else { overlay.hide(self.beams[hand]) };
+        }
         if was.is_none() {
-            let _ = overlay.show(self.beams[hand]);
             let _ = overlay.show(self.dots[hand]);
         }
         let beam = held(beam_was, beam, beam_told);
         let aspect = held(aspect_was, aspect, aspect_told);
         let dot = held(was.and_then(|w| w.dot), dot, dot_told);
-        self.shown[hand] = Some(Shown { device: laser.device, beam, dot, aspect, pressed: laser.pressed });
+        self.shown[hand] = Some(Shown { device: laser.device, beam, dot, aspect, dot_width, beam_shown });
     }
 
     /// The beam's and the dot's pictures, the same for both hands, painted whenever the accent changes.
@@ -245,7 +271,7 @@ mod tests {
     fn a_still_dot_is_not_sent_again() {
         let mut dot = Matrix34 { m: [[1.0, 0.0, 0.0, 0.1], [0.0, 1.0, 0.0, 1.2], [0.0, 0.0, 1.0, -0.5]] };
         assert!(sends_dot(None, &dot), "the first pose is sent");
-        let shown = Shown { device: 1, beam: Some(dot), dot: Some(dot), aspect: Some(1.0), pressed: false };
+        let shown = Shown { device: 1, beam: Some(dot), dot: Some(dot), aspect: Some(1.0), dot_width: DOT_WIDTH_M, beam_shown: true };
         assert!(!sends_dot(Some(&shown), &dot), "the same pose is not sent again");
         dot.m[0][3] += 0.0001;
         assert!(!sends_dot(Some(&shown), &dot), "a tenth of a millimetre is not sent");
@@ -260,7 +286,7 @@ mod tests {
         let old = Matrix34 { m: [[1.0, 0.0, 0.0, 0.1], [0.0, 1.0, 0.0, 1.2], [0.0, 0.0, 1.0, -0.5]] };
         let mut new = old;
         new.m[1][3] += 0.05;
-        let mut shown = Shown { device: 1, beam: Some(old), dot: Some(old), aspect: Some(1.0), pressed: false };
+        let mut shown = Shown { device: 1, beam: Some(old), dot: Some(old), aspect: Some(1.0), dot_width: DOT_WIDTH_M, beam_shown: true };
         assert!(sends_dot(Some(&shown), &new));
         shown.dot = held(shown.dot, new, Some(Err(10)));
         assert_eq!(shown.dot, Some(old), "refused: SteamVR still holds the old pose");

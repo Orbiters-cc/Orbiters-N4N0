@@ -137,12 +137,16 @@ pub struct CapturesView {
     /// Why there are none, or what went wrong listing them.
     #[serde(default)]
     pub note: String,
+    /// What was last shared from the overlay's gallery that is in no list of the menus (a photo, a capture older than those History lists), and
+    /// where that stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apart: Option<CaptureRow>,
 }
 
 impl CapturesView {
-    /// The capture named `key`: the last one, or one listed.
+    /// The capture named `key`: the last one, one listed, or the one shared apart from them.
     pub fn find(&self, key: &str) -> Option<&CaptureRow> {
-        self.latest.iter().chain(&self.history).find(|c| c.key == key)
+        self.latest.iter().chain(&self.history).chain(&self.apart).find(|c| c.key == key)
     }
 }
 

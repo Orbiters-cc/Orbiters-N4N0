@@ -86,6 +86,18 @@ pub struct BlendShape {
     pub default_weight: f32,
 }
 
+impl BlendShape {
+    /// The weight it is whole at, mostly 100. One that was made with a tool can be whole at 2 and be saved at 100.
+    pub fn whole(&self) -> f32 {
+        self.frames.last().map_or(100.0, |f| f.0)
+    }
+    /// A weight as it is drawn: between nothing and the whole shape. VRChat's tools have Unity hold them there ("Clamp BlendShapes"), whatever
+    /// the scene says: what is saved far beyond it is whole, and not a body many times too large.
+    pub fn held(&self, weight: f32) -> f32 {
+        if self.whole() > 0.0 { weight.clamp(0.0, self.whole()) } else { weight }
+    }
+}
+
 pub struct ModelMesh {
     pub name: String,
     pub positions: Vec<[f32; 3]>,
@@ -537,7 +549,9 @@ fn material_of(m: &ufbx::Material) -> ModelMaterial {
     let c = &m.fbx.diffuse_color;
     let f = if m.fbx.diffuse_factor.has_value { m.fbx.diffuse_factor.value_vec4.x as f32 } else { 1.0 };
     let base = if c.has_value { [c.value_vec4.x as f32 * f, c.value_vec4.y as f32 * f, c.value_vec4.z as f32 * f] } else { [1.0; 3] };
-    let alpha = if m.fbx.transparency_factor.has_value { 1.0 - m.fbx.transparency_factor.value_vec4.x as f32 } else { 1.0 };
+    // (Many programs write a whole 1 for what is not see-through at all: Unity takes it so.)
+    let through = m.fbx.transparency_factor.value_vec4.x as f32;
+    let alpha = if m.fbx.transparency_factor.has_value && through < 0.9999 { 1.0 - through } else { 1.0 };
     let texture = [&m.fbx.diffuse_color, &m.pbr.base_color].iter().find_map(|map| map.texture.as_ref()).map(|t| {
         let name = if !t.relative_filename.is_empty() { t.relative_filename.to_string() } else { t.filename.to_string() };
         name.rsplit(['/', '\\']).next().unwrap_or(&name).to_string()

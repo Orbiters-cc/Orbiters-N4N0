@@ -162,6 +162,8 @@ pub mod prop {
     pub const DISPLAY_FREQUENCY: i32 = 2002;
     pub const SERIAL_NUMBER: i32 = 1002;
     pub const MANUFACTURER_NAME: i32 = 1005;
+    /// The driver that really serves the device: Virtual Desktop's headset gives "oculus" as [`TRACKING_SYSTEM_NAME`].
+    pub const ACTUAL_TRACKING_SYSTEM_NAME: i32 = 1054;
     pub const CONTROLLER_ROLE_HINT: i32 = 3007;
     pub const CONTROLLER_TYPE: i32 = 7000;
 }

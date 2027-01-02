@@ -408,7 +408,9 @@ fn all_tools_offers_only_what_can_work_here() {
             let scrolls = matches!(a.look, Look::Capture(_));
             assert!(a.rect.left() >= 0.0 && a.rect.right() <= 1024.0 && a.rect.top() >= 0.0 && (scrolls || a.rect.bottom() <= 576.0), "{:?}", a.rect);
             for b in &list[i + 1..] {
-                assert!(!a.rect.intersects(b.rect), "{:?} {:?}", a.look, b.look);
+                // Share lies on its own picture's tile (batch 1332).
+                let its_share = matches!((a.look, b.look), (Look::Capture(n), Look::TileAct(m, TileAct::Share)) if n == m) && a.rect.contains_rect(b.rect);
+                assert!(its_share || !a.rect.intersects(b.rect), "{:?} {:?}", a.look, b.look);
             }
         }
     }
@@ -641,7 +643,7 @@ fn one_tab_row_on_every_page() {
             }
         });
     }
-    // Free space opens from the floating chip above the page: no tab in the head row is lit.
+    // Free space opens from its widget on All tools, where somebody put it: no tab in the head row is lit.
     let free_space = Facts { sheet: Some(Sheet::FreeSpace), sheet_title: free_space_sheet::TITLE.into(), ..facts() };
     assert!(HEAD_TOOLS.iter().all(|t| !tab_lit(&free_space, t.0)), "no tab lit while Free space is open");
     // A page reached from All tools lights All tools, and its tab there goes to All tools rather than closing the page; the tool's own tab closes its page.
@@ -785,21 +787,22 @@ fn all_tools_shows_what_matters_most_largest() {
 /// Batch 1201 B (Enzo: "when hovering a 3D picture thumbnail, show buttons 'Around me', 'small view', 'Share to ..' and when it's showing,
 /// 'Hide'. Also, when one is showing make it obvious which one it is by showing it selected"): in a headset, the tile a laser is on gets
 /// its buttons over it, whole inside it and in view, each pressed before the tile under it; Hide only on the one showing, which is lit
-/// as the one whatever its path's slashes; none on a screen, on a recording with no 3D, on a picture, or on a tile of several captures.
+/// as the one whatever its path's slashes. Share is there before that and stays where it is ([`every_tile_has_its_share_pointed_at_or_not`]).
 #[test]
 fn a_3d_picture_s_tile_gets_its_buttons_under_the_laser_and_the_one_showing_is_lit() {
     let base = Facts { sheet: Some(Sheet::Pictures), desktop: false, ..facts() };
     let tile_rect = |f: &Facts, n: usize| sheet_items(Sheet::Pictures, f).into_iter().find(|i| i.action == Action::Capture(n)).unwrap().rect;
     let acts_on = |f: &Facts, n: usize| sheet_items(Sheet::Pictures, f).into_iter().filter_map(|i| match i.action { Action::Tile(m, act) if m == n => Some((act, i.rect)), _ => None }).collect::<Vec<_>>();
-    // Nothing pointed: no buttons.
-    assert!(acts_on(&base, 0).is_empty());
+    // Nothing pointed: Share alone.
+    assert_eq!(acts_on(&base, 0).iter().map(|a| a.0).collect::<Vec<_>>(), [TileAct::Share]);
     // The laser on tile 1, found from where it is on the page.
     let tile = tile_rect(&base, 1);
     assert_eq!(gallery_tile_at(&base, tile.center()), Some(1));
     assert_eq!(gallery_tile_at(&base, pos2(tile.center().x, GALLERY_TOP - 4.0)), None, "the toolbar is not a tile");
     let pointed = Facts { gallery_pointed: Some(1), ..base.clone() };
     let acts = acts_on(&pointed, 1);
-    assert_eq!(acts.iter().map(|a| a.0).collect::<Vec<_>>(), [TileAct::Around, TileAct::Small, TileAct::Share]);
+    assert_eq!(acts.iter().map(|a| a.0).collect::<Vec<_>>(), [TileAct::Share, TileAct::Around, TileAct::Small]);
+    assert_eq!(acts[0].1, acts_on(&base, 1)[0].1, "Share stays where it was");
     let items = sheet_items(Sheet::Pictures, &pointed);
     for (act, rect) in &acts {
         assert!(tile.contains_rect(*rect) && rect.top() >= GALLERY_TOP, "{act:?} {rect:?} in {tile:?}");
@@ -808,7 +811,7 @@ fn a_3d_picture_s_tile_gets_its_buttons_under_the_laser_and_the_one_showing_is_l
         assert!(caption(Action::Tile(1, *act), &pointed).is_some_and(|c| c.0.contains("World 1")));
     }
     // Its words stay clear of the buttons.
-    assert!(acts.iter().all(|(_, r)| r.bottom() <= tile.bottom() - 52.0));
+    assert!(acts.iter().skip(1).all(|(_, r)| r.bottom() <= acts[0].1.top()));
     // Showing (its folder written the other way): lit, and Hide on it.
     assert!(!tile_showing(&pointed, 1));
     let showing = Facts { view_dir: Some(PathBuf::from("s1")), view_small: true, view_showing: true, ..pointed.clone() };
@@ -816,21 +819,24 @@ fn a_3d_picture_s_tile_gets_its_buttons_under_the_laser_and_the_one_showing_is_l
     assert_eq!(acts_on(&showing, 1).last().map(|a| a.0), Some(TileAct::Hide));
     let deep = Facts { recent: [Recent { dir: PathBuf::from("C:/Sessions/s1"), ..Default::default() }].into_iter().collect(), gallery_pointed: Some(0), view_dir: Some(PathBuf::from("C:\\Sessions\\s1")), ..base.clone() };
     assert!(tile_showing(&deep, 0), "the same folder with the other slashes");
-    // On a screen, none (a capture turns on the sheet there).
-    assert!(acts_on(&Facts { desktop: true, ..pointed.clone() }, 1).is_empty());
-    // Not a 3D picture, or several of one place: none.
+    // On a screen Share alone (a capture turns on the sheet there).
+    assert_eq!(acts_on(&Facts { desktop: true, ..pointed.clone() }, 1), [acts[0]]);
     let one_of = |kind| Facts { recent: [Recent { dir: PathBuf::from("x"), kind, ..Default::default() }].into_iter().collect(), gallery_pointed: Some(0), ..base.clone() };
-    assert!(acts_on(&one_of(RecentKind::Picture), 0).is_empty());
+    for desktop in [false, true] {
+        let on = |kind| acts_on(&Facts { desktop, ..one_of(kind) }, 0).into_iter().map(|a| a.0).collect::<Vec<_>>();
+        assert_eq!(on(RecentKind::Picture), [TileAct::Share]);
+        assert!(on(RecentKind::Video).is_empty());
+        let said = |kind| caption(Action::Tile(0, TileAct::Share), &Facts { desktop, ..one_of(kind) }).unwrap().1;
+        assert!(said(RecentKind::Picture) != said(RecentKind::Capture) && said(RecentKind::NoView).contains("once its 3D is made"));
+    }
     // A recording with no 3D yet: what makes it, now or once they leave VR, and what stops it once it is asked for (batch 1235).
     let recording = one_of(RecentKind::NoView);
     let make = |f: &Facts| acts_on(f, 0).into_iter().map(|a| a.0).collect::<Vec<_>>();
-    assert_eq!(make(&recording), [TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr)]);
-    assert_eq!(make(&Facts { recent_making: vec![(0, Some(0.42))], ..recording.clone() }), [TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr), TileAct::Make(Make::Stop)]);
-    assert!(make(&Facts { desktop: true, ..recording.clone() }).is_empty(), "on a screen the window makes it");
+    assert_eq!(make(&recording), [TileAct::Share, TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr)]);
+    assert_eq!(make(&Facts { recent_making: vec![(0, Some(0.42))], ..recording.clone() }), [TileAct::Share, TileAct::Make(Make::Now), TileAct::Make(Make::AfterVr), TileAct::Make(Make::Stop)]);
+    assert_eq!(make(&Facts { desktop: true, ..recording.clone() }), [TileAct::Share], "on a screen the window makes it");
     let costs = |make| caption(Action::Tile(0, TileAct::Make(make)), &recording).unwrap().1;
     assert!(costs(Make::Now).contains("graphics card") && costs(Make::AfterVr).contains("costs your game nothing"));
-    let several = Facts { recent: [Recent { dir: PathBuf::from("x"), count: 3, ..Default::default() }].into_iter().collect(), gallery_pointed: Some(0), ..base.clone() };
-    assert!(acts_on(&several, 0).is_empty());
     // Scrolled so that the tile's top is under the toolbar: only the buttons whole in view.
     let scrolled = Facts { gallery_scroll: tile.top() - GALLERY_TOP + 30.0, ..pointed.clone() };
     assert!(acts_on(&scrolled, 1).iter().all(|(_, r)| r.top() >= GALLERY_TOP));
@@ -838,6 +844,55 @@ fn a_3d_picture_s_tile_gets_its_buttons_under_the_laser_and_the_one_showing_is_l
     let low = Rect::from_min_size(pos2(0.0, 100.0), vec2(300.0, 110.0));
     let rects = tile_act_rects(low, 4);
     assert!(rects.iter().all(|r| low.contains_rect(*r) && r.width() == r.height()));
+}
+
+/// Owner, batch 1332: the gallery's pictures HAVE their Share, on every tile that can go to friends and not only on the one pointed at, in a headset and on a
+/// screen. At least 2 cm each way there (a unit of the page is 0.66 mm at VRChat's menu's own size), its word whole in every language or its sign alone, clear of
+/// the tile's words and of its other buttons, in one place whatever is pointed at, scrolling with its tile.
+#[test]
+fn every_tile_has_its_share_pointed_at_or_not() {
+    let kinds = [RecentKind::Capture, RecentKind::NoView, RecentKind::Picture, RecentKind::Video, RecentKind::Picture, RecentKind::Capture, RecentKind::NoView];
+    let base = Facts { sheet: Some(Sheet::Pictures), recent: kinds.iter().enumerate().map(|(i, kind)| Recent { dir: PathBuf::from(format!("s{i}")), title: format!("World {i}"), kind: *kind, ..Default::default() }).collect(), ..facts() };
+    let shares = |f: &Facts| sheet_items(Sheet::Pictures, f).into_iter().filter_map(|i| if let Action::Tile(n, TileAct::Share) = i.action { Some((n, i.rect)) } else { None }).collect::<Vec<_>>();
+    const UNIT_MM: f32 = 704.0 / 1024.0 * 0.962;
+    let mut with_word = 0;
+    for desktop in [false, true] {
+        for language in orbiters_i18n::Language::ALL {
+            orbiters_i18n::in_language(language, || {
+                let f = Facts { desktop, ..base.clone() };
+                let at_rest = shares(&f);
+                // The seventh tile's is under the page's foot.
+                assert_eq!(at_rest.iter().map(|s| s.0).collect::<Vec<_>>(), [0, 1, 2, 4, 5], "{language:?}");
+                for &(n, share) in &at_rest {
+                    let tile = tiles_on_page(&f).find(|t| t.0 == n).unwrap().1;
+                    assert!(tile.contains_rect(share) && share.width().min(share.height()) * UNIT_MM >= 20.0, "{language:?}: {share:?} in {tile:?}");
+                    let word = measure(tr("Share"), &look::font(15.0, weight::BOLD));
+                    assert!((share.width() - share.height()).abs() < 1.0 || share.width() >= word + 26.0 + 20.0, "{language:?}: the word is {word}, its button {}", share.width());
+                    assert!(share.left() - tile.left() >= tile.width() / 2.0, "{language:?}: room for the world's name");
+                    let items = sheet_items(Sheet::Pictures, &f);
+                    assert_eq!(hit(&items, share.center()).map(|i| items[i].action), Some(Action::Tile(n, TileAct::Share)));
+                    with_word += usize::from(share.width() > share.height() + 1.0);
+                    // Pointed at, with everything that can come on it: Share where it was, and nothing on it.
+                    let pointed = Facts { gallery_pointed: Some(n), view_dir: Some(PathBuf::from(format!("s{n}"))), make_away: Some((9, "Studio PC".into())), recent_making: vec![(n, Some(0.4))], ..f.clone() };
+                    assert_eq!(shares(&pointed), at_rest, "{language:?}");
+                    for item in sheet_items(Sheet::Pictures, &pointed) {
+                        let other = matches!(item.action, Action::Tile(_, act) if act != TileAct::Share);
+                        assert!(!other || (tile.contains_rect(item.rect) && !item.rect.intersects(share)), "{language:?}: {:?} on Share", item.action);
+                    }
+                }
+            });
+        }
+    }
+    assert!(with_word > 0, "the word itself where it is short");
+    // Half under the page's foot or under the toolbar, the part in view is pressed: it comes and goes with its tile.
+    let tile = gallery_rects(&base).0[6];
+    let foot = Facts { gallery_scroll: GALLERY_TOP + tile.bottom() - 10.0 - 22.0 - 576.0, ..base.clone() };
+    assert!(shares(&foot).iter().any(|(n, r)| *n == 6 && (r.height() - 22.0).abs() < 0.5 && r.bottom() == 576.0), "{:?}", shares(&foot));
+    let top = Facts { gallery_scroll: gallery_rects(&base).0[0].bottom() - 10.0 - 22.0, ..base.clone() };
+    assert!(shares(&top).iter().any(|(n, r)| *n == 0 && (r.height() - 22.0).abs() < 0.5 && r.top() == GALLERY_TOP), "{:?}", shares(&top));
+    // A drag that starts on it scrolls, as on its tile; while one is picked to be sent from Social, a press picks it.
+    assert!(scrolls_with_a_drag(Sheet::Pictures, &Look::TileAct(0, TileAct::Share)));
+    assert!(shares(&Facts { social_picking: true, ..base }).is_empty());
 }
 
 #[test]
@@ -1633,7 +1688,7 @@ fn the_status_and_usage_pills_float_over_every_page_and_leave_its_head_to_what_i
                     let at = |what: &str| format!("{look:?} {} desktop {desktop} {pointed:?} {what}", language.tag());
                     let vr = Facts { desktop, sheet: Some(Sheet::All), sheet_title: "All tools".into(), pointed: Some(pointed), corner: Corner { cpu_percent: cpu, gpu_percent: cpu.map(|c| c * 2.0), ..Default::default() }, ..facts() };
                     let head_items = items(Zone::SheetBack, size, &vr);
-                    if head_items.iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill | Look::FreeSpacePill { .. })) {
+                    if head_items.iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill)) {
                         failures.push(at("a pill is still in the head"));
                     }
                     // Floating: over the top edge, ending at the close's right, its pills whole and apart inside it.
@@ -1648,17 +1703,9 @@ fn the_status_and_usage_pills_float_over_every_page_and_leave_its_head_to_what_i
                     let pills = corner_float_items(&vr, place.width(), place.height());
                     let whole = Rect::from_min_size(pos2(0.0, 0.0), place.size());
                     // (Status and the bug, always.)
-                    let expected = 2 + usize::from(cpu.is_some()) + usize::from(crate::controller::vrchat_cache::HERE);
+                    let expected = 2 + usize::from(cpu.is_some());
                     if pills.len() != expected || pills.iter().any(|p| !whole.expand(0.01).contains_rect(p.rect)) || pills.windows(2).any(|w| w[0].rect.intersects(w[1].rect)) {
                         failures.push(at(&format!("its pills {:?} in {whole:?}", pills.iter().map(|p| p.rect).collect::<Vec<_>>())));
-                    }
-                    if crate::controller::vrchat_cache::HERE {
-                        let status = pills.iter().find(|p| p.look == Look::ServicePill);
-                        let free = pills.iter().find(|p| matches!(p.look, Look::FreeSpacePill { .. }));
-                        match (status, free) {
-                            (Some(s), Some(f)) if (s.rect.left() - f.rect.right() - CORNER_GAP).abs() <= 0.05 => {}
-                            pair => failures.push(at(&format!("Free space chip not immediately left of status chip: {pair:?}"))),
-                        }
                     }
                     // The pointed tile's words lie before every button left in the head (Quit everything, the way to VRChat's menus, close). On a screen
                     // they are said in the band under the tabs.
@@ -1697,7 +1744,7 @@ fn the_status_and_usage_pills_float_over_every_page_and_leave_its_head_to_what_i
                             Some(place) if place.bottom() <= -CORNER_LIFT + 0.01 && (place.right() - close.right()).abs() < 0.01 && place.left() >= 0.0 => {}
                             place => failures.push(format!("{look:?} {} desktop {desktop} {sheet:?}: floats at {place:?}", language.tag())),
                         }
-                        if items(Zone::SheetBack, vec2(width, 445.5), &other).iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill | Look::FreeSpacePill { .. })) {
+                        if items(Zone::SheetBack, vec2(width, 445.5), &other).iter().any(|i| matches!(i.look, Look::ServicePill | Look::MemoryPill)) {
                             failures.push(format!("{look:?} {} desktop {desktop} {sheet:?}: a pill in the head", language.tag()));
                         }
                     }
@@ -2044,7 +2091,7 @@ fn the_talk_line_is_one_whole_sentence_in_every_language() {
 }
 
 /// Batch 1222: a capture open on a screen's sheet is looked at, shared and opened in the window from there, each control in its own place; one whose 3D is being made
-/// shows how far that is, with nothing to turn or to share yet; and a headset, where captures stand around the person, has none of it.
+/// shows how far that is, with nothing to turn yet, and is shared once it is made (batch 1332). A photo opened has Share too, in a headset and on a screen.
 #[test]
 fn a_capture_on_a_screen_s_sheet_has_its_steps_and_one_being_made_says_so() {
     let tile = |kind| Recent { title: "Palm Bay".into(), kind, ..Default::default() };
@@ -2068,17 +2115,23 @@ fn a_capture_on_a_screen_s_sheet_has_its_steps_and_one_being_made_says_so() {
 
     let being_made = Facts { recent_making: vec![(0, Some(0.42))], ..facts(RecentKind::NoView, true) };
     let items = sheet_items(Sheet::Pictures, &being_made);
-    assert!(!items.iter().any(|i| matches!(i.action, Action::ShareOpened | Action::FullView)), "nothing to share or to turn yet");
-    assert!(items.iter().any(|i| i.action == Action::SeeInApp));
-    assert_eq!(items.iter().find(|i| i.action == Action::SeeInApp).unwrap().rect.right(), buttons.iter().find(|i| i.action == Action::ShareOpened).unwrap().rect.right(), "alone, it is at the end of the row");
+    assert!(!items.iter().any(|i| i.action == Action::FullView), "nothing to turn yet");
+    assert!(items.iter().any(|i| i.action == Action::SeeInApp) && items.iter().any(|i| i.action == Action::ShareOpened));
     assert_ne!(sheet_how(&being_made), sheet_how(&made), "nothing to drag yet");
     let gallery = Facts { opened: None, ..being_made.clone() };
     let says = |facts: &Facts| caption(Action::Capture(0), facts).expect("its caption").1;
     assert_ne!(says(&gallery), says(&Facts { recent_making: Vec::new(), ..gallery.clone() }), "a press opens it, and it says so");
     assert_ne!(says(&Facts { desktop: false, ..gallery.clone() }), says(&Facts { desktop: false, recent_making: Vec::new(), ..gallery }), "in a headset its own buttons are for the making: when, or stop");
 
-    let headset = facts(RecentKind::Capture, false);
-    assert!(!sheet_items(Sheet::Pictures, &headset).iter().any(|i| matches!(i.action, Action::ShareOpened | Action::SeeInApp | Action::FullView)));
+    for desktop in [false, true] {
+        let photo = facts(RecentKind::Picture, desktop);
+        let items = sheet_items(Sheet::Pictures, &photo);
+        let share = items.iter().find(|i| i.action == Action::ShareOpened).expect("a photo's Share");
+        assert!(page.contains_rect(share.rect) && share.rect.height() >= 44.0);
+        assert_eq!(hit(&items, share.rect.center()).map(|i| items[i].action), Some(Action::ShareOpened));
+        assert!(items.iter().filter(|i| !matches!(i.look, Look::BigPicture(_) | Look::ShareOpened)).all(|i| !i.rect.intersects(share.rect)));
+        assert!(!items.iter().any(|i| matches!(i.action, Action::SeeInApp | Action::FullView)));
+    }
 }
 
 /// The page leaves the 3D view's place clear when that is drawn straight to the screen, and only then: what is painted there would hide it.

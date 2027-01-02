@@ -13,6 +13,7 @@
 //! - where the menus are on the hand, and how large, can only be measured in a headset: [`Tune`] holds it, set by grabbing the parts and laying them on VRChat's menu ([`Tune::align`]).
 
 use super::super::actions::Actions;
+use super::super::fingers;
 use super::super::floating::laser::{self, Lasers};
 use super::super::floating::space::{self, Quad, V3};
 use super::super::Presenter;
@@ -47,6 +48,7 @@ pub const IDLE_LOOK_EVERY: Duration = Duration::from_secs(10);
 mod camera_pick;
 use camera_pick::camera_aim;
 mod chip_squeeze;
+mod ends;
 mod flight_path;
 mod ghost;
 pub(crate) mod hand_controls;
@@ -131,6 +133,13 @@ pub struct Cx<'a, 'o> {
     /// The vsync before this turn, from the loop's one reading of SteamVR's time since vsync (VRChat's frame clock dates the
     /// compositor's records by it without asking again).
     pub vsync: Option<Instant>,
+}
+
+/// What a finger is at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Touched {
+    Part(Zone),
+    Keys,
 }
 
 /// What a turn asks of the overlay's loop.
@@ -248,8 +257,17 @@ pub struct OrbitVr {
     tools_drag: super::tools_drag::ToolsDrag,
     tools_grip: [bool; 2],
     grip_was: [bool; 2],
+    /// Each hand's finger at our parts ([`OrbitVr::fingers_turn`]), where its tip was last read, and whether its touch was felt already.
+    fingers: [fingers::Finger<Touched>; 2],
+    index_tips: [Option<V3>; 2],
+    touched: [bool; 2],
+    #[cfg(test)]
+    faces_for_tests: Vec<fingers::Face<Touched>>,
     /// The standalone menu (batch 1202 round 3): asked by the wrist's N4N0 button, fixed in the play space ([`super::standalone`]).
     standalone: super::standalone::Standalone,
+    /// What its ends show a hand that comes near, and its size as the settings last had it and as they were last told.
+    ends: ends::Ends,
+    stand_size: [Option<f32>; 2],
     standalone_ask: Option<super::standalone::Ask>,
     /// When that was asked: what cannot show for longer than [`ASK_WAITS`] is forgotten.
     standalone_asked: Instant,
@@ -257,6 +275,9 @@ pub struct OrbitVr {
     on_page: Option<super::super::worlds::PaneAsk>,
     /// The page where one chooses which menus N4N0 is round goes on in the menu asked for by itself: the one it was opened from was just turned off.
     keeps_page: bool,
+    /// The person's room this turn, and where it was the turn before (`overlay::room`).
+    stands_in: crate::overlay::room::Room,
+    stood_in: Option<Matrix34>,
     /// VRChat is being started from one of our menus: they close at the next turn ([`Self::make_room`]).
     room: bool,
     /// What stands there is the page of a code pressed in the view, alone, not the menu ([`Panels::page_from_view`]).
@@ -602,13 +623,22 @@ impl OrbitVr {
             tools_drag: Default::default(),
             tools_grip: [false; 2],
             grip_was: [false; 2],
-            standalone: Default::default(),
+            fingers: Default::default(),
+            index_tips: [None; 2],
+            touched: [false; 2],
+            #[cfg(test)]
+            faces_for_tests: Vec::new(),
+            standalone: super::standalone::Standalone::resizable(1.0),
+            ends: Default::default(),
+            stand_size: [None; 2],
             standalone_ask: None,
             standalone_asked: Instant::now(),
             on_page: None,
             keeps_page: false,
             room: false,
             web_stand: false,
+            stands_in: Default::default(),
+            stood_in: None,
             stuck: Stuck::start(),
             lasers: Lasers::new(overlay, &format!("{key}.orbit"))?,
             handles: HashMap::new(),
@@ -788,6 +818,7 @@ impl OrbitVr {
     pub fn destroy(&mut self, overlay: &vr::Overlay) {
         self.space_card.destroy(overlay);
         self.keyboard.destroy(overlay);
+        self.ends.destroy(overlay, None);
         self.closing.destroy(overlay);
         for handle in self.handles.values() {
             let _ = overlay.destroy(*handle);
@@ -861,6 +892,16 @@ impl OrbitVr {
         super::super::vr_log::line(&format!("headset worn={worn}, menu={:?}, main={}", self.buttons.open(), self.buttons.main_menu())); // i18n: not shown (headset diagnostics)
         if !worn { self.standalone.close(); }
         self.buttons.headset_change(worn, &mut self.qm_check, Instant::now());
+    }
+
+    /// Whether that hand's finger is at one of these parts: it is at nothing else then.
+    pub(in crate::overlay) fn finger_here(&self, hand: usize) -> bool {
+        self.fingers[hand].at().is_some()
+    }
+
+    /// Where the person's room is from this turn on.
+    pub fn room_is(&mut self, room: crate::overlay::room::Room) {
+        self.stands_in = room;
     }
 
     /// The wrist's N4N0 button, N4N0's menu button or the service's request: the standalone menu toggles or opens at the next turn.
@@ -1646,6 +1687,24 @@ impl OrbitVr {
         // behind. While it is up, VRChat's own menus do not move it and nothing is laid around them as well.
         let page_stands = self.web_stands(camera_plane.is_some());
         self.standalone_carrier = None;
+        // Fast walk, a drag or a turn of the play space carried the person's room since the last turn: what stands in it goes with them.
+        use crate::overlay::room;
+        let room = self.stands_in.standing(cx.prediction);
+        let by = room::carried(&mut self.stood_in, room);
+        if let Some(by) = by.as_ref() {
+            self.keyboard.typed.carry(by);
+            if let Some(plane) = self.takeover_plane.as_mut() {
+                plane.frame = space::compose(by, &plane.frame);
+            }
+        }
+        // (What stands in the room is told where the game's frame has it, or on the headset while the driver walks them: `overlay::room`.)
+        let on_room = room::On::of(&self.stands_in, self.stands_in.head(cx.steamvr, cx.prediction));
+        self.closing.stand(cx.overlay, by.as_ref(), on_room);
+        self.lasers.dots_on(on_room);
+        if let Some(room) = room.as_ref() {
+            self.standalone.in_room(room);
+        }
+        self.keep_stand_size(&cx);
         if self.standalone_ask.is_some() || self.standalone.is_open() || page_stands {
             let mut eyes = [Pose::default(); MAX_DEVICES];
             cx.steamvr.predicted_poses(Universe::Standing, cx.prediction, &mut eyes);
@@ -1669,11 +1728,12 @@ impl OrbitVr {
                 }
                 // Held by a hand (batch 1202 round 4): where the controller carries it this frame, as predicted for the same moment as the head, nothing smoothed.
                 let on = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|role| cx.steamvr.controller_index(role).filter(|&d| (d as usize) < MAX_DEVICES && eyes[d as usize].pose_is_valid).map(|d| (d, eyes[d as usize].device_to_absolute)));
-                if self.standalone.carry(on.map(|c| c.map(|(_, pose)| pose)), &head) {
+                let hands = on.map(|c| c.map(|(_, pose)| pose));
+                if self.standalone.carry_in(hands, &head, dt) {
                     // Told on that controller: SteamVR moves it with the hand at the headset's own rate, where a place in the room is seen a third as often (batch 1237).
-                    self.standalone_carrier = self.standalone.held().and_then(|hand| on[hand]);
+                    self.standalone_carrier = self.standalone.carrier(hands).and_then(|hand| on[hand]);
                 }
-                if self.standalone.follow(&head) {
+                if self.standalone.follow_in(&head, Some(dt).filter(|_| !cx.snap.settings.reduce_motion)) {
                     super::super::vr_log::line("standalone menu: placed again in front (far, or behind)"); // i18n: not shown (a log's line)
                 }
             }
@@ -1752,7 +1812,7 @@ impl OrbitVr {
         // Whether the panels are held or placed is decided here, for their plane and for the keyboard of what is typed on them.
         let held = on_a_hand(menu, standalone);
         let plane = match (menu, open) {
-            _ if standalone => self.standalone.frame().map(|frame| Plane { frame, unit: super::standalone::UNIT_M * settings.vr_size }),
+            _ if standalone => self.standalone.frame().map(|frame| Plane { frame, unit: super::standalone::UNIT_M * settings.vr_size * self.standalone.size() }),
             (Some(Around::Wheel), Open::Wheel(hand)) => self.wheel_carrier(hand, &devices).map(|d| self.wheel_plane(&poses[d as usize].device_to_absolute, hand, menu_size)),
             // Where the camera is: camera-core's Follow settles a jump itself, every step checked clear of the camera's picture (Enzo, F19).
             (Some(Around::Camera), _) => camera_plane,
@@ -2158,11 +2218,14 @@ impl OrbitVr {
         // Dragged, they ride the hand that drags them: SteamVR moves them with it at every one of its frames.
         let dragged_by = self.tools_drag.grabbed().and_then(|(h, _)| devices[h]).map(|d| (d, poses[d as usize].device_to_absolute));
         let menu_on = self.standalone_carrier.filter(|_| standalone);
+        // While something carries the person, what stands in their room is told where the game's frame has it, or on the headset.
+        let with_them = on_room.carries();
+        let stands = |zone: Zone| hand_now.is_none() || from_wheel && matches!(zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
         let (leaving, going_on) = (&self.leaving, self.going_on);
         self.sent.carry(&turn_zones, |zone| match dragged_by.filter(|_| Zone::CAMERA.contains(&zone) && !on_the_picture(zone) && (!on_hand_plane || on_the_hand(zone))) {
             Some(by) => Some(by),
             None if leaving.contains(&zone) => going_on,
-            None if !Zone::CAMERA.contains(&zone) => menu_on.or(hand_carries),
+            None if !Zone::CAMERA.contains(&zone) => menu_on.or(hand_carries).or(with_them.filter(|_| stands(zone))),
             None => carrier.filter(|_| Zone::CAMERA.contains(&zone) && !(on_hand_plane && on_the_hand(zone))),
         });
         if camera_now.is_none() { self.camera_flights.clear(); }
@@ -2186,6 +2249,9 @@ impl OrbitVr {
             } else { seen_at(q.0, place, available && self.sent.accepts_input(p.zone)) };
             (seen, q.1)
         }).collect();
+        // A finger at a part stands in for that hand's laser, its touch for the trigger (`overlay::fingers`).
+        let touches = self.fingers_turn(&cx, &where_seen, open, standalone, lasers);
+        let lasers: [Option<Matrix34>; 2] = std::array::from_fn(|h| touches[h].map(|t| t.ray).or(lasers[h]));
         // VRChat's camera panel, while our tools stand around it: a laser by its X is VRChat's alone (`camera_reckon::by_the_close`).
         let camera_panel = picture_plane;
         let viewer = poses[0].pose_is_valid.then(|| space::position(&poses[0].device_to_absolute));
@@ -2298,6 +2364,7 @@ impl OrbitVr {
         self.cluster_held = std::array::from_fn(|i| cluster_now[i].filter(|_| hits[i].is_some()));
         let active_block = cx.actions.blocked_active();
         let mut triggers = cx.actions.orbit_triggers(cx.steamvr, trigger_read_from(cx.input_read, active_block, self.block.blocked()));
+        (0..2).for_each(|h| triggers[h] |= touches[h].is_some_and(|t| t.down));
         let on = hits.map(|h| h.is_some());
         let near_camera: [bool; 2] = std::array::from_fn(|h| {
             (hits[h].is_some_and(|(i, _, _)| Zone::CAMERA.contains(&where_seen[i].1.zone)) && !self.web_stand) || cluster_was[h].is_some() || waiting_for_squeeze[h]
@@ -2310,7 +2377,9 @@ impl OrbitVr {
         } else {
             told_overrides
         });
-        let samples = |ok: bool, actions: &Actions| if ok { actions.camera_trigger_samples(cx.steamvr) } else { [None; 2] };
+        // (A finger's touch is no trigger's: what the trigger says ends nothing of it.)
+        let untouched = |read: [Option<super::block::TriggerSample>; 2]| std::array::from_fn(|h| read[h].filter(|_| touches[h].is_none()));
+        let samples = |ok: bool, actions: &Actions| if ok { untouched(actions.camera_trigger_samples(cx.steamvr)) } else { [None; 2] };
         let routed = route_pointer(
             PointerState { camera_triggers: &mut self.camera_triggers, block: &mut self.block, panel_press: &mut self.panel_press, active: self.active, trigger_was: self.trigger_was },
             on, on_keys, near_camera, &mut triggers,
@@ -2318,7 +2387,7 @@ impl OrbitVr {
                 let fresh = overrides() && laser_ages[h].is_some_and(|(_, age)| age.is_zero() || age + laser_sampled.elapsed() <= LASER_HOLD);
                 (on[h] && fresh, waiting_for_squeeze[h] && fresh)
             },
-            active_block, trigger_samples,
+            active_block, untouched(trigger_samples),
             |wanted| {
                 cx.actions.set_block(wanted);
                 let ok = cx.input_read && cx.actions.update(cx.steamvr);
@@ -2369,7 +2438,15 @@ impl OrbitVr {
         let grip_taken_before = self.grip_block.blocked();
         // The camera's "Grab to drag" takes the grip by the same rules.
         let on_drag: [bool; 2] = std::array::from_fn(|i| self.cluster_held[i].is_some_and(|(_, action)| action == super::Action::CameraDrag) || self.tools_drag.grabbed() == Some((i, true)));
-        let grip_hands: [HandNow; 2] = std::array::from_fn(|i| HandNow { on_panel: on_drag[i] || standalone && (hits[i].is_some() || self.standalone.held() == Some(i)), trigger: grips[i] });
+        // A hand at one of the menu's ends takes it there, wherever its laser goes ([`ends`]).
+        let ends_at = self.standalone.frame().filter(|_| standalone).and_then(|frame| {
+            let parts = quads.iter().zip(self.panels.all()).filter(|(_, p)| p.shown && !Zone::CAMERA.contains(&p.zone)).map(|((quad, _), _)| *quad);
+            let lies = ends::lies(&frame, parts)?;
+            let hands = std::array::from_fn(|i| devices[i].map(|d| space::position(&poses[d as usize].device_to_absolute)));
+            Some((lies, ends::near(hands, &lies)))
+        });
+        let at_end = ends_at.map_or([false; 2], |(_, (_, takes))| takes);
+        let grip_hands: [HandNow; 2] = std::array::from_fn(|i| HandNow { on_panel: on_drag[i] || standalone && (at_end[i] || hits[i].is_some() || self.standalone.held() == Some(i)), trigger: grips[i] });
         let grip_taken = self.grip_block.step(grip_hands, standalone || camera_now.is_some());
         cx.actions.set_grip_block(grip_taken);
         self.tools_grip = std::array::from_fn(|i| grip_taken[i] && on_drag[i]);
@@ -2384,7 +2461,7 @@ impl OrbitVr {
             }
         }
         if standalone {
-            let took: [bool; 2] = std::array::from_fn(|i| grips[i] && !self.grip_was[i] && grip_taken_before[i] && hits[i].is_some());
+            let took: [bool; 2] = std::array::from_fn(|i| grips[i] && !self.grip_was[i] && grip_taken_before[i] && (at_end[i] || hits[i].is_some()) && !touches[i].is_some_and(|t| t.down));
             let held_hands: [Option<Matrix34>; 2] = std::array::from_fn(|i| devices[i].map(|d| poses[d as usize].device_to_absolute));
             if let Some(grabbed) = self.standalone.grip(took, grips, held_hands, &head) {
                 super::super::vr_log::line(&format!("standalone menu: {grabbed:?}")); // i18n: not shown (a log's line)
@@ -2422,6 +2499,14 @@ impl OrbitVr {
             (panel, logical)
         });
         self.panels.hover(pointer);
+        for h in (0..2).filter(|&h| touches[h].is_some_and(|t| t.down) && !std::mem::replace(&mut self.touched[h], true)) {
+            let felt = on_keys[h] || self.active == Some(h) && hits[h].is_some() && self.panels.on_something();
+            if felt {
+                cx.actions.pulse(cx.steamvr, h);
+            }
+            super::super::vr_log::line(&format!("finger: {} touches {:?}, {}", if h == 0 { "left" } else { "right" }, touches[h].map(|t| t.key), if felt { "pressed" } else { "nothing there" })); // i18n: not shown (a log's line)
+        }
+        (0..2).filter(|&h| !touches[h].is_some_and(|t| t.down)).for_each(|h| self.touched[h] = false);
         // A laser on the cluster holds its springs; the round button pointed at lifts (the next frame's places, batch 1207).
         let on_cluster = |h: &Option<(usize, [f32; 2], space::Hit)>| h.and_then(|(i, _, _)| where_seen.get(i)).map(|(_, p)| p.zone).filter(|z| z.in_camera_cluster());
         let lifted = self.active.and_then(|h| on_cluster(&hits[h])).filter(|z| !matches!(z, Zone::CameraTimer | Zone::CameraLength));
@@ -2521,6 +2606,7 @@ impl OrbitVr {
                 end,
                 surface,
                 pressed: triggers[hand],
+                finger: touches[hand].map(|t| t.gap),
             });
             self.lasers.update(cx.overlay, cx.presenter, hand, beam);
         }
@@ -2591,7 +2677,15 @@ impl OrbitVr {
         }
         // Pictures, then each overlay where it goes.
         turn.sheet_presented = self.show(&mut cx, &quads, &placing);
-        if self.keyboard.show(cx.overlay, cx.presenter, &mut self.panels.shell_ctx, &self.key, cx.snap, now, dt) {
+        match ends_at.filter(|_| self.standalone.is_open()) {
+            Some((lies, (shows, _))) => {
+                let on = self.standalone_carrier.map_or(on_room, |(device, pose)| room::On::Device(device, pose));
+                let both = self.standalone.in_both();
+                self.ends.turn(cx.overlay, cx.presenter, &self.key, &lies, if both { [1.0; 2] } else { shows }, both, super::panels::look::accent(), on, now, dt);
+            }
+            None => self.ends.destroy(cx.overlay, Some(cx.presenter)),
+        }
+        if self.keyboard.show(cx.overlay, cx.presenter, &mut self.panels.shell_ctx, &self.key, cx.snap, on_room, now, dt) {
             // Every slot of SteamVR's is taken: the parts that are away give theirs, and it asks again.
             self.give_back_hidden(cx.overlay, cx.presenter);
         }
@@ -3194,7 +3288,7 @@ impl OrbitVr {
             menus.push(around(&plane, [218.0, 218.0]));
         }
         menus.extend(self.camera_plane_now.as_ref().map(|camera| around(camera, camera_track::PANEL_SIZE)));
-        let scene = super::keyboard::place::Scene { head: *head, page: &pages, menus: &menus, size: cx.snap.settings.orbit.vr_size };
+        let scene = super::keyboard::place::Scene { head: *head, page: &pages, menus: &menus, size: cx.snap.settings.orbit.vr_size * if standalone { self.standalone.size().clamp(0.85, 1.6) } else { 1.0 } };
         let now = super::keyboard::place::Now { typed_on: false, carried: standalone && self.standalone.held().is_some(), at_once: cx.snap.settings.reduce_motion };
         self.keyboard.typed.turn(field, self.panels.stage.host.menu.layout, Some(&scene), now, gone, dt);
         field.is_some()
@@ -3208,7 +3302,47 @@ impl OrbitVr {
         }
     }
 
-    /// Everything down and the trigger free, at once.
+    /// The size two hands gave the menu that stands in the room, in the settings once they let go; one the settings bring is taken.
+    fn keep_stand_size(&mut self, cx: &Cx<'_, '_>) {
+        let set = cx.snap.settings.orbit.stand_size();
+        let [seen, told] = &mut self.stand_size;
+        if seen.replace(set) != Some(set) {
+            self.standalone.set_size(set);
+            *told = Some(set);
+            return;
+        }
+        let size = self.standalone.size();
+        if !self.standalone.in_both() && told.is_none_or(|told| (told - size).abs() > 0.0005) {
+            *told = Some(size);
+            cx.backend.patch_settings(serde_json::json!({ "orbit": { "vr_stand_size": size } }));
+            super::super::vr_log::line(&format!("standalone menu: {:.0} % of its size, by both hands", size * 100.0)); // i18n: not shown (a log's line)
+        }
+    }
+
+    /// Each hand's finger at this turn: at which of our parts, before or through its face. Not at those on the hand itself, nor at any while a hand moves
+    /// the menu, and VRChat's camera has its own rules.
+    fn fingers_turn(&mut self, cx: &Cx<'_, '_>, seen: &[(Quad, Placed)], open: Open, standalone: bool, lasers: [Option<Matrix34>; 2]) -> [Option<fingers::Touch<Touched>>; 2] {
+        if cx.input_read {
+            self.index_tips = cx.actions.index_tips(cx.steamvr, cx.prediction, lasers);
+        }
+        let moved = standalone && self.standalone.held().is_some();
+        let parts: Vec<_> = seen
+            .iter()
+            .filter(|(quad, part)| !moved && quad.width > 0.0 && !Zone::CAMERA.contains(&part.zone) && sheet_pressable(part.zone, self.sheet_unshown))
+            .map(|(quad, part)| fingers::Face { key: Touched::Part(part.zone), quad: *quad, keys: false })
+            .collect();
+        let keys = self.keyboard.typed.at().filter(|_| !moved && self.keyboard.takes()).map(|quad| fingers::Face { key: Touched::Keys, quad, keys: true });
+        #[cfg(test)]
+        {
+            self.faces_for_tests = parts.iter().copied().chain(keys).collect();
+        }
+        std::array::from_fn(|h| {
+            let own = matches!(open, Open::Wheel(hand) | Open::QuickMenu(hand) if hand == h);
+            let faces: Vec<_> = parts.iter().filter(|_| !own).copied().chain(keys).collect();
+            self.fingers[h].step(self.index_tips[h], lasers[h].map(|tip| space::ray(&tip)), &faces)
+        })
+    }
+
     /// Our own menus: what was pressed on them, what the wheel's thumb and trigger choose, and lining up, which has both hands to itself.
     fn before_turn(&mut self, cx: &mut Cx<'_, '_>, worn: super::before::Worn, reads: &super::super::actions::MenuReads) {
         use super::before::{Shown, Wheel};
@@ -3323,6 +3457,7 @@ impl OrbitVr {
         }
         self.camera_squeezes = Default::default();
         self.keyboard.close(cx.overlay);
+        self.ends.destroy(cx.overlay, Some(cx.presenter));
         self.release_closed_triggers(cx);
         self.let_go_of_the_tools();
         self.tools_grip = [false; 2];
@@ -3347,6 +3482,8 @@ impl OrbitVr {
     }
 }
 
+#[cfg(all(test, windows))]
+mod fingers_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -130,6 +130,12 @@ pub(super) fn binding(profile: &Value) -> Option<(String, String)> {
         if let Some(sources) = set["sources"].as_array_mut() {
             *sources = sources.iter().filter_map(|source| put_on(source, &hands)).collect();
         }
+        // A hand's skeleton and its buzz, where that controller has them.
+        for part in ["skeleton", "haptics"] {
+            if let Some(all) = set.get_mut(part).and_then(Value::as_array_mut) {
+                all.retain(|one| one["path"].as_str().and_then(|p| p.strip_prefix("/user/hand/")?.split_once('/')).is_some_and(|(_, path)| inputs.contains_key(&format!("/{path}"))));
+            }
+        }
         for pose in set.get_mut("poses").and_then(Value::as_array_mut).into_iter().flatten() {
             if let Some(path) = pose["path"].as_str().map(|p| p.replace("/pose/tip", laser)) {
                 pose["path"] = path.into();

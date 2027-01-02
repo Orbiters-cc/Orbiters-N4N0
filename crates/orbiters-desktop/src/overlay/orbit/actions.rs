@@ -41,7 +41,7 @@ impl Panels {
     /// A pointer on a part (`on`: its index in [`Panels::all`], and where in units), or on none.
     pub fn hover(&mut self, on: Option<(usize, Pos2)>) {
         let count = self.list.len();
-        let (sheet, desktop, stale) = (self.facts.sheet, self.facts.desktop, self.stage.stale);
+        let (sheet, stale) = (self.facts.sheet, self.stage.stale);
         // As the page's picture shows it: with its keys or without.
         let no_keys = self.stage.presented_scene.as_ref().and_then(|s| s.hides_keys()).unwrap_or(self.facts.no_page_keys());
         let mut worlds_hover = None;
@@ -51,10 +51,10 @@ impl Panels {
         if sheet == Some(Sheet::Social) {
             self.social_follow_pointer();
         }
-        // The gallery's tile a laser is on, in a headset: its 3D picture's buttons come on it (batch 1201 B).
+        // The gallery's tile pointed at: its other buttons come on it beside Share, which is always there (batches 1201 B and 1332).
         let tile = self
             .sheet_pointer
-            .filter(|_| sheet == Some(Sheet::Pictures) && self.worlds_here && !desktop && self.facts.opened.is_none() && self.facts.gallery_set.is_none() && !stale)
+            .filter(|_| sheet == Some(Sheet::Pictures) && self.facts.opened.is_none() && !self.social_picking && !stale)
             .and_then(|p| panels::gallery_tile_at(&self.facts, p));
         if tile != self.facts.gallery_pointed {
             self.facts.gallery_pointed = tile;
@@ -583,21 +583,14 @@ impl Panels {
         let Some(i) = self.recents.loaded.iter().position(|r| r.session && r.key.file_name() == dir.file_name()) else { return };
         let Some(at) = self.recents.loaded[i].at else {
             // Left out by what the gallery was last asked to show.
-            if self.facts.gallery_filter != panels::GalleryFilter::All || self.recents.set.is_some() {
+            if self.facts.gallery_filter != panels::GalleryFilter::All {
                 self.facts.gallery_filter = panels::GalleryFilter::All;
-                self.facts.gallery_set = None;
-                self.recents.set = None;
                 self.gallery_dirty();
             }
             return;
         };
-        if self.recents.tile(at).is_some_and(|r| r.key == self.recents.loaded[i].key) {
-            self.to_show = None;
-            self.open_tile(at, snap);
-        } else {
-            // One of several of its place, under one tile: that opens first.
-            self.act(Action::Capture(at), snap, &mut Pressed::default());
-        }
+        self.to_show = None;
+        self.open_tile(at, snap);
     }
 
     /// Something pressed on the FPS booster's sheet. The level is a setting like any other, so that the window shows it too;
@@ -802,6 +795,16 @@ impl Panels {
         snap.settings.quick_clean_choice.clone().unwrap_or_else(|| snap.quick_clean.default_choice())
     }
 
+    /// What can be freed is said on the page open now: Free space's own, All tools with its widget on it, or All tools being arranged, where it can be added.
+    pub(super) fn free_space_shows(&self, snap: &Snapshot) -> bool {
+        crate::controller::vrchat_cache::HERE
+            && match self.facts.sheet {
+                Some(Sheet::FreeSpace | Sheet::Arrange) => true,
+                Some(Sheet::All) => panels::all_tools::kept_has(&snap.settings.home.tools, "free-space"),
+                _ => false,
+            }
+    }
+
     pub(super) fn refresh_free_space_bytes(&mut self, snap: &Snapshot) {
         let now_day_secs = (time::OffsetDateTime::now_utc().unix_timestamp() / 86_400) * 86_400;
         let choice = self.free_space_choice_now(snap);
@@ -814,14 +817,9 @@ impl Panels {
         };
         self.free_space_clean_key = Some(free_space_key(&snap.quick_clean, kept));
         self.free_space_choice_seen = Some(snap.settings.quick_clean_choice.clone());
-        let prev_text = panels::free_space_chip_words(self.free_space_bytes);
-        let next_text = panels::free_space_chip_words(bytes);
-        self.free_space_bytes = bytes;
-        self.facts.free_space_bytes = bytes;
-        if prev_text != next_text {
-            for panel in self.list.iter_mut().filter(|p| p.zone == Zone::SheetCorner) {
-                panel.dirty = true;
-            }
+        // (As it is said: what changes no word of it paints nothing again. The page is, as its facts change.)
+        if panels::free_space_words(self.free_space_bytes) != panels::free_space_words(bytes) {
+            self.free_space_bytes = bytes;
         }
     }
 
@@ -1100,7 +1098,7 @@ impl Panels {
             }
             // Picking a picture for Social's message: the picture pressed goes on the message, and Social comes back.
             // Uses the same shared `invite_picture::can_send_item` rule that filtered the picker before showing.
-            Action::Capture(n) if self.social_picking && self.recents.set.is_none() => {
+            Action::Capture(n) if self.social_picking => {
                 let rule = self.social_pick_rule(snap);
                 self.social_picking = false;
                 let picked = self.recents.tile(n).and_then(|recent| {
@@ -1142,19 +1140,6 @@ impl Panels {
                 self.navigated = true;
             }
             Action::Capture(n) => {
-                // A tile standing for several captures of one place opens to them; Back shows the whole gallery again.
-                if self.recents.set.is_none() && self.facts.recent.get(n).is_some_and(|t| t.count > 1) {
-                    if let Some(title) = self.recents.tile(n).map(|recent| recent.title.clone()) {
-                        self.facts.gallery_set = Some(shown_title(&title));
-                        self.recents.set_members = self.recents.loaded.iter().filter(|l| l.at == Some(n)).map(|l| l.key.clone()).collect();
-                        self.recents.set = Some(title);
-                        self.facts.gallery_scroll = 0.0;
-                        self.gallery_to = 0.0;
-                        self.throw = 0.0;
-                        self.gallery_dirty();
-                    }
-                    return;
-                }
                 let Some(recent) = self.recents.tile(n) else { return };
                 match recent.kind() {
                     panels::RecentKind::Capture if self.worlds_here && !self.facts.desktop => {
@@ -1176,8 +1161,9 @@ impl Panels {
                     }
                 }
             }
+            Action::Tile(n, panels::TileAct::Share) => self.share_tile(n, snap),
             // A 3D picture's buttons on its tile (batch 1201 B): around the person or small, as the 3D worlds' page asks (the way first,
-            // then the capture); Share to … on N4N0's History on the sheet; Hide.
+            // then the capture); Hide.
             Action::Tile(n, panels::TileAct::Make(make)) => {
                 let Some(recent) = self.recents.tile(n).filter(|r| r.session && !self.facts.desktop) else { return };
                 let dir = recent.key.clone();
@@ -1195,14 +1181,13 @@ impl Panels {
                             self.local_asked.push(crate::overlay::worlds::Relayed::ShowLocal { dir: key, name, changed });
                         }
                     }
-                    panels::TileAct::Share => self.share_capture(&key, snap),
                     panels::TileAct::Hide if showing => {
                         if let Some(worlds) = self.stage.worlds.as_mut() {
                             worlds.hide_view();
                         }
                     }
-                    // (A recording's own, above.)
-                    panels::TileAct::Hide | panels::TileAct::Make(_) => out.clicked = false,
+                    // (Share and a recording's own, above.)
+                    panels::TileAct::Hide | panels::TileAct::Share | panels::TileAct::Make(_) => out.clicked = false,
                 }
             }
             Action::Filter(filter) => {
@@ -1803,8 +1788,8 @@ impl Panels {
                 }
             }
             Action::ShareOpened => {
-                if let Some(key) = self.facts.opened.and_then(|n| self.recents.tile(n)).map(|loaded| loaded.key.clone()) {
-                    self.share_capture(&key, snap);
+                if let Some(n) = self.facts.opened {
+                    self.share_tile(n, snap);
                 }
             }
             Action::AvatarGun => {
@@ -2111,9 +2096,6 @@ impl Panels {
                 let rule = self.social_pick_rule(snap);
                 if self.action_facts().social.can_attach {
                     self.social_picking = true;
-                    self.recents.set = None;
-                    self.recents.set_members.clear();
-                    self.facts.gallery_set = None;
                     self.facts.gallery_scroll = 0.0;
                     self.gallery_to = 0.0;
                     self.open_sheet(Sheet::Pictures, mark("Choose a picture to send"), snap);

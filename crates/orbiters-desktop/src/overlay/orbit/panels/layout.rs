@@ -353,9 +353,6 @@ pub enum Look {
     HeadDo { does: ArrangeDo, named: bool },
     /// A part of a widget of an arranged All tools ([`super::all_tools`]).
     Widget(all_tools::Piece),
-    /// Free space shortcut pill floating above the page's top-right edge beside the status chip (`Zone::SheetCorner`).
-    /// `compact` draws the broom icon alone (when nothing is freeable or the line is narrow).
-    FreeSpacePill { compact: bool },
     /// The bug, leftmost over every page: "Report a problem", and its page's controls ([`super::problem_sheet`]).
     ProblemPill,
     ProblemWhat(crate::problem_report::What),
@@ -365,7 +362,7 @@ pub enum Look {
     ProblemSend,
     ProblemAgain,
     ProblemKey(char),
-    /// The first-person video's button left of Free space ([`RecordPill`]).
+    /// The first-person video's button left of VRChat's servers ([`RecordPill`]).
     RecordPill,
     /// The videos' microphone (batch 1246): on the camera's Video tile, and beside the record button above the pages.
     VideoMic,
@@ -502,7 +499,6 @@ pub enum Look {
     /// Previous instances' head: Connect VRChat, when only the person's own account can invite them.
     ConnectVrchat,
     /// Over one place's captures: their name, how many, and the way back to every picture.
-    SetHead,
     /// What plays: the ring's cell or the wing's foot.
     Playing,
     /// A control of what plays.
@@ -853,14 +849,13 @@ impl ArrangeDo {
     }
 }
 
-/// What the Free space chip shows when there is something to free (same formatted bytes as the sheet's footer).
-pub fn free_space_chip_words(bytes: u64) -> Option<String> {
+/// What Free space's widget on All tools shows when there is something to free (same formatted bytes as the sheet's footer).
+pub fn free_space_words(bytes: u64) -> Option<String> {
     (bytes > 0).then(|| crate::controller::vrchat_cache::bytes_said(bytes))
 }
 
-/// Floating pills above the page's top-right edge, laid right-to-left: Orbiters' usage when measured, VRChat's servers status,
-/// and immediately left of status, Free space. When `max_width` is too tight for all chips with the Free space amount,
-/// Free space drops its amount first and keeps its broom icon.
+/// Floating pills above the page's top-right edge, laid right-to-left: Orbiters' usage when measured, VRChat's servers status, the record button when it is
+/// chosen and there is room for it in `max_width`, and the bug.
 pub(super) fn corner_pills(facts: &Facts, max_width: f32) -> Vec<(Action, Look, f32)> {
     let font = head_pill_font(facts);
     let (_, h) = head_button(facts);
@@ -871,17 +866,7 @@ pub(super) fn corner_pills(facts: &Facts, max_width: f32) -> Vec<(Action, Look, 
         out.push((Action::Footprint, Look::MemoryPill, (measure(&steady, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil()));
     }
     out.push((Action::ServiceStatus, Look::ServicePill, (measure(facts.corner.service.says(), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil()));
-    if crate::controller::vrchat_cache::HERE {
-        let used: f32 = out.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * out.len() as f32;
-        let full = free_space_chip_words(facts.free_space_bytes)
-            .map(|w| (measure(&w, &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil());
-        let (compact, wide) = match full {
-            Some(w) if used + w <= max_width + 0.5 => (false, w),
-            _ => (true, h),
-        };
-        out.push((Action::FreeSpace, Look::FreeSpacePill { compact }, wide));
-    }
-    // Left of Free space (Enzo's place for it, batch 1214 img 02): round at rest, as wide as its time while a video records.
+    // Left of the servers' (the owner's place for it, batch 1214): round at rest, as wide as its time while a video records.
     if let Some(pill) = facts.corner.record {
         let wide = if pill.recording { (measure(&clock(88 * 60 + 88), &font) + 22.0 + HEAD_PILL_PAD * 2.0).ceil() } else { h };
         let used: f32 = out.iter().map(|p| p.2).sum::<f32>() + CORNER_GAP * out.len() as f32;
@@ -922,7 +907,7 @@ pub fn corner_place(facts: &Facts, head_width: f32) -> Option<Rect> {
     Some(Rect::from_min_max(pos2(close.right() - wide, -CORNER_LIFT - close.height()), pos2(close.right(), -CORNER_LIFT)))
 }
 
-/// The floating pills on their part `w` x `h`, laid from its right end: what Orbiters uses rightmost, VRChat's servers before it, and Free space immediately left of servers.
+/// The floating pills on their part `w` x `h`, laid from its right end: what Orbiters uses rightmost, VRChat's servers before it.
 pub fn corner_float_items(facts: &Facts, w: f32, h: f32) -> Vec<Item> {
     let mut end = w;
     let mut out = Vec::new();
@@ -1274,7 +1259,7 @@ pub fn head_condensed(facts: &Facts) -> bool {
 }
 
 /// The tab that is lit: the open tool's, and All tools' for a page reached from it.
-/// Free space is opened from its floating chip above the page, so no head tab is lit while it is open.
+/// Free space is no tool of the head's: no tab is lit while it is open.
 pub fn tab_lit(facts: &Facts, action: Action) -> bool {
     if tool_is_open(facts, action) {
         return true;
@@ -1637,14 +1622,14 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 out.push(Item { action: Action::PictureStep(true), rect: r(958.0, step_y, 52.0, 52.0), look: Look::Step(true) });
             }
             if turning {
-                // Not made yet: nothing to turn, nor to give, and the one button is at the end of the row.
-                let made = facts.recent.get(n).is_some_and(|r| r.kind == RecentKind::Capture);
-                let rect = if made { SEE_IN_APP } else { SEE_IN_APP.translate(vec2(SHARE_OPENED.right() - SEE_IN_APP.right(), 0.0)) };
-                out.push(Item { action: Action::SeeInApp, rect, look: Look::SeeInApp });
-                if made {
-                    out.push(Item { action: Action::ShareOpened, rect: SHARE_OPENED, look: Look::ShareOpened });
+                out.push(Item { action: Action::SeeInApp, rect: SEE_IN_APP, look: Look::SeeInApp });
+                // Not made yet, it goes to friends once it is (batch 1332), and there is nothing to turn.
+                out.push(Item { action: Action::ShareOpened, rect: SHARE_OPENED, look: Look::ShareOpened });
+                if facts.recent.get(n).is_some_and(|r| r.kind == RecentKind::Capture) {
                     out.push(Item { action: Action::FullView, rect: full_button(TURNING), look: Look::FullView });
                 }
+            } else if facts.recent.get(n).is_some_and(|r| can_share(r.kind)) {
+                out.push(Item { action: Action::ShareOpened, rect: SHARE_PHOTO, look: Look::ShareOpened });
             }
             out
         }
@@ -1654,17 +1639,17 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
             let width = (1024.0 - x0 * 2.0 - gap * 2.0 - FILTER_ROOM) / 3.0;
             let mut out = Vec::new();
             // Under the buttons, and so under them for the pointer too.
-            let (rects, _) = gallery_rects(facts);
-            for (i, rect) in rects.iter().enumerate() {
-                let rect = rect.translate(vec2(x0, GALLERY_TOP - facts.gallery_scroll));
-                if rect.bottom() > GALLERY_TOP && rect.top() < 576.0 {
-                    out.push(Item { action: Action::Capture(i), rect, look: Look::Capture(i) });
-                }
-            }
-            // The 3D picture under the laser: its own buttons, over its tile, before the person moves on (batch 1201 B). Only those
-            // whole in view, under the toolbar. Suppressed while picking a picture to send from Social.
+            out.extend(tiles_on_page(facts).map(|(i, rect)| Item { action: Action::Capture(i), rect, look: Look::Capture(i) }));
+            // Share on every tile (owner, batch 1332), as much of it as is in view: it scrolls with its tile. Then the picture pointed at: its own
+            // buttons, over its tile, before the person moves on (batch 1201 B). Only those whole in view, under the toolbar. None while picking a
+            // picture to send from Social.
             if !facts.social_picking {
-                if let Some((n, rect)) = facts.gallery_pointed.and_then(|n| rects.get(n).map(|r| (n, r.translate(vec2(x0, GALLERY_TOP - facts.gallery_scroll))))) {
+                let view = Rect::from_min_max(pos2(0.0, GALLERY_TOP), pos2(1024.0, 576.0));
+                out.extend(tiles_on_page(facts).filter_map(|(n, tile)| {
+                    let at = tile_share(facts, n, tile)?.intersect(view);
+                    at.is_positive().then_some(Item { action: Action::Tile(n, TileAct::Share), rect: at, look: Look::TileAct(n, TileAct::Share) })
+                }));
+                if let Some((n, rect)) = facts.gallery_pointed.and_then(|n| tiles_on_page(facts).find(|t| t.0 == n)) {
                     let acts = tile_acts(facts, n);
                     for (act, at) in acts.iter().zip(tile_act_rects(rect, acts.len())) {
                         if at.top() >= GALLERY_TOP && at.bottom() <= 576.0 {
@@ -1677,12 +1662,6 @@ pub(super) fn sheet_page_items(sheet: Sheet, facts: &Facts) -> Vec<Item> {
                 return out;
             }
             // Without the kit, not two buttons that refuse (all four round 10 judges): one line saying where to add it, and a button there.
-            // One place's captures, opened from their tile: their name and how many over them, and the way back to all of them (round 12's judges found only the band said it).
-            if let Some(name) = &facts.gallery_set {
-                let _ = name;
-                out.push(Item { action: Action::Idle, rect: r(x0, y0, 1024.0 - x0 * 2.0, h), look: Look::SetHead });
-                return out;
-            }
             // A recording starts beside VRChat's camera alone (Enzo, F15): here it says so, and while one runs it is its Stop.
             let record = if stop_shown(facts) { stop_action(facts) } else { Action::Idle };
             if facts.no_camera() {

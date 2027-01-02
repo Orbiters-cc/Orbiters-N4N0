@@ -316,7 +316,7 @@ impl Glass {
         parts.show(overlay, presenter, at, [self.glass, self.handle], now.lit, (now.held.is_some() || now.near, self.clear > 0.5), may.carried);
         let face = quad(at);
         for hand in 0..2 {
-            let laser = now.lasers[hand].zip(hands[hand]).zip(devices[hand]).map(|((hit, h), device)| Laser { device, grip: h.grip, tip: h.tip, eyes: space::position(&head), end: hit.point, surface: face.transform, pressed: h.trigger || h.grab });
+            let laser = now.lasers[hand].zip(hands[hand]).zip(devices[hand]).map(|((hit, h), device)| Laser { device, finger: None, grip: h.grip, tip: h.tip, eyes: space::position(&head), end: hit.point, surface: face.transform, pressed: h.trigger || h.grab });
             parts.lasers.update(overlay, presenter, hand, laser);
         }
     }

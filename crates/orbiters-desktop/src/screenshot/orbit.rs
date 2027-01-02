@@ -1402,7 +1402,7 @@ pub(super) fn qm_scene(name: &str, out: &Path, client: Vec2, facts: &Facts, hove
 }
 
 /// [`qm_scene`], the sheet's item `pointed` under the pointer (batch 1213).
-fn qm_scene_pointed(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: Option<usize>, sheet: Option<panels::Sheet>, pointed: Option<usize>) -> anyhow::Result<()> {
+pub(super) fn qm_scene_pointed(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: Option<usize>, sheet: Option<panels::Sheet>, pointed: Option<usize>) -> anyhow::Result<()> {
     let (w, h) = (client.x as u32, client.y as u32);
     let mut ground = Canvas::new(w, h);
     stand_in_menu(Around::QuickMenu, client, &mut ground);
@@ -1425,6 +1425,11 @@ fn qm_scene_pointed(name: &str, out: &Path, client: Vec2, facts: &Facts, hover: 
             let part = zones::Placed { zone: Zone::SheetCorner, rect: egui::Rect::from_min_size(back.rect.min + at.min.to_vec2() * back.unit, at.size() * back.unit), center: back.center, unit: back.unit };
             let (pixels, px) = picture(&part, facts, None, None);
             blit(&mut image, w, &pixels, px, part.rect.min);
+        }
+        // What is pointed at, in the sheet's band under it.
+        if let Some(band) = zones::place(Zone::SheetHint, client).filter(|_| facts.hint_band) {
+            let (pixels, px) = picture(&band, facts, None, None);
+            blit(&mut image, w, &pixels, px, band.rect.min);
         }
     }
     let path = out.join(format!("{name}.png"));
@@ -2277,7 +2282,7 @@ fn round_18_over_the_game(out: &Path, idle: &Facts) -> anyhow::Result<()> {
         let title = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // "Palm Bay - Night 2026-10-21 15-48-59": its name, without when.
         let name = title.rsplitn(3, ' ').nth(2).unwrap_or(&title).to_string();
-        let capture = Recent { dir: dir.clone(), title: name, state: "Wed 15:48 \u{b7} 3D picture".into(), kind: RecentKind::Capture, count: 1, ..Default::default() };
+        let capture = Recent { dir: dir.clone(), title: name, state: "Wed 15:48 \u{b7} 3D picture".into(), kind: RecentKind::Capture, ..Default::default() };
         let others = [("Sky Dream", "Sun 08:21 \u{b7} 3D picture"), ("After The Rain", "Fri 23:03 \u{b7} 3D picture")];
         let recent: panels::Gallery = std::iter::once(capture).chain(others.iter().map(|(title, state)| Recent { dir: PathBuf::from(title), title: title.to_string(), state: state.to_string(), ..Default::default() })).collect();
         for (shot, frame, full) in [("orbit-r18-capture-3d", &frames[0], false), ("orbit-r18-capture-3d-dragged", &frames[1], false), ("orbit-r18-capture-3d-full", &frames[1], true)] {
@@ -2320,7 +2325,7 @@ fn sheet_picture_pointed(sheet: panels::Sheet, facts: &Facts, px: [u32; 2], poin
     let textures: Vec<_> = (0..4).map(|i| canvas.ctx().load_texture("recent", stand_in(i), TextureOptions::LINEAR)).collect();
     let mut facts = facts.clone();
     let _faces = social_pictures(canvas.ctx(), &mut facts);
-    facts.recent_pictures = textures.iter().enumerate().map(|(n, texture)| (n, texture.id())).collect();
+    facts.recent_pictures = (0..facts.recent.len().max(textures.len())).map(|n| (n, textures[n % textures.len()].id())).collect();
     if facts.social.attached.is_some() && facts.social.attached_picture.is_none() {
         facts.social.attached_picture = Some((textures[2].id(), textures[2].size()));
     }
@@ -5105,7 +5110,6 @@ pub(super) fn b1210_window_review_shots(out: &Path) -> anyhow::Result<()> {
                 picture: None,
                 aspect: 16.0 / 9.0,
                 kind: RecentKind::Picture,
-                count: 1,
             })
             .collect();
         let picking = Facts {
@@ -5113,7 +5117,7 @@ pub(super) fn b1210_window_review_shots(out: &Path) -> anyhow::Result<()> {
             sheet: Some(Sheet::Pictures),
             sheet_title: "Choose a picture to send".into(),
             social_picking: true,
-            recent: Gallery::shaped(flat_photos, orbiters_core::settings::GalleryLayout::default(), false),
+            recent: Gallery::new(flat_photos, orbiters_core::settings::GalleryLayout::default()),
             ..Default::default()
         };
         qm_scene("06-social-picker-filtered", out, hd, &picking, None, Some(Sheet::Pictures))?;
@@ -5141,7 +5145,7 @@ pub(super) fn b1210_window_review_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Batch 1212: Free space head button and native overlay sheet, persistent Hide with safe Show Orbiters pill
+/// Batch 1212: Free space's native overlay sheet, persistent Hide with safe Show Orbiters pill
 /// placement across wing configurations, and All tools without the Video tile (rendered for the active language).
 pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
     use crate::controller::quick_clean::rows_of;
@@ -5180,7 +5184,7 @@ pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
         ..Default::default()
     };
 
-    // 1. Head row with Free space button (Pictures sheet with full tab row, desktop + VR).
+    // 1. Head row (Pictures sheet with full tab row, desktop + VR).
     let head_desk = Facts { sheet: Some(Sheet::Pictures), sheet_title: "Pictures".into(), ..base.clone() };
     qm_scene("01-head-row-desktop", out, hd, &head_desk, None, Some(Sheet::Pictures))?;
     let head_vr = Facts { desktop: false, vr_close: true, ..head_desk.clone() };
@@ -5257,7 +5261,7 @@ pub fn b1212_ui_overlay_shots(out: &Path) -> anyhow::Result<()> {
         println!("{}", path.display());
     }
 
-    // 4. All tools without the Video tile (and with the Free space button in the head).
+    // 4. All tools without the Video tile.
     let all_f = Facts { sheet: Some(Sheet::All), sheet_title: "All tools".into(), ..base };
     qm_scene("04-all-tools-no-video", out, hd, &all_f, None, Some(Sheet::All))?;
     Ok(())
@@ -5325,7 +5329,7 @@ pub fn b1233_fpv_camera_shots(out: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// `--only b1214-fpv-overlay` (batch 1214 item 17): "Show record button in overlay" on: the record button left of Free space
+/// `--only b1214-fpv-overlay` (batch 1214 item 17): "Show record button in overlay" on: the record button left of VRChat's servers
 /// above the Pictures sheet, at rest and recording, on the desktop and in a headset, in English, French and Japanese; and
 /// the top-of-view capsule that says a first-person video records in the headset, at rest and with a laser on it.
 pub fn b1214_fpv_overlay_shots(out: &Path) -> anyhow::Result<()> {
@@ -5338,7 +5342,6 @@ pub fn b1214_fpv_overlay_shots(out: &Path) -> anyhow::Result<()> {
         can_states: true,
         can_light: true,
         recent: recent(),
-        free_space_bytes: 567 << 20,
         sheet: Some(Sheet::Pictures),
         sheet_title: "Pictures".into(),
         ..Default::default()
@@ -5546,6 +5549,49 @@ pub(super) fn b1213_social_media_shots(out: &Path) -> anyhow::Result<()> {
                 f.gallery_scroll = 0.0;
                 qm_scene(&format!("b1213-social-activity-{name}-{tag}"), out, hd, &f, None, Some(Sheet::Social))?;
             }
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// `--only b1331-links` (batch 1331), in `en` and `de`: the friends' list with "has N4N0" on, empty for each reason there is (batch 1329), and a
+/// friend who cannot be called: Call greyed out and pointed at, why in the sheet's band.
+pub(super) fn b1331_link_shots(out: &Path) -> anyhow::Result<()> {
+    use crate::parts::vrchat_link::{Linked, Status};
+    use crate::state::{AccountState, CallContact, CallLink, CallsStatus};
+    use orbiters_i18n::Language;
+    use panels::{Sheet, SocialKey, SocialState};
+    let hd = vec2(1280.0, 720.0);
+    let me = "usr_0b120200-0000-4000-8000-ffffffffffff";
+    let idle = Facts { recent: recent(), timer: 3, n4n0: true, desktop: true, ..Default::default() };
+    let sheet = |f: Facts| Facts { sheet: Some(Sheet::Social), sheet_title: "Social".into(), ..f };
+    for language in [Language::En, Language::De] {
+        orbiters_i18n::in_language(language, || -> anyhow::Result<()> {
+            let tag = language.tag();
+            let base = social_snap(&SocialWorld { online: 6, offline: 4, long: false, signed_in: true, room: false, n4n0: true });
+            // (Where, "Let my VRChat friends find me", the link verified, a claim enough on this server, Orbiters answered.)
+            for (name, find_me, proven, on_claim, answered) in [("codes-off", false, true, false, false), ("unverified", true, false, false, false), ("none-verified", true, true, false, true), ("none", true, true, true, true)] {
+                let mut s = base.clone();
+                s.account.state = AccountState::SignedIn { username: "Desktop Tester".into() };
+                let mut settings = (*s.settings).clone();
+                settings.consent.friends = find_me;
+                s.settings.set(settings);
+                let linked = Linked { vrchat_id: me.into(), display_name: "Sample Me".into(), how: if proven { "staff" } else { "claimed" }.into(), proven, primary: true, ..Default::default() };
+                s.vrchat_link = Status { read: true, open: true, max: 5, accounts: vec![linked], friends_on_claim: on_claim, ..Default::default() };
+                let mut social = (*s.social).clone();
+                social.account = Some(me.into());
+                social.play_intents.open = answered;
+                s.social.set(social);
+                let state = SocialState { with_n4n0: Some(true), ..Default::default() };
+                qm_scene(&format!("b1331-list-{name}-{tag}"), out, hd, &sheet(social_facts(&s, &state, true, &idle)), None, Some(Sheet::Social))?;
+            }
+            let mut s = base.clone();
+            s.n4n0.calls.set(CallsStatus { link: CallLink::Linked { account: "usr_sample".into() }, contacts: vec![CallContact { id: "c_0".into(), name: "Someone Else".into() }], contacts_known: true, ..Default::default() });
+            let state = SocialState { open: SocialKey::Person(panels::share_sheet::person_key(&person_id(0))), ..Default::default() };
+            let pointed = Some(panels::Action::Page(orbiters_n4n0_core::menu::Target::Call));
+            let f = Facts { can_call: true, pointed, hint_band: true, ..sheet(social_facts(&s, &state, true, &idle)) };
+            qm_scene(&format!("b1331-call-closed-{tag}"), out, hd, &f, None, Some(Sheet::Social))?;
             Ok(())
         })?;
     }
@@ -6354,7 +6400,7 @@ fn mac_b1222_captures(out: &Path, idle: &Facts, camera: &Facts) -> anyhow::Resul
     use panels::{Action, CameraNow, OpenedView, RecentKind, ShareView, Sheet};
     let ground = image::open(crate::screenshot::crate_folder().join("src/overlay/orbit/testdata_camera/desktop/panel-bright-station.jpg"))?.to_rgba8();
     let client = vec2(1440.0, 900.0);
-    let tile = |title: &str, kind: RecentKind| Recent { dir: PathBuf::from(title), title: title.into(), state: orbiters_i18n::tr!("{when} · 3D picture", when = "Wed 15:48"), kind, count: 1, ..Default::default() };
+    let tile = |title: &str, kind: RecentKind| Recent { dir: PathBuf::from(title), title: title.into(), state: orbiters_i18n::tr!("{when} · 3D picture", when = "Wed 15:48"), kind, ..Default::default() };
     let straight = || Some(OpenedView { picture: None, plate: Vec::new(), failed: None, sharpening: false, straight: true });
     let page = |kind: RecentKind| Facts {
         sheet: Some(Sheet::Pictures),
@@ -6465,7 +6511,7 @@ pub(super) fn first_picture_sheet(out: &Path, name: &str, dir: &Path, title: &st
     let client = vec2(1920.0, 1080.0);
     let place = zones::place(Zone::Takeover, client).context("the sheet fits")?;
     let px = [place.rect.width() as u32, place.rect.height() as u32];
-    let recent: panels::Gallery = std::iter::once(Recent { dir: dir.to_path_buf(), title: title.into(), state: state.into(), kind: RecentKind::Capture, count: 1, ..Default::default() }).collect();
+    let recent: panels::Gallery = std::iter::once(Recent { dir: dir.to_path_buf(), title: title.into(), state: state.into(), kind: RecentKind::Capture, ..Default::default() }).collect();
     for (suffix, full) in [("", false), ("-full", true)] {
         let facts = Facts { sheet: Some(Sheet::Pictures), sheet_title: orbiters_i18n::tr("Pictures").into(), beside_wing: true, recent: recent.clone(), opened: Some(0), view_full: full, n4n0: true, desktop: true, ..Default::default() };
         let mut canvas = Canvas::zoomed(px[0], px[1], px[0] as f32 / 1024.0).in_orbit_look();

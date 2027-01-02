@@ -41,39 +41,24 @@ fn the_newest_pictures_are_asked_for_once_and_stay_when_the_list_comes_again() {
     assert!(recents.loaded[0].asked);
 }
 
-/// A set of one place's captures, open, when the list is read again with another name for that place (the visit history learned it, VRChat renamed the world): what it held
-/// is still in it, and it goes by the new name. It emptied until Back and opening it again (the second review of `window-quick`, F2).
+/// Batch 1332 (owner): pictures of one world, one after the other, stand each on its own, newest first, photos, captures and recordings alike; and a long
+/// gallery still asks for the pictures on its page alone.
 #[test]
-fn an_open_set_keeps_its_captures_when_its_place_is_renamed() {
-    use panels::GalleryFilter;
-    fn renamed(_: &std::path::Path, _: &[PathBuf]) -> Vec<LoadedRecent> {
-        let mut list = vec![listed("cap-1", true, true), listed("cap-2", true, true), listed("elsewhere", true, true)];
-        list[0].title = "B".into();
-        list[1].title = "B".into();
-        list
+fn pictures_of_one_world_are_never_one_tile() {
+    use panels::{GalleryFilter, RecentKind};
+    let mut loaded: Vec<LoadedRecent> = (0..600).map(|i| listed(&format!("p{i}"), i % 3 != 0, i % 3 == 1)).collect();
+    for (i, r) in loaded.iter_mut().enumerate() {
+        r.title = "Sky Dream".into();
+        r.taken = 2_000_000 - i as u64;
     }
-    let layout = Default::default();
-    let mut first = vec![listed("cap-1", true, true), listed("cap-2", true, true), listed("elsewhere", true, true)];
-    first[0].title = "A".into();
-    first[1].title = "A".into();
-    let mut recents = Recents { loaded: first, seen: Some((0, 0)), lister: Some(renamed), ..Default::default() };
-    recents.arrange(GalleryFilter::All, layout, None);
-    assert_eq!(recents.shown.iter().map(|r| r.count).collect::<Vec<_>>(), [2, 1], "one tile for the two of A");
-    // Opened, as a press on that tile does.
-    recents.set_members = recents.loaded.iter().filter(|l| l.at == Some(0)).map(|l| l.key.clone()).collect();
-    recents.set = Some("A".into());
-    recents.arrange(GalleryFilter::All, layout, None);
-    assert_eq!(recents.shown.len(), 2, "the set, opened");
-    // The library changed: the list is read again, and the place has another name in it.
-    let began = Instant::now();
-    while !recents.follow((1, 0), std::path::Path::new(""), &[], None) {
-        assert!(began.elapsed() < Duration::from_secs(10), "the list never came");
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    assert!(recents.arrange(GalleryFilter::All, layout, None));
-    assert_eq!(recents.shown.iter().map(|r| r.dir.clone()).collect::<Vec<_>>(), [PathBuf::from("cap-1"), PathBuf::from("cap-2")], "both are still in it, and nothing else");
-    assert_eq!(recents.set.as_deref(), Some("B"), "and it goes by the new name");
-    assert_eq!(recents.shown.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(), ["B", "B"]);
+    let mut recents = Recents { loaded, seen: Some((0, 0)), ..Default::default() };
+    assert!(recents.arrange(GalleryFilter::All, Default::default(), None));
+    assert_eq!(recents.shown.iter().map(|r| r.dir.clone()).collect::<Vec<_>>(), (0..600).map(|i| PathBuf::from(format!("p{i}"))).collect::<Vec<_>>());
+    assert!(recents.loaded.iter().enumerate().all(|(i, r)| r.at == Some(i)));
+    recents.ask(30, 41);
+    assert_eq!(recents.asked, (30..=41).collect::<Vec<_>>(), "what the page shows, and no more");
+    assert!(recents.arrange(GalleryFilter::Captures, Default::default(), None));
+    assert!(recents.shown.len() == 200 && recents.shown.iter().all(|r| r.kind == RecentKind::Capture));
 }
 
 fn listed(key: &str, session: bool, has_view: bool) -> LoadedRecent {

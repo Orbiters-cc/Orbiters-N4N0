@@ -54,6 +54,8 @@ struct Link {
 #[derive(Clone)]
 pub struct PhysBoneChain {
     pub settings: PhysBoneSettings,
+    /// What of the avatar it is.
+    pub kind: crate::swings::Swing,
     colliders: Arc<[ColliderSettings]>,
     links: Vec<Link>,
     preview: Vec<Link>,
@@ -176,6 +178,7 @@ impl PhysBoneChain {
             }
         }
         let mut c = Self {
+            kind: Default::default(),
             settings,
             colliders,
             links,
@@ -230,6 +233,13 @@ impl PhysBoneChain {
     }
     fn anchor(&self, sk: &Skeleton) -> Pose {
         Pose::of(sk, sk.parent(self.settings.root).unwrap_or(self.settings.root))
+    }
+    /// Held still, or free again: then it begins anew where it is.
+    pub fn hold_still(&mut self, still: bool, sk: &Skeleton) {
+        if self.settings.enabled == still {
+            self.settings.enabled = !still;
+            self.reset(sk);
+        }
     }
     pub fn reset(&mut self, sk: &Skeleton) {
         self.phase = 0.;

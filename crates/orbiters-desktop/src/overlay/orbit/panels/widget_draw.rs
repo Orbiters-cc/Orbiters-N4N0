@@ -92,8 +92,27 @@ fn small(p: &Painter, rect: Rect, icon: &str, name: &str, tint: Color32) {
     p.galley(pos2(rect.center().x, top + 34.0), galley, look::label());
 }
 
-/// A tool in a row: its icon, its name whole, and what it does in as many whole words as there is room for; all of that, or its first sentence, or nothing: never cut.
-fn row(p: &Painter, rect: Rect, icon: &str, name: &str, action: Option<Action>, facts: &Facts, tint: Color32) {
+/// In one cell, what a glance is for: a figure beside the icon, and what it is of under them.
+fn figure(p: &Painter, rect: Rect, icon: &str, figure: &str, of: &str, tint: Color32) {
+    let c = rect.center();
+    let (figure, font) = fitted(p, figure, 27.0, weight::BOLD, rect.width() - 34.0 - 20.0, 13.0);
+    let wide = p.layout_no_wrap(figure.clone(), font.clone(), look::label()).size().x;
+    let x = c.x - (wide + 34.0) / 2.0;
+    widgets::icon(p, pos2(x + 13.0, c.y - 13.0), icon, 26.0, look::bright(tint));
+    p.text(pos2(x + 34.0, c.y - 13.0), Align2::LEFT_CENTER, figure, font, look::label());
+    let (words, font) = fitted(p, of, 14.5, weight::SEMIBOLD, rect.width() - 12.0, 11.0);
+    p.text(pos2(c.x, c.y + 20.0), Align2::CENTER_CENTER, words, font, look::label());
+}
+
+/// What a tool does, and the first sentence of it.
+fn does(action: Option<Action>, facts: &Facts) -> [String; 2] {
+    let said = action.and_then(|a| tile_line(a, facts).or_else(|| caption(a, facts).map(|c| c.1))).unwrap_or_default();
+    let first = said.split_inclusive(['.', '\u{3002}', '!']).next().unwrap_or_default().trim_end().to_string();
+    [said, first]
+}
+
+/// A tool in a row: its icon, its name whole, and the first of `says` there is room for; or none: never cut.
+fn row(p: &Painter, rect: Rect, icon: &str, name: &str, says: [String; 2], tint: Color32) {
     let chip = Rect::from_center_size(pos2(rect.left() + 12.0 + 20.0, rect.center().y), Vec2::splat(40.0));
     p.tile_filled(chip, look::radius(12.0), theme::alpha(tint, 0.2));
     widgets::icon(p, chip.center(), icon, 25.0, look::bright(tint));
@@ -108,9 +127,7 @@ fn row(p: &Painter, rect: Rect, icon: &str, name: &str, action: Option<Action>, 
     let title = named.into_iter().map(|(size, rows)| laid(name, size, weight::BOLD, rows, look::label())).find(|g| !g.elided).unwrap_or_else(|| laid(name, 12.0, weight::BOLD, 2, look::label()));
     let ink = theme::mix(look::muted(), Color32::WHITE, 0.55);
     let left = rect.height() - 14.0 - title.size().y;
-    let said = action.and_then(|a| tile_line(a, facts).or_else(|| caption(a, facts).map(|c| c.1))).unwrap_or_default();
-    let first = said.split_inclusive(['.', '\u{3002}', '!']).next().unwrap_or_default().trim_end().to_string();
-    let under = [&said, &first].into_iter().filter(|s| !s.is_empty()).find_map(|words| {
+    let under = says.iter().filter(|s| !s.is_empty()).find_map(|words| {
         [15.0, 14.0, 13.0].into_iter().map(|size| laid(words, size, weight::MEDIUM, 3, ink)).find(|g| !g.elided && g.size().y <= left)
     });
     let high = title.size().y + under.as_ref().map_or(0.0, |g| g.size().y + 1.0);
@@ -187,15 +204,8 @@ pub(super) fn draw(p: &Painter, piece: Piece, rect: Rect, facts: &Facts, hovered
             };
             if one {
                 // Its number is what a glance is for.
-                let c = rect.center();
                 let number = if nothing.is_some() && !(friends && w.signed_in || !friends && w.in_world) { "\u{2013}".to_string() } else { count.to_string() };
-                let font = look::font(27.0, weight::BOLD);
-                let wide = p.layout_no_wrap(number.clone(), font.clone(), look::label()).size().x;
-                let x = c.x - (wide + 34.0) / 2.0;
-                widgets::icon(p, pos2(x + 13.0, c.y - 13.0), icon, 26.0, look::bright(tint));
-                p.text(pos2(x + 34.0, c.y - 13.0), Align2::LEFT_CENTER, number, font, look::label());
-                let (words, font) = fitted(p, if friends { tr_ctx("friends", "online") } else { tr_ctx("people", "here") }, 14.5, weight::SEMIBOLD, rect.width() - 12.0, 11.0);
-                p.text(pos2(c.x, c.y + 20.0), Align2::CENTER_CENTER, words, font, look::label());
+                figure(p, rect, icon, &number, if friends { tr_ctx("friends", "online") } else { tr_ctx("people", "here") }, tint);
                 return;
             }
             if tall {
@@ -414,6 +424,12 @@ pub(super) fn draw(p: &Painter, piece: Piece, rect: Rect, facts: &Facts, hovered
                 quiet(p, body, tr("No saved state of this avatar yet"));
             }
         }
+        // How much there is to free (batch 1332); nothing of it until it is measured, nor when there is nothing.
+        ("free-space", _) if facts.free_space_bytes > 0 => {
+            ground(p, rect, tint, hovered, pressed);
+            let amount = free_space_words(facts.free_space_bytes).unwrap_or_default();
+            if one { figure(p, rect, icon, &amount, name, tint) } else { row(p, rect, icon, name, [does(Some(Action::FreeSpace), facts)[0].clone(), amount], tint) }
+        }
         _ => {
             ground(p, rect, tint, hovered, pressed);
             let recording = piece.kind == "record" && facts.camera.video_of(true) != crate::state::VideoRecState::Idle;
@@ -423,7 +439,7 @@ pub(super) fn draw(p: &Painter, piece: Piece, rect: Rect, facts: &Facts, hovered
             }
             let clock = recording.then(|| clock(facts.camera.video_seconds as u32));
             let name = clock.as_deref().unwrap_or(name);
-            if one { small(p, rect, icon, name, tint) } else { row(p, rect, icon, name, all_tools::action_of(piece.kind), facts, tint) }
+            if one { small(p, rect, icon, name, tint) } else { row(p, rect, icon, name, does(all_tools::action_of(piece.kind), facts), tint) }
         }
     }
 }

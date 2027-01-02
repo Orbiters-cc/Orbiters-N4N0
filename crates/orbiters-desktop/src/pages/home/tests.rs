@@ -32,6 +32,8 @@ struct Recorder {
     held: std::sync::atomic::AtomicUsize,
     /// Orbiters sign-ins asked for (each opens the browser in the app).
     sign_ins: Mutex<u32>,
+    /// What was answered to the question to link the VRChat account (batch 1331).
+    links: Mutex<Vec<crate::parts::vrchat_link::Ask>>,
 }
 
 /// Holds an answer back until the test drops the other end.
@@ -141,6 +143,9 @@ impl Backend for Recorder {
     fn headset(&self, _in_use: bool) {}
     fn walk_boost(&self, _strength: f32) {}
     fn osc_reconnect(&self) {}
+    fn vrchat_link(&self, ask: crate::parts::vrchat_link::Ask) {
+        self.links.lock().unwrap().push(ask);
+    }
     fn updates(&self, _action: crate::ipc::UpdateAction) {}
     fn quit(&self) {}
 }
@@ -196,8 +201,13 @@ impl Harness {
 
     /// The same in a window `height` high.
     fn texts_in(&mut self, height: f32) -> String {
+        self.texts_sized(vec2(1048.0, height))
+    }
+
+    /// The same in a page of that size.
+    fn texts_sized(&mut self, size: Vec2) -> String {
         self.time += 1.0 / 60.0;
-        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1048.0, height))), time: Some(self.time), ..Default::default() };
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(self.time), ..Default::default() };
         let (ctl, snap, toasts, state) = (&self.ctl, &self.snap, &mut self.toasts, &mut self.state);
         let mut output = self.ctx.run_ui(input, |ui| {
             let mut cx = Cx { ctl, snap, toasts: &mut *toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 40.0, go: None };
@@ -1135,6 +1145,73 @@ fn where_signed_in(rows: Vec<crate::pages::launcher::previous::Visit>) -> Harnes
     h.snap.vrchat_login.user = Some(vrchat_user(&me, &name));
     h.settle();
     h
+}
+
+/// Batch 1331: the question to link the VRChat account lay over "Play in Desktop" in a small window. It has its place in the page: Play stays where it
+/// was and is pressed as before, and the answers are beside or under the words, never on them, whatever the width and the language.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_link_question_never_lies_on_play() {
+    use crate::pages::vrchat_link_card as card;
+    use crate::parts::vrchat_link::{Ask, Offer, Status};
+    use orbiters_i18n::Language;
+    widgets::watch_controls();
+    let find = |h: &Harness, label: &str| widgets::control(&h.ctx, label).map(|c| c.0);
+    let plays = |h: &Harness| ["Play in VR", "Play in Desktop"].map(|l| find(h, l).unwrap_or_else(|| panic!("{l} is drawn")));
+    let inside = |r: Rect, size: Vec2| Rect::from_min_size(Pos2::ZERO, size).contains_rect(r);
+    for language in [Language::En, Language::De, Language::Fr, Language::Ja, Language::Ru] {
+        orbiters_i18n::in_language(language, || {
+            // The page of the smallest window (1040 x 700, its side menu off), of a usual one, and of a narrow one.
+            for size in [vec2(808.0, 700.0), vec2(1048.0, 820.0), vec2(520.0, 700.0)] {
+                let mut h = where_signed_in(Vec::new());
+                let settle = |h: &mut Harness, frames: usize| (0..frames).for_each(|_| drop(h.texts_sized(size)));
+                settle(&mut h, 60);
+                let before = plays(&h);
+                for (why, popup) in [(false, true), (true, true), (true, false)] {
+                    let at = format!("{language:?} {size:?} why {why} popup {popup}");
+                    h.snap.vrchat_link = Status { read: true, open: true, friends_on_claim: why, offer: Some(Offer { vrchat_id: "usr_a".into(), display_name: "Nova Sample 1234567".into(), popup, ..Default::default() }), ..Default::default() };
+                    settle(&mut h, 12);
+                    assert_eq!(plays(&h), before, "{at}: Play does not move");
+                    let answers: Vec<Rect> = [card::YES, card::NOT_NOW, card::NEVER].iter().filter_map(|l| find(&h, l)).collect();
+                    assert_eq!(answers.len(), 3, "{at}: every answer is there");
+                    // (Words are wider than the sign, which is 32.)
+                    assert!(size.x < 800.0 || answers[2].width() > 60.0, "{at}: the way to end it is in words: {answers:?}");
+                    for (i, a) in answers.iter().enumerate() {
+                        assert!(before.iter().all(|p| !p.intersects(*a)), "{at}: {a:?} on Play {before:?}");
+                        assert!(answers[i + 1..].iter().all(|b| !a.intersects(*b)), "{at}: {answers:?}");
+                        assert!(a.right() <= size.x, "{at}: {a:?}");
+                        assert!(size.x < 800.0 || inside(*a, size), "{at}: {a:?} is in sight without scrolling");
+                    }
+                }
+            }
+        });
+    }
+    // Each answer is what it says; and the page has the question, so nothing floats over it.
+    let mut h = where_signed_in(Vec::new());
+    h.snap.vrchat_link = Status { read: true, open: true, offer: Some(Offer { vrchat_id: "usr_a".into(), display_name: "Nova Sample".into(), popup: true, ..Default::default() }), ..Default::default() };
+    h.settle();
+    for (label, ask) in [(card::YES, Ask::Link { vrchat_id: "usr_a".into() }), (card::NOT_NOW, Ask::NotNow { vrchat_id: "usr_a".into() }), (card::NEVER, Ask::Never { vrchat_id: "usr_a".into() })] {
+        let at = find(&h, label).unwrap().center();
+        h.press(at);
+        h.release(at);
+        assert_eq!(h.recorder.links.lock().unwrap().last(), Some(&ask));
+    }
+    let asked = |h: &mut Harness, home: bool| {
+        h.time += 1.0 / 60.0;
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1048.0, 780.0))), time: Some(h.time), ..Default::default() };
+        let (ctl, snap, toasts, state) = (&h.ctl, &h.snap, &mut h.toasts, &mut h.state);
+        let mut output = h.ctx.run_ui(input, |ui| {
+            if home {
+                let mut cx = Cx { ctl, snap, toasts: &mut *toasts, entered: 0.0, visit: 1, windowed: true, gpu: None, top: 40.0, go: None };
+                show(ui, &mut cx, state);
+            }
+            card::popup(ui, ctl, &snap.vrchat_link, ui.max_rect(), None);
+        });
+        output.textures_delta.clear();
+        crate::pages::rest::texts(&output).matches("“Nova Sample” to Orbiters").count()
+    };
+    assert_eq!((0..30).map(|_| asked(&mut h, true)).max(), Some(1), "asked once on Home");
+    assert_eq!((0..30).map(|_| asked(&mut h, false)).max(), Some(1), "the other pages keep the floating one");
 }
 
 /// Batch 1260: what stopped a start is said under Play, which may be past the end of the window (nothing there is drawn): the page goes to it.

@@ -30,6 +30,7 @@ pub mod voice_chip;
 mod space_chip;
 pub(crate) mod presented;
 pub mod eye_picture;
+pub mod fingers;
 pub mod floating;
 pub(crate) mod mic_line;
 mod frame_news;
@@ -69,6 +70,7 @@ mod space_other;
 mod space_profile;
 mod space_turn;
 pub mod walk;
+pub mod room;
 pub mod world_motion;
 pub mod codes;
 pub mod worlds;
@@ -1909,6 +1911,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     let mut pane_block = orbit::block::Block::default();
     let mut pane_stuck: Option<orbit::block::Stuck> = None;
     let mut world_motion = world_motion::WorldMotion::new();
+    let mut room = room::Room::default();
     let mut presenter = Presenter::new(&steamvr);
     // What of the dashboard tab's picture SteamVR has taken: its laser's events are taken only while its picture is current.
     let mut tab_presented = crate::overlay::presented::Presented::default();
@@ -1924,6 +1927,8 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
     walk.set_driver(Box::new(walk::SmoothLink::default()));
     walk.set_frame(steamvr.float_property(0, vr::prop::DISPLAY_FREQUENCY).filter(|hz| *hz > 1.0).map(|hz| Duration::from_secs_f32(1.0 / hz)));
     let mut devices = crate::tracking::DeviceKindsWatch::default();
+    // The devices whose models were read for the error reports: read again only when one came or went.
+    let mut models_of = Vec::new();
     // Which required part could not be made is said in `vr-test.log`'s "overlay ended with an error" (OVERLAY-17).
     let worlds = worlds::Worlds::new(KEY);
     let coverage = coverage::CoverageOverlayPanel::new(&overlay).context("the coverage panel's overlay")?; // i18n: not shown (a log's line)
@@ -2055,6 +2060,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
         // Which device is which, for tracking smoothing's strengths: the service asks SteamVR nothing itself while this
         // overlay runs (its connections, every few seconds, disturbed this one's input and play space).
         if let Some(kinds) = devices.due(Instant::now(), |i| steamvr.device_class(i)) {
+            if steamvr_itself && models_of != kinds {
+                if let Some(models) = crate::vr_start::models(&steamvr) {
+                    backend.vr_models(models);
+                }
+                models_of.clone_from(&kinds);
+            }
             backend.steamvr_devices(kinds);
         }
         let dashboard = overlay.is_dashboard_visible();
@@ -2300,6 +2311,12 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
             backend.walk_left(left);
         }
         let dragging = space_turn.turn(&steamvr, &backend, &snap, &mut actions, &mut t.space, &mut t.lines, dashboard, controllers, [dashboard; 2], input_read);
+        // Where that leaves the person's room: what stands by them goes with it.
+        room.turn(&steamvr, t.walk.driven_by(), t.walk.sets_off());
+        if let Some(orbit) = t.orbit.as_mut() {
+            orbit.room_is(room);
+        }
+        t.translate.room_is(room);
         meter.add(crate::perf::Part::Walk, part);
         part = Instant::now();
         // The triggers press where the index fingers point on N4N0's screen (N4N0 reads them only while its menu is open
@@ -2392,6 +2409,7 @@ fn session(args: &[String]) -> anyhow::Result<Ended> {
                 launching: t.launching.card(),
                 controllers,
                 since_vsync,
+                fingers_away: [0, 1].map(|h| t.orbit.as_ref().is_some_and(|o| o.finger_here(h))),
             };
             let turn = floating.update(cx);
             if turn.stop_translating {

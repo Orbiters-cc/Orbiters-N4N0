@@ -25,6 +25,7 @@
 //! the run fails when the commit after the last rest on Home is over it: memory a page took that did not come back.
 
 mod character;
+mod customize;
 mod glass;
 mod person;
 
@@ -822,6 +823,8 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     let mut optimized = false;
     // A person's window with what they wear, at rest and moving ([`person`]).
     let mut person = false;
+    // Home's "Customize", closed, open and in use ([`customize`]).
+    let mut of_customize = false;
     let mut avatar = character::Options::default();
     // The same window's glass beside the plain one ([`glass`]).
     let mut of_glass = None::<String>;
@@ -851,6 +854,7 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
             "--friends" => friends = Some(it.next().context("--friends <n>")?.parse()?),
             "--known" => known = Some(it.next().context("--known <n>")?.parse()?),
             "--person" => person = true,
+            "--customize" => of_customize = true,
             "--character" => avatar.file = Some(it.next().context("--character <file|made-up>")?.clone()),
             "--act" => avatar.act = Some(it.next().context("--act <animation>")?.clone()),
             "--captures" => avatar.captures = Some(it.next().context("--captures <folder>")?.into()),
@@ -946,6 +950,9 @@ fn run_frametime(args: &[String]) -> anyhow::Result<()> {
     }
     if let Some(looks) = of_glass {
         return glass::run(&drawing, &glass::Options { looks, size, scale, rounds, frames });
+    }
+    if of_customize {
+        return customize::run(&drawing, size);
     }
     if person {
         return person::run(&drawing, size);

@@ -576,6 +576,13 @@ impl Wearer {
         }
     }
 
+    /// These do not swing by themselves from now on, and all others do.
+    pub fn hold_still(&mut self, still: &crate::swings::Still) {
+        for c in &mut self.chains {
+            c.hold_still(still.contains(&c.kind), &self.skel);
+        }
+    }
+
     /// The pose of this moment, its head as large as it is. Unity's space, metres.
     pub fn skeleton(&self) -> &Skeleton {
         &self.skel

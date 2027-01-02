@@ -1,0 +1,23 @@
+{
+  "Your avatar's own menu": "El menú propio de tu avatar",
+  "Movement": "Movimiento",
+  "Reading the menu from your Unity project…": "Leyendo el menú de tu proyecto de Unity…",
+  "This avatar's Unity project isn't on this computer, so its menu can't be used here.": "El proyecto de Unity de este avatar no está en este ordenador, así que su menú no se puede usar aquí.",
+  "The menu couldn't be read from the Unity project.": "No se pudo leer el menú del proyecto de Unity.",
+  "This avatar's menu has nothing that changes how it looks.": "El menú de este avatar no tiene nada que cambie su aspecto.",
+  "Switches that N4N0 can't show yet are not in this list.": "Los interruptores que N4N0 aún no puede mostrar no están en esta lista.",
+  "only partly shown here": "aquí solo se ve en parte",
+  "What swings by itself as your avatar moves. Switch off what misbehaves: it then stays as it was posed.": "Lo que se balancea solo cuando tu avatar se mueve. Desactiva lo que se porte mal: se quedará en su pose.",
+  "All movement": "Todo el movimiento",
+  "skirt, straps": "falda, correas",
+  "Tail": "Cola",
+  "Ears": "Orejas",
+  "Hair": "Pelo",
+  "Clothes": "Ropa",
+  "Body": "Cuerpo",
+  "Everything else": "Todo lo demás",
+  "Search parts, switches and shapes": "Buscar partes, interruptores y formas",
+  "Nothing of your avatar has that name.": "Nada de tu avatar se llama así.",
+  "Looking in your Unity project too…": "Buscando también en tu proyecto de Unity…",
+  "Parts": "Partes"
+}

@@ -2,6 +2,7 @@
 use crate::moves;
 use crate::world::{P, Size, p};
 use orbiters_character::format::Character;
+use orbiters_character::parts::Looks;
 use orbiters_character::light::Light;
 use orbiters_character::player::Player;
 use orbiters_character::stage::{Area, Made, Pipes, Rich, Shot, Stage};
@@ -50,14 +51,16 @@ pub struct Figure {
 const PICTURES: [u32; 2] = [512, 256];
 
 impl Figure {
-    /// `hidden`: its meshes that are off, of which nothing is made.
-    pub fn new(card: &Card, c: &Character, hidden: &[bool]) -> anyhow::Result<Self> {
+    /// `looks`: its meshes that are off, of which nothing is made, and what of it hangs still.
+    pub fn new(card: &Card, c: &Character, looks: &Looks) -> anyhow::Result<Self> {
+        let hidden = looks.hidden.as_slice();
         let pipes = Arc::new(Pipes::new(&card.device));
         // (One with everything off is made whole, and shows nothing.)
         let without = if hidden.len() >= c.meshes.len() && hidden.iter().all(|h| *h) { &[][..] } else { hidden };
         let made = Made { largest: PICTURES, without };
-        let (mut stage, player) = Stage::made(&card.device, &card.queue, pipes, c, &made, &|| false)?.ok_or_else(|| anyhow::anyhow!("it cannot stand"))?;
+        let (mut stage, mut player) = Stage::made(&card.device, &card.queue, pipes, c, &made, &|| false)?.ok_or_else(|| anyhow::anyhow!("it cannot stand"))?;
         stage.hidden = hidden.to_vec();
+        player.hold_still(&looks.still);
         // As small as it is here nobody sees these, and they cost a third of its picture.
         stage.rich = Rich { hollows: false, flares: false };
         Ok(Self { stage, player, light: daylight() })

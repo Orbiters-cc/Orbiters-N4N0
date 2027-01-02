@@ -25,6 +25,7 @@ pub mod strip;
 pub mod watch;
 
 use super::actions::Actions;
+use super::fingers;
 use super::{Presenter, SharedCtx};
 use super::orbit::block::{Block, HandNow};
 use crate::backend::Ctl;
@@ -67,6 +68,8 @@ pub struct Cx<'a, 'o> {
     pub controllers: [Option<u32>; 2],
     /// Cached `steamvr.time_since_vsync()` for this turn.
     pub since_vsync: Option<f32>,
+    /// The hands whose finger is at a part of the menu or its keyboard, as of the last turn: it touches nothing here.
+    pub fingers_away: [bool; 2],
 }
 
 /// What a turn did beyond its pictures.
@@ -246,6 +249,9 @@ pub struct Floating {
     reachable: bool,
     /// Pointing was active on the previous turn (avoids redundant reset/laser-hide work while idle).
     was_pointing: bool,
+    /// Each hand's finger at what floats, and how far in front of it, when it is at something ([`Floating::fingers_turn`]).
+    fingers: [fingers::Finger<Target>; 2],
+    finger_gaps: [Option<f32>; 2],
 }
 
 impl Floating {
@@ -285,6 +291,8 @@ impl Floating {
             resting: false,
             reachable: false,
             was_pointing: false,
+            fingers: Default::default(),
+            finger_gaps: [None; 2],
         })
     }
 
@@ -522,6 +530,7 @@ impl Floating {
         let (taken_triggers, taken_grips) = cx.actions.desk_block();
         let mut held = [HandNow::default(); 2];
         let mut gripped = [HandNow::default(); 2];
+        let mut finger_down = false;
         let outcome = match head.filter(|_| pointing) {
             Some(head) => {
                 self.was_pointing = true;
@@ -547,6 +556,15 @@ impl Floating {
                     codes: cx.codes.map(|c| c.map(|c| c.quad)),
                 };
                 screen::stand_in::lend(&mut hands, &targets, self.screen.as_ref().map(screen::Screen::under), now);
+                // A finger at something stands in for that hand's laser, its touch for the trigger (`overlay::fingers`).
+                let touches = self.fingers_turn(&cx, &targets, lasers, seconds);
+                for (hand, touch) in hands.iter_mut().zip(touches) {
+                    if let Some((hand, touch)) = hand.as_mut().zip(touch) {
+                        hand.tip = touch.ray;
+                        hand.trigger |= touch.down;
+                        finger_down |= touch.down;
+                    }
+                }
                 for i in 0..2 {
                     held[i].trigger = hands[i].map_or(triggers[i], |h| h.trigger);
                     gripped[i].trigger = hands[i].map_or(grabs[i], |h| h.grab);
@@ -572,6 +590,7 @@ impl Floating {
             None => {
                 if std::mem::take(&mut self.was_pointing) {
                     self.input.reset();
+                    self.fingers = Default::default();
                     for hand in 0..2 {
                         self.lasers.update(cx.overlay, cx.presenter, hand, None);
                     }
@@ -673,7 +692,7 @@ impl Floating {
         }
         // "Take a 3D picture" (the picture waits for VRChat's camera), or its cross. Unlike the two above it acts when let go
         // on the band, and a band gone or changed under the held trigger does nothing (verify-vr: presses on release).
-        let held = cx.actions.triggers().iter().any(|t| *t);
+        let held = finger_down || cx.actions.triggers().iter().any(|t| *t);
         let shown = notice.as_ref().map(|n| n.id);
         // A laser on it: its time starts again, so that it does not go while a press is coming (batch 1201 B).
         let pointed = shown.is_some() && outcome.prompt_hover && self.prompt.as_ref().is_some_and(|p| shown.is_some_and(|id| p.showing(BandOffer::Notice(id).id())));
@@ -945,6 +964,37 @@ impl Floating {
         turn.clicked |= screen.act(cx.backend, outcome, held_by, sticks, triggers.map(|t| t.trigger), dt, now);
     }
 
+    /// Each hand's finger at what floats within its reach: the watch and what stands beside it (the other hand's finger), the computer's screen and its
+    /// bar, and the cards before the eyes. At nothing while it is at the menu, nor while a hand moves the screen.
+    fn fingers_turn(&mut self, cx: &Cx<'_, '_>, targets: &Targets, lasers: [Option<vr::Matrix34>; 2], seconds: f32) -> [Option<fingers::Touch<Target>>; 2] {
+        let tips = cx.actions.index_tips(cx.steamvr, seconds, lasers);
+        let moving = self.input.holding().is_some();
+        let (screen, bar) = (targets.surfaces[PANEL].map(|s| s.quad), targets.bar);
+        std::array::from_fn(|h| {
+            let other = |on: Option<(usize, space::Quad)>| on.filter(|(hand, _)| *hand != h).map(|(_, quad)| quad);
+            let hung = targets.panel_on == Some(h);
+            let faces: Vec<_> = [
+                (Target::Surface(PANEL), screen.filter(|_| !hung)),
+                (Target::Bar, bar.filter(|_| !hung)),
+                (Target::Watch, other(targets.watch)),
+                (Target::Screen, other(targets.screen_button)),
+                (Target::Strip, other(targets.strip)),
+                (Target::Prompt, targets.prompt),
+                (Target::Stop, targets.stop),
+            ]
+            .into_iter()
+            .filter_map(|(key, quad)| Some(fingers::Face { key, quad: quad?, keys: false }))
+            .collect();
+            let was_down = self.fingers[h].is_down();
+            let touch = self.fingers[h].step(tips[h].filter(|_| !moving && !cx.fingers_away[h]), lasers[h].map(|tip| space::ray(&tip)), &faces);
+            if touch.is_some_and(|t| t.down) && !was_down {
+                cx.actions.pulse(cx.steamvr, h);
+            }
+            self.finger_gaps[h] = touch.map(|t| t.gap);
+            touch
+        })
+    }
+
     /// Each hand's laser as this turn's outcome says: from its tip to what it is on.
     #[allow(clippy::too_many_arguments)]
     fn lasers_for(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, outcome: &Outcome, hands: &[Option<HandIn>; 2], devices: &[Option<u32>; 2], head: &vr::Matrix34, targets: &Targets) {
@@ -960,7 +1010,7 @@ impl Floating {
                     Target::Screen => targets.screen_button?.1.transform,
                     Target::Code(c) => targets.codes[c]?.transform,
                 };
-                Some(laser::Laser { device, grip: h.grip, tip: h.tip, eyes: space::position(head), end: hit.point, surface, pressed: h.trigger })
+                Some(laser::Laser { device, grip: h.grip, tip: h.tip, eyes: space::position(head), end: hit.point, surface, pressed: h.trigger, finger: self.finger_gaps[hand] })
             });
             self.lasers.update(overlay, presenter, hand, laser);
         }

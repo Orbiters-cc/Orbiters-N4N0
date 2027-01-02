@@ -43,7 +43,7 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
             "b1317-shapes-no-project" => host.stage_no_shapes(),
             _ => host.stage_shapes(Some(made_up()), &[("Hips wide", 0.65), ("Claws long", 0.0), ("Tail fluffy", 0.4)]),
         }
-        clothes.shapes.find = match name {
+        clothes.find = match name {
             "b1317-shapes-search" => "nail".into(),
             "b1317-shapes-none-found" => "wheels".into(),
             _ => String::new(),

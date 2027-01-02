@@ -6,6 +6,7 @@ use super::face::Shapes;
 use super::since;
 use orbiters_character::format::Character;
 use orbiters_character::measure::Missing;
+use orbiters_character::parts::Looks;
 use orbiters_character::rig::Rig;
 use orbiters_character::stage::worn::Worn;
 use orbiters_character::stage::Stage;
@@ -16,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-pub type Load = Box<dyn FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Vec<bool>)> + Send>;
+pub type Load = Box<dyn FnOnce(Arc<AtomicBool>) -> anyhow::Result<(Arc<Character>, Looks)> + Send>;
 
 /// At most so many wait to be put on, and take so much of the card.
 const AT_MOST: usize = 4;
@@ -379,7 +380,7 @@ fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>, ur
     let gone = || stop.load(Ordering::Relaxed);
     card::ahead(luid);
     // (The projects' reader has its own word for stopping.)
-    let (character, hidden) = load(stop.clone())?;
+    let (character, looks) = load(stop.clone())?;
     let read = began.elapsed();
     if gone() {
         return Ok(None);
@@ -413,7 +414,7 @@ fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>, ur
     let bytes = stage.bytes();
     let (rig, skel, chains, binds) = player.into_parts();
     let mut worn = Worn::by(&card.device, stage, card.programs.clone());
-    worn.hide(hidden);
+    worn.hide(looks.hidden);
     // (The mirror's too: it opens at once.)
     worn.ready(&card.device, false);
     worn.ready(&card.device, true);
@@ -429,7 +430,8 @@ fn dress(avatar: &str, load: Load, luid: Option<u64>, stop: &Arc<AtomicBool>, ur
     }
     let all = began.elapsed();
     let rest = skel.world[rig.hips].x_axis.length();
-    let wearer = Wearer::new(rig.clone(), skel, chains, binds, How::default());
+    let mut wearer = Wearer::new(rig.clone(), skel, chains, binds, How::default());
+    wearer.hold_still(&looks.still);
     Ok(Some((Dress { avatar: avatar.to_string(), card, worn, wearer, rig, rest, shapes, stands_in, bytes, made: Instant::now() }, [read, opened - read, staged - opened, all - staged, all])))
 }
 
@@ -511,8 +513,8 @@ mod tests {
                 tries.locked().push((id, stands_in));
                 let nowhere = crate::home_character::NOWHERE;
                 match (there.load(Ordering::Relaxed), stands_in) {
-                    (true, _) => Ok((Arc::new(character(Build::HUMAN)), vec![])),
-                    (_, true) => Ok((crate::home_character::stand_in::character(), vec![])),
+                    (true, _) => Ok((Arc::new(character(Build::HUMAN)), Looks::default())),
+                    (_, true) => Ok((crate::home_character::stand_in::character(), Looks::default())),
                     _ => Err(fault(nowhere, None, nowhere)),
                 }
             })
@@ -576,7 +578,7 @@ mod tests {
                 let read = read.clone();
                 Box::new(move |_| {
                     *read.locked() += 1;
-                    Ok((Arc::new(character(Build::HUMAN)), vec![]))
+                    Ok((Arc::new(character(Build::HUMAN)), Looks::default()))
                 })
             })
         };
@@ -626,7 +628,7 @@ mod tests {
             let since = Instant::now();
             loop {
                 // (As the overlay does, now and then.)
-                w.want(&["theirs"], |_, _| Box::new(|_| Ok((Arc::new(character(Build::HUMAN)), vec![]))));
+                w.want(&["theirs"], |_, _| Box::new(|_| Ok((Arc::new(character(Build::HUMAN)), Looks::default()))));
                 let i = w.inner.locked();
                 assert!(i.failed.is_empty(), "{:?}", i.failed);
                 if let Some(d) = i.ready.iter().find(|d| !d.card.lost()) {

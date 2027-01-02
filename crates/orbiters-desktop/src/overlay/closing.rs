@@ -18,6 +18,7 @@ use crate::closing_look::render;
 use crate::closing_look::{color_of, layout, length, moves};
 #[cfg(windows)]
 use super::closing_fireworks::{Fireworks, Sent, Stage};
+use super::room::On;
 use super::Presenter;
 #[cfg(windows)]
 use crate::space;
@@ -178,6 +179,9 @@ pub struct Closing {
     fireworks: Option<Fireworks>,
     #[cfg(windows)]
     lit: Option<(Instant, bool)>,
+    /// What the pictures of a menu that stood in the room stand in: they stay with the person, as it did.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    room: On,
     #[cfg(windows)]
     copying: Option<Copying>,
     /// One of its overlays was bent the last time.
@@ -202,6 +206,7 @@ impl Closing {
             fireworks: None,
             #[cfg(windows)]
             lit: None,
+            room: On::Standing,
             #[cfg(windows)]
             copying: None,
             #[cfg(windows)]
@@ -295,6 +300,10 @@ impl Closing {
     }
 
     pub(super) fn follow(&mut self, _: &vr::Overlay, _: Instant, _: Option<(u32, Matrix34)>, _: impl Fn(usize) -> Option<Matrix34>) {}
+
+    pub(super) fn stand(&mut self, _: &vr::Overlay, _: Option<&Matrix34>, on: On) {
+        self.room = on;
+    }
 
     pub(super) fn step(&mut self, _: &vr::Overlay, _: &mut Presenter, _: Instant) -> Now {
         Now::Same
@@ -547,7 +556,7 @@ impl Closing {
         for ((plane, _), handle) in planes.iter().zip(&self.handles) {
             let _ = overlay.set_width_in_meters(*handle, plane.width_m);
             let _ = overlay.set_alpha(*handle, 1.0);
-            let _ = overlay.set_transform_absolute(*handle, &Matrix34 { m: plane.at });
+            let _ = self.room.tell(overlay, *handle, &self.room.told(&Matrix34 { m: plane.at }));
         }
         let bent = bends.iter().any(|b| *b > 0.0);
         if std::mem::replace(&mut self.bent, bent) || bent {
@@ -598,6 +607,24 @@ impl Closing {
             };
             if at > 0.0 {
                 moves.add(at, &pose);
+            }
+        }
+    }
+
+    /// Where the person's room is this turn (`overlay::room`): carried `by` so much since the last one, and what stands in it is told `on` this.
+    pub(super) fn stand(&mut self, overlay: &vr::Overlay, by: Option<&Matrix34>, on: On) {
+        let again = on != On::Standing || self.room != On::Standing;
+        self.room = on;
+        let Some(playing) = self.playing.as_mut() else { return };
+        for (((plane, _), ride), handle) in playing.planes.iter_mut().zip(&playing.rides).zip(&self.handles) {
+            if ride.is_some() {
+                continue;
+            }
+            if let Some(by) = by {
+                plane.at = space::compose(by, &Matrix34 { m: plane.at }).m;
+            }
+            if again || by.is_some() && matches!(on, On::Standing) {
+                let _ = on.tell(overlay, *handle, &on.told(&Matrix34 { m: plane.at }));
             }
         }
     }

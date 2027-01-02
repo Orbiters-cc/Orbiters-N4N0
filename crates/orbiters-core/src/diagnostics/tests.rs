@@ -374,7 +374,7 @@ fn off() -> crate::settings::Settings {
 }
 
 fn system() -> System {
-    System { os: "Windows 11 (10.0.22631)".into(), platform: "windows".into() }
+    System { os: "Windows 11 (10.0.22631)".into(), platform: "windows".into(), vr: None }
 }
 
 /// The network as a test sees it: what was posted, and what a hook does at each step.
@@ -784,6 +784,13 @@ fn a_send_carries_the_contract_s_fields() {
     let mut keys: Vec<&str> = payload["browserInfo"].as_object().unwrap().keys().map(String::as_str).collect();
     keys.sort();
     assert_eq!(keys, ["channel", "kind", "os", "platform", "session", "toolVersion", "trail"]);
+    // In VR, the models too: of the run of SteamVR the report was made in.
+    let models = super::vr_models::VrModels::of("Valve", "Index", &["Knuckles Left".into(), "LHR-0A1B2C3D".into()], Some("SteamVR tracking"));
+    let in_vr = System { vr: Some(super::vr_models::Session::begun(models)), ..system() };
+    assert_eq!(
+        send::payload(&report, &in_vr)["browserInfo"]["vr"],
+        serde_json::json!({"maker": "Valve", "headset": "Index", "controllers": "Knuckles Left, other", "chain": "SteamVR tracking"})
+    );
     assert_eq!(payload["tool"], "N4N0");
     assert!(!payload.to_string().contains("generation") && !payload.to_string().contains("\"env\""), "what binds it stays here");
     assert!(!payload["message"].as_str().unwrap().contains("Mira"));

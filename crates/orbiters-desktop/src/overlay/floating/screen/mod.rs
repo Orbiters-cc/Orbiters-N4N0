@@ -26,6 +26,7 @@ use super::input::{Outcome, Target, PANEL};
 use super::space::{self, Follow, Quad};
 use crate::backend::Ctl;
 pub use crate::computer_screen::OFFERED;
+use crate::overlay::room::On;
 use crate::overlay::{vr_log, Presenter, SharedCtx};
 use bar::{Bar, Part, Under};
 use orbiters_core::settings::{Hand, VrScreenSettings};
@@ -88,21 +89,21 @@ const LABELS_EVERY: Duration = Duration::from_millis(400);
 /// What SteamVR was last told of an overlay's place: in the room, or on a controller, which it then moves with the hand at the headset's
 /// own rate.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Told(Option<(Option<u32>, Matrix34, f32)>);
+pub struct Told(Option<(On, Matrix34, f32)>);
 
 impl Told {
     pub(in crate::overlay) fn tell(&mut self, overlay: &vr::Overlay, handle: vr::OverlayHandle, quad: &Quad, on: Option<(u32, Matrix34)>) {
-        let device = on.map(|(d, _)| d);
-        let at = on.map_or(quad.transform, |(_, grip)| space::compose(&space::inverse(&grip), &quad.transform));
-        if self.0.is_some_and(|(d, t, w)| d == device && w == quad.width && space::near(&t, &at, 0.0003, 0.00002)) {
+        self.tell_on(overlay, handle, quad, on.map_or(On::Standing, |(device, pose)| On::Device(device, pose)));
+    }
+
+    /// [`Told::tell`], in the person's room or wherever `on` says.
+    pub(in crate::overlay) fn tell_on(&mut self, overlay: &vr::Overlay, handle: vr::OverlayHandle, quad: &Quad, on: On) {
+        let at = on.told(&quad.transform);
+        if self.0.is_some_and(|(was, t, w)| was.like(&on) && w == quad.width && space::near(&t, &at, 0.0003, 0.00002)) {
             return;
         }
         let _ = overlay.set_width_in_meters(handle, quad.width);
-        let took = match device {
-            Some(d) => overlay.set_transform_device_relative(handle, d, &at),
-            None => overlay.set_transform_absolute(handle, &at),
-        };
-        self.0 = took.is_ok().then_some((device, at, quad.width));
+        self.0 = on.tell(overlay, handle, &at).is_ok().then_some((on, at, quad.width));
     }
 }
 

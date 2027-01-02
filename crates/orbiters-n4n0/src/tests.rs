@@ -3210,7 +3210,7 @@ fn n4n0_hands_its_menus_the_3d_captures_shares_them_and_reads_friends_while_shar
     let (host, n) = n4n0(Settings::default());
     // The app hands its captures over: the status has them for the overlay, the screen's menu directly.
     let row = CaptureRow { key: "C:/s/a".into(), world: "Rooftop".into(), phase: CapturePhase::Ready, ..Default::default() };
-    let view = CapturesView { latest: Some(row.clone()), history: vec![row.clone()], listed: true, note: String::new() };
+    let view = CapturesView { latest: Some(row.clone()), history: vec![row.clone()], listed: true, ..Default::default() };
     n.set_captures(view.clone());
     assert_eq!(host.view().captures, view);
     assert_eq!(n.n4n0.lock().unwrap().screen.menu.captures, view);

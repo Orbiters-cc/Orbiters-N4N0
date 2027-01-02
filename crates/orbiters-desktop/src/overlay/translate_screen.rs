@@ -177,6 +177,10 @@ pub(super) struct ScreenCx<'a, 'o> {
     pub status: &'a TranslateStatus,
     /// The language translated into, a website tag.
     pub target: &'a str,
+    /// The person's room (`overlay::room`): it stands in it.
+    pub room: super::room::Room,
+    /// Reduce motion is on.
+    pub still: bool,
 }
 
 /// What a turn of the screen did.
@@ -227,6 +231,8 @@ enum Drawn {
 #[derive(Default)]
 pub(super) struct ScreenHost {
     place: Standalone,
+    /// When it last had a turn.
+    turned: Option<Instant>,
     overlays: Option<Overlays>,
     showing: Option<Showing>,
     /// Pictures of this look or before are put away (it moved): never shown again.
@@ -306,7 +312,13 @@ impl ScreenHost {
                 return ScreenTurn::default();
             }
         }
-        self.place.follow(&head);
+        let room = cx.room.standing(0.0);
+        if let Some(room) = room.as_ref() {
+            self.place.in_room(room);
+        }
+        let dt = self.turned.replace(now).map_or(0.0, |was| now.saturating_duration_since(was).as_secs_f32());
+        self.place.follow_in(&head, Some(dt).filter(|_| !cx.still));
+        let on = super::room::On::of(&cx.room, cx.room.head(cx.steamvr, 0.0));
 
         // Who points at it, comes near it, presses its strip or its glass, takes it.
         let devices = [ControllerRole::LeftHand, ControllerRole::RightHand].map(|r| cx.steamvr.controller_index(r).filter(|&d| cx.poses.get(d as usize).is_some_and(|p| p.pose_is_valid)));
@@ -420,9 +432,9 @@ impl ScreenHost {
         let eyes = [vr::compositor::Eye::Left, vr::compositor::Eye::Right].map(|e| space::position(&space::compose(&head, &cx.steamvr.eye_to_head(e))));
         let last_picture = self.last_picture.clone();
         let Some(o) = self.overlays.as_mut() else { return turn };
-        let _ = cx.overlay.set_transform_absolute(o.screen, &frame);
-        let _ = cx.overlay.set_transform_absolute(o.strip, &strip_frame(&frame));
-        let _ = cx.overlay.set_transform_absolute(o.frame, &frame_frame(&frame));
+        for (handle, at) in [(o.screen, frame), (o.strip, strip_frame(&frame)), (o.frame, frame_frame(&frame))] {
+            let _ = on.tell(cx.overlay, handle, &on.told(&at));
+        }
         // The picture where its text is, while it shows there: only what both eyes see through the frame.
         let behind = picture.and_then(|f| Some((f, f.glass?))).filter(|(f, _)| !hold || f.pane.is_some_and(|p| read_here(&p.pose, &frame.m)));
         let bounds = behind.and_then(|(_, g)| glass::seen_through(&g, &frame.m, OUTER_M, eyes));
@@ -467,7 +479,7 @@ impl ScreenHost {
                 }
                 let (pose, width) = glass::placed(&g, b);
                 let _ = cx.overlay.set_width_in_meters(o.picture, width);
-                let _ = cx.overlay.set_transform_absolute(o.picture, &Matrix34 { m: pose });
+                let _ = on.tell(cx.overlay, o.picture, &on.told(&Matrix34 { m: pose }));
                 if !o.picture_visible {
                     let _ = cx.overlay.show(o.picture);
                     o.picture_visible = true;
@@ -535,6 +547,7 @@ impl ScreenHost {
         if let Some(lasers) = o.lasers.as_mut() {
             for hand in 0..2 {
                 let laser = hits[hand].zip(self.pointers[hand]).zip(devices[hand]).map(|(((k, hit), tip), device)| Laser {
+                    finger: None,
                     device,
                     grip: cx.poses[device as usize].device_to_absolute,
                     tip,

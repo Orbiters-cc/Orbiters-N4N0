@@ -84,6 +84,12 @@ impl Says {
     }
 }
 
+/// `_Color.g` is the second of `_Color`.
+fn part(k: &str) -> Option<(&str, usize)> {
+    let (of, axis) = k.rsplit_once('.')?;
+    Some((of, ["r", "g", "b", "a"].iter().position(|a| *a == axis).or_else(|| ["x", "y", "z", "w"].iter().position(|a| *a == axis))?))
+}
+
 /// The first `9.1` of a label such as `<color=#E75898ff>Poiyomi 9.1.30</color>` (a colour is no version).
 fn version(label: &str) -> Option<[u32; 2]> {
     let plain: String = label.split('<').map(|part| part.split_once('>').map_or(part, |p| p.1)).collect::<Vec<_>>().join(" ");
@@ -118,6 +124,28 @@ impl Props {
             let texture = self.textures.get(&locked).cloned().map(|v| self.textures.insert(k.clone(), v)).is_some();
             if number || color || texture {
                 self.renamed.insert(k);
+            }
+        }
+    }
+    /// The number an animation calls `_Hue`, `_Color.r` or `_MainTex_ST.x`.
+    pub(crate) fn number_at(&self, k: &str) -> Option<f32> {
+        let Some((of, axis)) = part(k) else { return self.floats.get(k).copied() };
+        if let Some(of) = of.strip_suffix("_ST") {
+            let (_, scale, offset) = self.textures.get(of)?;
+            return Some([scale[0], scale[1], offset[0], offset[1]][axis]);
+        }
+        self.colors.get(of).map(|c| c[axis])
+    }
+    pub(crate) fn tune(&mut self, numbers: &[(String, f32)]) {
+        for (k, v) in numbers {
+            let Some((of, axis)) = part(k) else {
+                self.floats.insert(k.clone(), *v);
+                continue;
+            };
+            if let Some((_, scale, offset)) = of.strip_suffix("_ST").and_then(|of| self.textures.get_mut(of)) {
+                if axis < 2 { scale[axis] = *v } else { offset[axis - 2] = *v }
+            } else if let Some(c) = self.colors.get_mut(of) {
+                c[axis] = *v;
             }
         }
     }

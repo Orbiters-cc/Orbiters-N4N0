@@ -157,10 +157,14 @@ pub enum RimBlend {
     /// The surface's own and its product with the rim's.
     Mixed,
     Screen,
+    /// Nothing by itself: its picture is a ball (a matcap), seen where a surface faces the same way, and it colours the rim after it.
+    Ball,
 }
 
 /// The most rims a material has.
 pub const RIMS: usize = 2;
+/// The most there are of them with the ball of one.
+pub const LAID: usize = RIMS + 1;
 
 /// Light a toon shader lays along the edges as one sees them. How much there is of it is a ramp over a measure of the surface: 0 where it
 /// is seen from the side and 1 where it faces the eye, or the other way round, to a power.
@@ -221,7 +225,7 @@ pub struct Material {
     /// How much of what is behind the whole body shows through it, 0 to 1; nothing of its own insides does. (The same.)
     #[serde(skip)]
     pub clear: f32,
-    /// At most [`RIMS`].
+    /// At most [`RIMS`], and the ball of one before it.
     pub rims: Vec<Rim>,
 }
 
@@ -255,6 +259,12 @@ impl Default for Material {
 }
 
 impl Material {
+    /// Its rims, each with the ball that colours it.
+    pub fn laid(&self) -> impl Iterator<Item = (&Rim, Option<&Rim>)> + '_ {
+        let ball = |i: usize| self.rims.get(i.checked_sub(1)?).filter(|b| b.blend == RimBlend::Ball);
+        self.rims.iter().enumerate().filter(|(_, r)| r.blend != RimBlend::Ball).map(move |(i, r)| (r, ball(i)))
+    }
+
     /// Every picture it shows.
     pub fn pictures(&self) -> impl Iterator<Item = usize> + '_ {
         [self.picture, self.normal_picture, self.surface_picture, self.emission_picture].into_iter().chain(self.rims.iter().map(|r| r.picture)).flatten()
@@ -351,7 +361,7 @@ impl Character {
             anyhow::ensure!(m.shapes.iter().flat_map(|x| &x.offsets).all(|o| (o.0 as usize) < v), "{}: a shape outside", m.name);
         }
         for m in &self.materials {
-            anyhow::ensure!(m.rims.len() <= RIMS, "{}: too many rims", m.name);
+            anyhow::ensure!(m.rims.len() <= LAID && m.laid().count() <= RIMS, "{}: too many rims", m.name);
             anyhow::ensure!(m.pictures().all(|p| p < self.pictures.len()), "{}: a picture outside", m.name);
         }
         let shape = |s: &ShapeAt| self.meshes.get(s.0).is_some_and(|m| s.1 < m.shapes.len());

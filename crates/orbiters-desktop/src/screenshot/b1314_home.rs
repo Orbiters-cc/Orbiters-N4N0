@@ -161,7 +161,7 @@ pub(super) fn shots(out: &Path, scenarios: &[Scenario]) -> anyhow::Result<()> {
 }
 
 /// All tools' facts, with everybody and everything its widgets can show; `full`: not, as somebody who is alone, signed out and without a headset has it.
-fn tools(sheet: Sheet, page: Vec<Widget>, full: bool) -> Facts {
+pub(super) fn tools(sheet: Sheet, page: Vec<Widget>, full: bool) -> Facts {
     let person = |i: usize, name: &str, line: &str, dot: Option<Color32>| Person {
         id: format!("usr_{i}"),
         key: SocialKey::Person(share_sheet::person_key(&format!("usr_{i}"))),
@@ -255,13 +255,13 @@ pub(super) fn pictures(ctx: &egui::Context, facts: &mut Facts) -> Vec<TextureHan
     all
 }
 
-fn widget(kind: &str, of: &str, size: Cells) -> Widget {
+pub(super) fn widget(kind: &str, of: &str, size: Cells) -> Widget {
     let kind = all_tools::kind_of(kind).expect("a kind");
     Widget { size, ..Widget::new(kind, of) }
 }
 
 /// A page as somebody with friends, worlds and avatars would have it.
-fn rich() -> Vec<Widget> {
+pub(super) fn rich() -> Vec<Widget> {
     vec![
         widget("friends", "", (3, 2)), widget("here", "", (2, 2)), widget("avatars", "", (3, 2)),
         widget("playing", "", (3, 2)), widget("world", "wrld_0", (2, 2)), widget("clock", "", (2, 1)), widget("walk", "", (1, 1)), widget("friend", "usr_0", (2, 1)), widget("light", "", (1, 1)),
@@ -327,6 +327,21 @@ pub(super) fn tools_shots(out: &Path, scenarios: &[Scenario]) -> anyhow::Result<
     orbiters_i18n::in_language(Language::Ja, || walk(out, "tools-ja", &snapshot, px, vec![Wait(40), On(tr("Fast walk"), 0.0, 0.0), Press, Wait(30), Shot("chosen")]))
 }
 
+/// `--only b1332-free-space-arranging` (batch 1332): Free space in the list to add from, put on the page, and made smaller, in a headset and on a screen.
+pub(super) fn free_space_shots(out: &Path, scenarios: &[Scenario]) -> anyhow::Result<()> {
+    use Do::*;
+    widgets::watch_controls();
+    let snapshot = base(scenarios).context("no scene b1252-lane")?;
+    for tag in ["tools-free-space", "tools-free-space-screen"] {
+        walk(out, tag, &snapshot, menus::page_px(), vec![
+            Wait(40), On("Tools", 0.0, 0.0), Press, Wait(40), Shot("1-list"),
+            On("Free space", 0.0, 0.0), Press, Wait(40), Shot("2-added"),
+            On("Small", 0.0, 0.0), Press, Wait(40), Shot("3-small"),
+        ])?;
+    }
+    Ok(())
+}
+
 fn walk(out: &Path, tag: &str, snapshot: &crate::state::Snapshot, px: [u32; 2], steps: Vec<Do>) -> anyhow::Result<()> {
     let ppp = px[0] as f32 / 1024.0;
     let ctx = egui::Context::default();
@@ -340,7 +355,7 @@ fn walk(out: &Path, tag: &str, snapshot: &crate::state::Snapshot, px: [u32; 2], 
     b1252_home::people(&ctx, tab.home_mut());
     groups::stand_in(&ctx, tab.home_mut(), snapshot);
     let mut map = tag.starts_with("tools").then(|| ToolsMap::new(snapshot));
-    let mut facts = Facts { desktop: tag.ends_with("screen"), ..tools(Sheet::Arrange, Vec::new(), true) };
+    let mut facts = Facts { desktop: tag.ends_with("screen"), free_space_bytes: if tag.contains("free-space") { 11_600_000_000 } else { 0 }, ..tools(Sheet::Arrange, Vec::new(), true) };
     let _pictures = pictures(&ctx, &mut facts);
     let mut sw = orbiters_ui::software::Software::new(px[0], px[1]);
     let (mut f, mut at) = (0u32, pos2(1.0, 1.0));

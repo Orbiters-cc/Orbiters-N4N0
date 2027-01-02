@@ -364,6 +364,30 @@ impl Artifact {
         failed.into_inner().map_or(mesh, Err)
     }
 
+    /// The names of a mesh's shapes, without the mesh: a few hundred kilobytes of a file that can have hundreds of megabytes.
+    pub(crate) fn shape_names(&self, id: i64) -> anyhow::Result<Vec<String>> {
+        let o = self.info.objects().iter().find(|o| o.id == id && o.class == 43).with_context(|| tr("an object its import did not make"))?;
+        let (start, size) = (self.info.data_offset + o.start, o.size as usize);
+        let head = self.bytes(start, size.min(1 << 16))?;
+        let corners = self.info.shape_corners(o, &head).filter(|r| r.end <= size && r.start >= 4 && r.start <= head.len());
+        // As a mesh whose shapes have no corners: what follows them is read until their names are in it.
+        let (before, from) = corners.map_or((0, 0), |r| (r.start, r.end));
+        let mut more = 1 << 17;
+        loop {
+            let rest = more.min(size - from);
+            let mut data = head[..before].to_vec();
+            if before > 0 {
+                data[before - 4..].fill(0);
+            }
+            data.extend(self.bytes(start + from as u64, rest)?);
+            match self.info.field(o, &data, "m_Shapes") {
+                Ok(v) => return Ok(v.get("channels").items().iter().map(|c| c.get("name").str_or("").to_owned()).collect()),
+                Err(e) if from + rest >= size => return Err(e),
+                Err(_) => more *= 8,
+            }
+        }
+    }
+
     /// What a picture was imported as: its fields, where in the file its pixels are, and how many bytes they are.
     pub(crate) fn picture(&self) -> anyhow::Result<(Value, u64, u64)> {
         let o = self.info.objects().iter().find(|o| o.class == 28).with_context(|| tr("an object its import did not make"))?;
@@ -811,6 +835,7 @@ pub(crate) mod tests {
             assert!(some.blend_shapes[1].frames == whole.blend_shapes[1].frames && some.blend_shapes[0].frames.is_empty() && some.blend_shapes[0].name == "Other");
             assert!(some.positions == whole.positions && some.uvs == whole.uvs && some.submeshes == whole.submeshes);
             assert!(a.character_mesh(40, &limits, |_, _| true).unwrap().blend_shapes[0].frames == whole.blend_shapes[0].frames);
+            assert_eq!(a.shape_names(40).unwrap(), ["Other", "Smile"]);
             std::fs::write(&path, &bytes[..bytes.len() - 200]).unwrap();
             assert!(a.character_mesh(40, &limits, |_, _| true).is_err());
         }

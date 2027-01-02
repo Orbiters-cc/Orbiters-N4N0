@@ -11,6 +11,7 @@ pub use crate::parts::vrchat_link::{Ask, Offer, Said, Standing, Status, Unread};
 use orbiters_core::app_log::OrLog as _;
 use orbiters_core::locks::*;
 use orbiters_core::vrchat_links::{self as links, Accounts};
+use orbiters_i18n::tr;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -28,6 +29,11 @@ const PROOF_EVERY: Duration = Duration::from_secs(30);
 const PROOF_FOR: Duration = Duration::from_secs(10 * 60);
 /// How often a server without linked accounts is asked again: the card updates itself soon after it gains them (b1203).
 const NOT_OFFERED_EVERY: Duration = Duration::from_secs(2 * 60);
+
+/// How long a Yes waits for the sign-in it opened (Orbiters' link for it lasts about as long).
+const WANTED_FOR: Duration = Duration::from_secs(20 * 60);
+/// Where the answers given while nobody is signed in are kept (no member has this key: theirs begin with the server).
+const NOBODY: &str = "nobody";
 
 /// What a failed read of the list means, for its own line (b1203).
 pub(crate) fn unread_of(e: &anyhow::Error) -> Unread {
@@ -132,13 +138,23 @@ pub(crate) struct Playing {
     pub picture: String,
 }
 
-/// What a press may act on, looked at from the snapshot: the account played, and this app's own VRChat session.
+/// What a press may act on: the account played, the one played before it in this run of the app, and this app's own VRChat session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Seen {
     /// The account of the person's own VRChat followed here, certain by its own log (Home's section, the popup).
     pub played: Option<Playing>,
+    /// The last account seen played in this run ([`Linker::last`]): the question waits for who comes to the window after the game.
+    pub last: Option<Playing>,
     /// This app's signed-in VRChat session.
     pub session: Option<Playing>,
+}
+
+impl Seen {
+    /// The account asked about: the one played, else the last one played, else the one the person signed in to here. What the app knows
+    /// by itself is enough to ask, with VRChat open or not (the owner, 2027-01-01: remove steps).
+    fn account(&self) -> Option<&Playing> {
+        self.played.as_ref().or(self.last.as_ref()).or(self.session.as_ref())
+    }
 }
 
 /// From the snapshot: the account played is the person's own VRChat's (the one followed, else the only one), driven by
@@ -173,7 +189,7 @@ fn session(s: &crate::state::Snapshot) -> Option<Playing> {
 }
 
 pub(crate) fn seen(s: &crate::state::Snapshot) -> Seen {
-    Seen { played: playing(s), session: session(s) }
+    Seen { played: playing(s), last: None, session: session(s) }
 }
 
 /// How long a VRChat account Orbiters refused as not linked is not named to it again, while nothing about its link changed.
@@ -240,6 +256,12 @@ pub(crate) struct Linker {
     pub claimed: Option<(String, Instant)>,
     /// The last account played: another one is read for at once.
     pub played: Option<String>,
+    /// The last account played, kept when VRChat closes ([`Seen::last`]). Of this computer, so it stays when the member changes.
+    pub last: Option<Playing>,
+    /// Yes pressed while nobody was signed in to Orbiters, and when: linked once the sign-in it opened is done ([`Self::settle`]).
+    pub wanted: Option<(Playing, Instant)>,
+    /// The accounts linked by name this run told Orbiters it plays.
+    pub told: BTreeSet<String>,
     pub store: Option<PathBuf>,
 }
 
@@ -249,8 +271,11 @@ impl Linker {
         if self.identity == identity {
             return false;
         }
-        let store = self.store.take();
-        *self = Linker { identity, store, ..Default::default() };
+        let (store, last) = (self.store.take(), self.last.take());
+        // (The sign-in it waits for is the one from nobody to somebody, and no other change.)
+        // ("Not now" said before it is not asked again after it.)
+        let (wanted, not_now) = if self.identity.is_none() { (self.wanted.take(), std::mem::take(&mut self.not_now)) } else { Default::default() };
+        *self = Linker { identity, store, last, wanted, not_now, ..Default::default() };
         true
     }
 
@@ -346,7 +371,7 @@ impl Linker {
         let open = self.open == Some(true);
         let room = open && self.accounts.is_some() && accounts.accounts.len() < accounts.max.max(1);
         // Asked with what is known here: Orbiters hears of the account only after Yes ([`Self::link`]).
-        let candidate = seen.played.as_ref().filter(|p| room && accounts.find(&p.vrchat_id).is_none()).map(|p| Offer {
+        let candidate = seen.account().filter(|p| room && accounts.find(&p.vrchat_id).is_none()).map(|p| Offer {
             vrchat_id: p.vrchat_id.clone(),
             display_name: p.name.clone(),
             image_url: p.picture.clone(),
@@ -367,6 +392,7 @@ impl Linker {
             friends_on_claim: accounts.friends_on_claim,
             accounts: accounts.accounts,
             offer,
+            sign_in: false,
             manual_offer,
             session: seen.session.as_ref().map(|p| p.vrchat_id.clone()),
             busy: self.busy.clone(),
@@ -375,6 +401,68 @@ impl Linker {
             // Said only while there is no list to show (a list read before stays, with the next read retried quietly).
             unread: self.unread.clone().filter(|_| self.accounts.is_none()),
         }
+    }
+
+    /// What shows while nobody is signed in to Orbiters: the same question, whose Yes opens the sign-in and then links. On the page alone,
+    /// never over the game: a browser opens. Nothing is sent before Yes.
+    pub fn signed_out(&self, seen: &Seen) -> Status {
+        let asked = read_store(&self.path()).remove(NOBODY).unwrap_or_default();
+        let offer = seen.account().filter(|p| !asked.never.contains(&p.vrchat_id) && !self.not_now.contains(&p.vrchat_id));
+        let offer = offer.map(|p| Offer { vrchat_id: p.vrchat_id.clone(), display_name: p.name.clone(), image_url: p.picture.clone(), ..Default::default() });
+        // (`about`: Yes was pressed, and the browser is waited for.)
+        let about = self.wanted.as_ref().map(|(p, _)| p.vrchat_id.clone());
+        Status { sign_in: offer.is_some(), offer, about, ..Default::default() }
+    }
+
+    /// A press while nobody is signed in; whether the sign-in is to open.
+    pub fn press_signed_out(&mut self, ask: Ask, seen: &Seen) -> bool {
+        match ask {
+            Ask::Link { vrchat_id } => {
+                let Some(p) = seen.account().filter(|p| p.vrchat_id == vrchat_id) else { return false };
+                self.wanted = Some((p.clone(), Instant::now()));
+                return true;
+            }
+            Ask::NotNow { vrchat_id } => {
+                self.not_now.insert(vrchat_id);
+            }
+            Ask::Never { vrchat_id } => {
+                let path = self.path();
+                let mut store = read_store(&path);
+                store.entry(NOBODY.into()).or_default().never.insert(vrchat_id);
+                write_store(&path, &store);
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// What needs no press any more, once the list was read: the Yes that opened the sign-in, and an account linked by name that is seen
+    /// playing here, which becomes the member's own (the owner, 2027-01-01: no screen for it).
+    pub fn settle(&mut self, seen: &Seen, remote: &dyn Remote, now: Instant) {
+        let Some(accounts) = self.accounts.as_ref().filter(|_| self.unread.is_none()) else { return };
+        let named = seen.played.as_ref().filter(|p| accounts.find(&p.vrchat_id).is_some_and(|a| a.how == links::NAME_MATCH) && !self.told.contains(&p.vrchat_id));
+        if let Some(p) = named.cloned() {
+            self.told.insert(p.vrchat_id.clone());
+            if let Ok(accounts) = remote.claim(&p.vrchat_id, &p.name) {
+                self.accounts = Some(accounts);
+            }
+        }
+        // (A gate or a list that could not be read yet keeps it for the next read.)
+        if self.open.is_none() {
+            return;
+        }
+        let Some((p, at)) = self.wanted.take() else { return };
+        let listed = self.accounts.as_ref().is_some_and(|a| a.find(&p.vrchat_id).is_some());
+        if listed || self.open != Some(true) || now.saturating_duration_since(at) > WANTED_FOR {
+            return;
+        }
+        self.about = Some((p.vrchat_id.clone(), p.name.clone()));
+        let said = self.link(&p, remote);
+        if !matches!(said, Said::Failed { .. }) {
+            self.remember(|a| a.answered(&p.vrchat_id));
+            self.not_now.insert(p.vrchat_id);
+        }
+        self.said = Some(said);
     }
 
     /// One press. `now` looks at what is seen here when the press runs (never what was seen when it was shown): a press on
@@ -393,7 +481,7 @@ impl Linker {
                 a.never.insert(vrchat_id);
             }),
             Ask::Link { vrchat_id } => {
-                let Some(p) = now().played.filter(|p| p.vrchat_id == vrchat_id) else { return };
+                let Some(p) = now().account().filter(|p| p.vrchat_id == vrchat_id).cloned() else { return };
                 if self.open != Some(true) || self.accounts.as_ref().is_none_or(|a| a.find(&vrchat_id).is_some()) {
                     return;
                 }
@@ -521,14 +609,38 @@ impl super::Controller {
     pub(super) fn vrchat_link_tick(self: &Shared) -> Option<Duration> {
         let (account, stamp) = self.account_api_for();
         let identity = stamp.account.as_ref().map(|member| format!("{}|{member}", stamp.server));
-        let seen_then = seen(&self.view());
+        let mut seen_then = seen(&self.view());
         let played = seen_then.played.clone();
         let (asks, due) = {
             let mut l = self.vrchat_link.locked();
+            if played.is_some() {
+                l.last = played.clone();
+            }
+            seen_then.last = l.last.clone();
             if l.follow(identity.clone()) {
                 drop(l);
                 self.update_if(|s| std::mem::take(&mut s.vrchat_link) != Status::default());
                 l = self.vrchat_link.locked();
+            }
+            if identity.is_none() {
+                // (Only once the saved account was read: "nobody" is never said of somebody whose sign-in is being looked at.)
+                let nobody = matches!(self.view().account.state, crate::state::AccountState::SignedOut | crate::state::AccountState::SigningIn);
+                let asks = std::mem::take(&mut l.asks);
+                let mut sign_in = false;
+                for ask in asks {
+                    sign_in |= nobody && l.press_signed_out(ask, &seen_then);
+                }
+                let status = if nobody { l.signed_out(&seen_then) } else { Status::default() };
+                drop(l);
+                self.update_if(|s| {
+                    let changed = s.vrchat_link != status;
+                    s.vrchat_link = status;
+                    changed
+                });
+                if sign_in {
+                    self.vrchat_link_sign_in();
+                }
+                return None;
             }
             let changed = l.played != played.as_ref().map(|p| p.vrchat_id.clone());
             l.played = played.as_ref().map(|p| p.vrchat_id.clone());
@@ -554,12 +666,14 @@ impl super::Controller {
         }
         // Looked at again before each change: still this member on this server with this very credential, and what is seen
         // now; another member or credential since, and nothing is seen (review L10, consent).
-        let now = || if self.account_api_for().1 == stamp { seen(&self.view()) } else { Seen::default() };
+        let last = seen_then.last.clone();
+        let now = || if self.account_api_for().1 == stamp { Seen { last: last.clone(), ..seen(&self.view()) } } else { Seen::default() };
         for ask in asks {
             work.press(ask, &remote, &now);
         }
         if due.is_zero() || work.read_at.is_none() {
             work.read(&remote, Instant::now());
+            work.settle(&now(), &remote, Instant::now());
         }
         work.busy = None;
         let wait = work.due(Instant::now());
@@ -572,7 +686,7 @@ impl super::Controller {
             // Presses made meanwhile stay for the next turn.
             work.asks = std::mem::take(&mut l.asks);
             *l = work;
-            (l.status(&seen(&self.view())), !l.asks.is_empty())
+            (l.status(&Seen { last: l.last.clone(), ..seen(&self.view()) }), !l.asks.is_empty())
         };
         self.update_if(|s| {
             let changed = s.vrchat_link != status;
@@ -580,6 +694,16 @@ impl super::Controller {
             changed
         });
         Some(if again { Duration::ZERO } else { wait })
+    }
+
+    /// The sign-in a Yes opens while nobody is signed in: the same as every "Sign in to Orbiters".
+    fn vrchat_link_sign_in(self: &Shared) {
+        let ctl = self.clone();
+        orbiters_core::threads::start("sign-in", move || {
+            if let Err(e) = ctl.sign_in() {
+                ctl.notify(super::NoticeKind::Error, tr!("Could not start the sign-in: {error}", error = e));
+            }
+        });
     }
 
     fn publish_vrchat_link(&self, l: &Linker, seen: &Seen) {

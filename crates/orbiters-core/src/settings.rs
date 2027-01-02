@@ -941,6 +941,8 @@ pub struct OrbitSettings {
     /// How large the panels are in VR against where they are measured to be, one of [`OrbitSettings::VR_SIZES`]: VRChat
     /// scales its menus with things only the headset shows.
     pub vr_size: f32,
+    /// How large the menu that stands in the room is against that: what two hands on its ends made it ([`OrbitSettings::stand_size`]).
+    pub vr_stand_size: f32,
     /// How large All tools and the other pages (sheets) are, against the rest of these menus (Enzo, 2026-12-03: "Make the all tools
     /// menu scalable with a setting in the settings page"): in a headset, one of [`OrbitSettings::PAGE_SIZES_VR`] (on top of
     /// [`OrbitSettings::vr_size`]), and around VRChat's window, one of [`OrbitSettings::PAGE_SIZES_DESKTOP`].
@@ -1016,6 +1018,13 @@ impl OrbitSettings {
     /// Around VRChat's window: no larger than today's, as the page stands between VRChat's Quick Menu's side tiles, which stay (an owner
     /// decision); smaller lets more of the game show.
     pub const PAGE_SIZES_DESKTOP: [f32; 3] = [0.8, 0.9, 1.0];
+
+    pub const STAND_SIZES: std::ops::RangeInclusive<f32> = 0.5..=2.5;
+
+    /// The size of the menu that stands in the room, kept within its bounds.
+    pub fn stand_size(&self) -> f32 {
+        if self.vr_stand_size.is_finite() { self.vr_stand_size.clamp(*Self::STAND_SIZES.start(), *Self::STAND_SIZES.end()) } else { 1.0 }
+    }
 
     /// The page's size where it shows, kept within its steps' bounds.
     pub fn page_size(&self, desktop: bool) -> f32 {
@@ -1134,7 +1143,7 @@ impl OrbitSettings {
 
 impl Default for OrbitSettings {
     fn default() -> Self {
-        Self { camera_tiles: true, camera_pattern: false, camera_frame_clock: false, camera_grab_reposition: true, camera_grab_reposition_default: true, codes_in_view: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Normal, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_pages_on_controller: false, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false, closing: ClosingEffect::None, closing_color: Self::FIRE }
+        Self { camera_tiles: true, camera_pattern: false, camera_frame_clock: false, camera_grab_reposition: true, camera_grab_reposition_default: true, codes_in_view: false, immersive_turn: true, layout: OrbitLayout::Wing, theme: MenuLook::Modern, accent: [0x00, 0xda, 0x6d], accent_own: false, retro_color: [0x2b, 0xe3, 0x6a], retro_pictures: false, keep_looks: false, wheel_pick: WheelPick::Both, wheel_rest_ms: 600, mac_mouse_and_camera: true, hidden: false, rendering: MenuRendering::Normal, display: MenuDisplay::AvatarScreen, wheel: true, wheel_left: true, wheel_right: true, quick_menu: true, vr_size: 1.0, vr_stand_size: 1.0, page_size_vr: 1.0, page_size_desktop: 1.0, vr_motion: VrMotion::Springy, camera_tools_on: CameraToolsOn::Camera, vr_smoothing_quick_menu_ms: 35.0, vr_smoothing_wheel_ms: 20.0, vr_pages_on_controller: false, vr_wheel_hold_ms: Self::DEFAULT_WHEEL_HOLD_MS, vr_wheel_hold_default: Self::DEFAULT_WHEEL_HOLD_MS, friends_with_n4n0: false, hidden_wheel: false, closing: ClosingEffect::None, closing_color: Self::FIRE }
     }
 }
 

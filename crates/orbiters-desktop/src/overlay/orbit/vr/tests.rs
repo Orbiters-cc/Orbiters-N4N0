@@ -3228,6 +3228,108 @@ fn the_held_menu_is_told_on_its_controller_and_let_go_stays_where_it_was() {
     *controls.poses.locked() = was;
 }
 
+/// Fast walk carries the person through the standing space (2027-01-01, the owner: "it teleports"): every part of the menu that stands before them is in
+/// its place before them in every frame of the game, which is drawn from where the play space was as the frame began; by the driver's way it is told on
+/// the headset for as long as that walk goes on. After it, it is told in the room again, in the same place before them.
+#[cfg(windows)]
+#[test]
+fn the_menu_goes_with_the_person_while_fast_walk_carries_them() {
+    use crate::overlay::floating::{screen::stand_in, space};
+    use crate::overlay::room::Room;
+    use orbiters_core::locks::Locked;
+    use orbiters_smooth::WalkNow;
+    let _one = stand_in::ONE_TEST.locked();
+    let steamvr = vr::Client::connect_stand_in().unwrap();
+    let overlay = steamvr.overlay().unwrap();
+    let backend: Ctl = Arc::new(crate::screenshot::Still);
+    let mut orbit = OrbitVr::new(&overlay, "cc.orbiters.test.walked", backend.clone()).unwrap();
+    let mut presenter = Presenter { gpu: None, adapter: None, retry: None, refusals: 0 };
+    let mut actions = Actions::unavailable_for_tests();
+    let mut snap = crate::screenshot::idle_snapshot(&Default::default(), &[]);
+    (snap.steamvr.running, snap.steamvr.overlay, snap.vrchat.running, snap.vrchat.world.in_world) = (true, true, true, true);
+    let snap = Arc::new(snap);
+    let mut room = Room::default();
+    let mut turn = |orbit: &mut OrbitVr, walk: WalkNow, soon: bool| {
+        room.turn(&steamvr, walk, soon);
+        orbit.room_is(room);
+        drop(orbit.update(Cx {
+            overlay: &overlay, steamvr: &steamvr, presenter: &mut presenter, snap: &snap, backend: &backend, actions: &mut actions,
+            input_read: false, pads: &mut None, dashboard: false, elsewhere: false, in_game: true, before: None, mirror: None,
+            frame: 1.0 / 72.0, game_frame: Some(1.0 / 24.0), world_status: Default::default(), prediction: 0.0, vsync: None,
+        }));
+    };
+    let controls = vr::stand_in::controls();
+    let was = *controls.poses.locked();
+    // Each part before the headset at `head`: what the person sees of it.
+    let seen = |head: Matrix34| -> Vec<(String, Option<u32>, Matrix34)> {
+        controls.overlays().into_iter().filter(|(key, shown, _)| *shown && key.starts_with("cc.orbiters.test.walked")).filter_map(|(key, _, at)| at.map(|(on, at)| (key, on, if on == Some(0) { at } else { space::compose(&space::inverse(&head), &at) }))).collect()
+    };
+    let same = |what: &str, before: &[(String, Option<u32>, Matrix34)], on: Option<u32>, head: Matrix34| {
+        let now = seen(head);
+        assert_eq!(now.len(), before.len(), "{what}");
+        for (key, device, at) in now {
+            let (_, _, then) = before.iter().find(|(k, ..)| *k == key).unwrap();
+            assert!(device == on && space::near(&at, then, 0.001, 1e-5), "{what}: {key} on {device:?} went from {then:?} to {at:?}");
+        }
+    };
+    orbit.ask_standalone(super::super::standalone::Ask::Open);
+    let until = Instant::now() + Duration::from_secs(20);
+    while !orbit.last_shown || seen(was[0]).is_empty() || !orbit.panels.all().filter(|p| p.shown).all(|p| p.painted && p.appear.settled()) {
+        assert!(Instant::now() < until, "the menu never came up");
+        turn(&mut orbit, WalkNow::default(), false);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    turn(&mut orbit, WalkNow::default(), false);
+    let before = seen(was[0]);
+    assert!(before.len() > 2, "{before:?}");
+    same("at rest", &before, None, was[0]);
+    let walk = |by: [f32; 3], play: bool| {
+        controls.poses.locked().iter_mut().for_each(|m| (0..3).for_each(|i| m.m[i][3] += by[i]));
+        if play {
+            (0..3).for_each(|i| controls.carried.locked()[i] += by[i]);
+        }
+    };
+    // Through the play space at 12 m/s: it moves at each turn of ours, and the game's frames are two to four turns long. A frame is put together with what is
+    // told as the next begins, and was drawn from where the headset was as it began itself.
+    let step = [0.1, 0.0, -0.13];
+    let mut drawn = controls.poses.locked()[0];
+    *controls.draws_from.locked() = Some(drawn);
+    for n in 0..60 {
+        if [0, 2, 6].contains(&(n % 9)) {
+            same(&format!("the play space, turn {n}"), &before, None, drawn);
+            drawn = controls.poses.locked()[0];
+            *controls.draws_from.locked() = Some(drawn);
+        }
+        walk(step, true);
+        turn(&mut orbit, WalkNow::default(), false);
+    }
+    let here = || controls.poses.locked()[0];
+    *controls.draws_from.locked() = Some(here());
+    turn(&mut orbit, WalkNow::default(), false);
+    same("as the walk stops", &before, None, here());
+    std::thread::sleep(Duration::from_millis(400));
+    turn(&mut orbit, WalkNow::default(), false);
+    same("still again after the play space", &before, None, here());
+    // Through the driver: its walk is in the raw poses too.
+    let mut by = [0.0f32; 3];
+    for n in 0..48 {
+        (0..3).for_each(|i| by[i] += step[i]);
+        walk(step, false);
+        turn(&mut orbit, WalkNow { offset: by, velocity: step.map(|v| v * 72.0) }, false);
+        same(&format!("the driver, turn {n}"), &before, Some(0), here());
+        // A turn of ours that comes late moves nothing either.
+        walk([0.0; 3], false);
+    }
+    turn(&mut orbit, WalkNow { offset: by, velocity: [0.0; 3] }, false);
+    same("just stopped", &before, Some(0), here());
+    std::thread::sleep(Duration::from_millis(400));
+    turn(&mut orbit, WalkNow { offset: by, velocity: [0.0; 3] }, false);
+    same("stood still again", &before, None, here());
+    *controls.poses.locked() = was;
+    *controls.carried.locked() = [0.0; 3];
+    *controls.draws_from.locked() = None;
+}
+
 /// The page closed with an effect while the tiles stay, on a hand that moves and with VRChat slow: the effect goes on the controller, the tiles lie in the
 /// room, each as far behind the hand as without the other (batch 1237: they shared one memory of the way they went, and pushed each other ahead of the
 /// hand and behind it at every turn, by centimetres). Seen only with a controller that says how fast it goes.

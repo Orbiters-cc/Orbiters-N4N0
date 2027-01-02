@@ -282,7 +282,7 @@ fn nothing_chosen(saved: &str, ours: &str) -> bool {
     theirs.iter().all(|(set, theirs)| {
         let Some(default) = defaults.get(set) else { return true };
         let Some(all) = theirs.as_object() else { return false };
-        if all.iter().any(|(k, v)| k != "sources" && k != "poses" && !empty(v)) {
+        if all.iter().any(|(k, v)| k != "sources" && k != "poses" && !empty(v) && *v != default[k.as_str()]) {
             return false;
         }
         let poses = |b: &Value| -> BTreeSet<(String, String)> {

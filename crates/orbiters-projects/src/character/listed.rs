@@ -15,14 +15,17 @@ const BUILT_IN: &str = "0000000000000000e000000000000000";
 /// What a tool put on an avatar calls itself, or what holds it: a camera, a pen, what shows where a thing goes. Nobody wears those.
 const TOOLS: [&str; 7] = ["vrclens", "vrlabs", "marker", "gogoloco", "gogo loco", "placement reference", "ft_debug"];
 
-/// Everything of the avatar that has a mesh, in the order of its hierarchy. `rig`: of all of it, tools too.
-pub(super) fn list(c: &Character, rig: &Rig, graph: &Graph, loader: &Loader) -> Vec<Listed> {
+/// Everything of the avatar that has a mesh, in the order of its hierarchy. `rig`: of all of it, tools too. `told`: the
+/// objects that are there as the avatar's menu was set so.
+pub(super) fn list(c: &Character, rig: &Rig, graph: &Graph, loader: &Loader, told: &HashSet<usize>) -> Vec<Listed> {
     let mut active = vec![true; c.skeleton.len()];
+    let mut by_menu = vec![false; c.skeleton.len()];
     let mut objects: Vec<_> = rig.objects.iter().map(|(&go, &o)| (o, go)).collect();
     objects.sort_unstable();
     for (o, go) in objects.into_iter().filter(|x| x.0 > 0) {
         let on = matches!(graph.objects.get(&go), Some(Obj::GameObject(node)) if node.active);
         active[o] = on && c.skeleton.parent(o).is_none_or(|p| active[p]);
+        by_menu[o] = told.contains(&o) || c.skeleton.parent(o).is_some_and(|p| by_menu[p]);
     }
     let (mut lower, mut filters, mut renderers) = (HashSet::new(), HashMap::new(), vec![]);
     for (&k, obj) in &graph.objects {
@@ -63,7 +66,7 @@ pub(super) fn list(c: &Character, rig: &Rig, graph: &Graph, loader: &Loader) -> 
             MeshSource::None => false,
         };
         if worn || (there() && !ours[o] && !of_a_tool(o) && !painted_ours(r)) {
-            listed.push(Listed { renderer: k, part: Part { name, key, worn, is: Is::Named } });
+            listed.push(Listed { renderer: k, part: Part { name, key, worn, is: Is::Named, told: by_menu[o] } });
         }
     }
     listed

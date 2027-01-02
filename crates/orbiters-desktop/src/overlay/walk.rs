@@ -248,6 +248,9 @@ fn distance(a: &Matrix34, b: &Matrix34) -> f32 {
     (0..3).map(|r| (a.m[r][3] - b.m[r][3]).powi(2)).sum::<f32>().sqrt()
 }
 
+/// VRChat sets off this soon after the stick is pushed, or not at all.
+const SETS_OFF_WITHIN: Duration = Duration::from_millis(700);
+
 /// How far the stick is pushed (0 to 1, the dead zone removed; 0 for a reading that is not a number).
 pub fn push(stick: [f32; 2]) -> f32 {
     if !(stick[0].is_finite() && stick[1].is_finite()) {
@@ -786,6 +789,8 @@ pub struct WalkBoost {
     last: Option<Instant>,
     /// The manifest could not be loaded: said once.
     gate: Gate,
+    /// Since when the stick is pushed with nothing in the walk's way.
+    pushed_at: Option<Instant>,
     /// How fast the boost dragged the play space on the last frame (m/s; 0 when it did not).
     boost: f32,
     /// The play space moved on the last frame.
@@ -865,6 +870,7 @@ impl WalkBoost {
             last: None,
             gate: Gate::default(),
             boost: 0.0,
+            pushed_at: None,
             moving: false,
             seen: None,
             changed: None,
@@ -1159,6 +1165,17 @@ impl WalkBoost {
     /// Nothing to do this frame: off, and nothing walked is left to give back.
     fn at_rest(&self, settings: &WalkBoostSettings) -> bool {
         !settings.enabled && !self.has_active_state()
+    }
+
+    /// What the driver adds to every device's pose now, and how fast that goes on.
+    pub fn driven_by(&self) -> WalkNow {
+        self.driver.as_ref().map_or_else(WalkNow::default, |d| d.current(Duration::ZERO))
+    }
+
+    /// The driver is about to walk the person: the stick was pushed a moment ago (or the walk goes on). VRChat's own first step, which the walk waits for, is
+    /// later than that. A stick pushed for longer without a step is not a walk.
+    pub fn sets_off(&self) -> bool {
+        self.path == WalkPath::Driver && (self.boost > 0.0 || self.pushed_at.is_some_and(|at| at.elapsed() < SETS_OFF_WITHIN))
     }
 
     /// What the driver adds to every pose now, whoever wrote it: an earlier overlay's too.
@@ -1528,6 +1545,7 @@ impl WalkBoost {
         let held = self.held_back(m, now);
         let stick = if held.is_none() && m.input_read { stick() } else { None };
         let pushed = stick.is_some_and(|s| push(s) > 0.0);
+        self.pushed_at = pushed.then(|| self.pushed_at.unwrap_or(now));
         let was_carrying = self.gate.since.is_some();
         let boost = std::mem::take(&mut self.boost);
         let carries = self.gate.carries(now, pushed, m.motion.as_ref());

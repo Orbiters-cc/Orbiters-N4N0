@@ -1,0 +1,2 @@
+# Batch 1329, the avatar's own menu and what of it swings, in "Customize" on Home.
+crates/orbiters-desktop/src/pages/home/own_menu.rs

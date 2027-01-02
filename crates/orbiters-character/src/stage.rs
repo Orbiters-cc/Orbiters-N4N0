@@ -288,7 +288,7 @@ impl Pipes {
             avatar: layout("character", &[entry(0, S::VERTEX, storage), entry(1, S::VERTEX, storage), entry(2, S::VERTEX_FRAGMENT, storage)]),
             material: layout(
                 "character material",
-                &[entry(0, S::VERTEX_FRAGMENT, uniform), entry(1, S::FRAGMENT, float), entry(2, S::FRAGMENT, filtering), entry(3, S::FRAGMENT, float), entry(4, S::FRAGMENT, float), entry(5, S::FRAGMENT, float), entry(6, S::FRAGMENT, float), entry(7, S::FRAGMENT, float)],
+                &[entry(0, S::VERTEX_FRAGMENT, uniform), entry(1, S::FRAGMENT, float), entry(2, S::FRAGMENT, filtering), entry(3, S::FRAGMENT, float), entry(4, S::FRAGMENT, float), entry(5, S::FRAGMENT, float), entry(6, S::FRAGMENT, float), entry(7, S::FRAGMENT, float), entry(8, S::FRAGMENT, float)],
             ),
             things: layout("character things", &[entry(0, S::VERTEX_FRAGMENT, storage)]),
             picture: layout("character thing", &[entry(0, S::FRAGMENT, float), entry(1, S::FRAGMENT, filtering)]),
@@ -850,18 +850,18 @@ fn linear_of(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-/// The pictures a material shows, in the order of their places on the card.
-const SHOWN: usize = 4 + RIMS;
+/// The pictures a material shows, in the order of their places on the card: the last is the ball one of its rims is coloured by.
+const SHOWN: usize = 5 + RIMS;
 fn shown(m: &Material) -> [Option<usize>; SHOWN] {
-    let rim = |i: usize| m.rims.get(i).and_then(|r| r.picture);
-    [m.picture, m.normal_picture, m.surface_picture, m.emission_picture, rim(0), rim(1)]
+    let rim = |i: usize| m.laid().nth(i).and_then(|(r, _)| r.picture);
+    [m.picture, m.normal_picture, m.surface_picture, m.emission_picture, rim(0), rim(1), m.laid().find_map(|(_, ball)| ball?.picture)]
 }
 
 /// Less of a thing than one sees.
 const NOTHING: f32 = 0.004;
 
 fn material_uniform(m: &Material, has: [bool; SHOWN]) -> [f32; 28 + 16 * RIMS] {
-    let [picture, normal, surface, emission, tint, tint2] = has.map(|b| f32::from(u8::from(b)));
+    let [picture, normal, surface, emission, tint, tint2, ball] = has.map(|b| f32::from(u8::from(b)));
     let alpha = match m.alpha {
         Alpha::Opaque => 0.0,
         Alpha::Cutout => 1.0,
@@ -893,15 +893,17 @@ fn material_uniform(m: &Material, has: [bool; SHOWN]) -> [f32; 28 + 16 * RIMS] {
         m.metallic, m.smoothness, m.normal_scale, surface, //
         m.emission[0], m.emission[1], m.emission[2], emission, //
         m.shade[0], m.shade[1], m.shade[2], m.shade_border, //
-        m.shade_blur, normal, m.rims.len().min(RIMS) as f32, m.clear,
+        m.shade_blur, normal, m.laid().take(RIMS).count() as f32, m.clear,
     ]);
-    for (to, (r, tint)) in out[28..].as_chunks_mut::<16>().0.iter_mut().zip(m.rims.iter().zip([tint, tint2])) {
+    for (to, ((r, by), tint)) in out[28..].as_chunks_mut::<16>().0.iter_mut().zip(m.laid().zip([tint, tint2])) {
         let on = |b: bool| f32::from(u8::from(b));
+        let c: [f32; 4] = std::array::from_fn(|i| r.color[i] * by.map_or(1.0, |b| b.color[i]));
+        let ball = if by.is_some_and(|b| b.picture.is_some()) { ball } else { 0.0 };
         *to = [
-            r.color[0], r.color[1], r.color[2], r.color[3], //
+            c[0], c[1], c[2], c[3], //
             on(r.outward), r.power, r.begins, r.whole, //
             r.blend as u8 as f32, r.of_base, r.laid, r.glow, //
-            r.light[0], r.light[1], r.light[2], on(r.smooth) + 2.0 * tint,
+            r.light[0], r.light[1], r.light[2], on(r.smooth) + 2.0 * tint + 4.0 * ball,
         ];
     }
     out
@@ -909,7 +911,7 @@ fn material_uniform(m: &Material, has: [bool; SHOWN]) -> [f32; 28 + 16 * RIMS] {
 
 /// Bright enough by itself that there is a glow round it.
 fn glows(m: &Material) -> bool {
-    m.emission.iter().any(|e| *e > 0.9) || m.rims.iter().any(|r| r.color[..3].iter().any(|c| c * r.color[3] * r.glow > 0.9))
+    m.emission.iter().any(|e| *e > 0.9) || m.laid().any(|(r, by)| (0..3).any(|i| r.color[i] * by.map_or(1.0, |b| b.color[i]) * r.color[3] * r.glow > 0.9))
 }
 
 /// The pictures some material of it shows, on the graphics card.
@@ -970,8 +972,8 @@ impl Clothes {
             let find = |i: Option<usize>| pictures.get(i?)?.as_ref();
             let all = shown(m).map(find);
             let uniform = upload.filled(d, "character material", bytemuck::cast_slice(&material_uniform(m, all.map(|x| x.is_some()))), wgpu::BufferUsages::UNIFORM);
-            let [picture, normal, surface, emission, tint, tint2] = all.map(|x| wgpu::BindingResource::TextureView(x.unwrap_or(&white)));
-            bound(d, "character material", &pipes.material, &[uniform.as_entire_binding(), picture, wgpu::BindingResource::Sampler(&pipes.repeat), normal, surface, emission, tint, tint2])
+            let [picture, normal, surface, emission, tint, tint2, ball] = all.map(|x| wgpu::BindingResource::TextureView(x.unwrap_or(&white)));
+            bound(d, "character material", &pipes.material, &[uniform.as_entire_binding(), picture, wgpu::BindingResource::Sampler(&pipes.repeat), normal, surface, emission, tint, tint2, ball])
         };
         // (A picture and its smaller ones are a third more.)
         let seen = |v: &wgpu::TextureView| u64::from(v.texture().width()) * u64::from(v.texture().height()) * 16 / 3;

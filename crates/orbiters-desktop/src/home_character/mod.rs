@@ -1202,8 +1202,12 @@ impl Host {
     /// That is so from now on; none: as in the game. `held`: its slider is still held.
     pub fn set_param(&mut self, item: &menu::Item, to: Option<f32>, held: bool) {
         // (What is as in the game is no choice.)
-        let to = to.filter(|v| (v - item.own).abs() > 0.004);
-        self.choice.set_param(&item.param, to);
+        let choice = |to: f32, own: f32| Some(to).filter(|v| (v - own).abs() > 0.004);
+        let to = to.unwrap_or(item.own);
+        for b in item.brings(to) {
+            self.choice.set_param(&b.param, choice(b.to, b.own));
+        }
+        self.choice.set_param(&item.param, choice(to, item.own));
         self.menu.hold(held);
         self.stills = None;
         self.looks();
@@ -2034,7 +2038,7 @@ mod tests {
                 let hat = hat.clone();
                 Arc::new(move |_, wearing, _| {
                     assert!(wearing.set.is_empty(), "as it is in the game");
-                    let hat = character::Control { path: vec!["Hat".into()], kind: character::Kind::Switch, param: "Hat".into(), value: 1.0, now: 1.0, reads: character::Reads::Whole, shows: Default::default(), parts: vec![(hat.clone(), false)] };
+                    let hat = character::Control { path: vec!["Hat".into()], kind: character::Kind::Switch, param: "Hat".into(), value: 1.0, now: 1.0, reads: character::Reads::Whole, shows: Default::default(), parts: vec![(hat.clone(), false)], brings: character::Brings { on: vec![], off: vec![character::Brought { param: "Hair".into(), to: 1.0, own: 0.0 }] } };
                     Ok(character::Menu { controls: vec![hat], ..Default::default() })
                 })
             },
@@ -2073,7 +2077,7 @@ mod tests {
         assert!(host.follows().is_some() && loads.lock().unwrap().len() == 1);
         go.send(()).unwrap();
         until(&mut host, &|h| h.follows().is_none() && h.working.is_none());
-        assert_eq!(*loads.lock().unwrap(), [vec![], vec![("Hat".to_owned(), 0.0)]]);
+        assert_eq!(*loads.lock().unwrap(), [vec![], vec![("Hair".to_owned(), 1.0), ("Hat".to_owned(), 0.0)]], "what goes with it in the game is set as well");
         assert_eq!(hidden(&host), 1);
         // What hangs still is no reason to read it, and all of it is kept for whoever else shows the avatar.
         host.hold_still(&[Swing::Tail], true);

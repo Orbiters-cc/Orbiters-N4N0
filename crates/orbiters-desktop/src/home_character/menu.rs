@@ -4,7 +4,7 @@
 //!
 //! What one would not see here, a sound or a way to walk, is not in the list.
 use super::{Stamp, Stop};
-use orbiters_projects::character::{Control, Kind, Menu as Read_, Reads};
+use orbiters_projects::character::{Brings, Brought, Control, Kind, Menu as Read_, Reads};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -24,6 +24,21 @@ pub struct Item {
     pub own: f32,
     /// The parts that are there, or are not, once it is pressed ([`Control::parts`]).
     pub parts: Vec<(String, bool)>,
+    /// What is set with it ([`Control::brings`]).
+    pub brings: Brings,
+}
+
+impl Item {
+    /// What else is set once it is this.
+    pub fn brings(&self, to: f32) -> &[Brought] {
+        if (to - self.value).abs() < 1e-3 {
+            &self.brings.on
+        } else if to.abs() < 1e-3 {
+            &self.brings.off
+        } else {
+            &[]
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -243,7 +258,7 @@ fn rows(menu: &Read_) -> (Vec<Row>, bool) {
         let mut done = std::collections::HashSet::new();
         for c in &all {
             let name = |c: &Control| Some(plain(c.path.last().map_or("", String::as_str))).filter(|n| !n.is_empty()).unwrap_or_else(|| last(&c.param));
-            let item = |c: &Control| Item { name: name(c), param: c.param.clone(), value: c.value, own: c.now, parts: c.parts.clone() };
+            let item = |c: &Control| Item { name: name(c), param: c.param.clone(), value: c.value, own: c.now, parts: c.parts.clone(), brings: c.brings.clone() };
             let row = |under: &[String], name: String, is: Is, partly: bool| Row { under: under.join(IN), name, is, partly };
             let partly = c.reads == Reads::Part;
             if c.kind == Kind::Slider {
@@ -280,7 +295,7 @@ mod tests {
     use orbiters_projects::character::Shows;
 
     pub(super) fn control(path: &[&str], kind: Kind, param: &str, value: f32, reads: Reads) -> Control {
-        Control { path: path.iter().map(|p| p.to_string()).collect(), kind, param: param.into(), value, now: 0.0, reads, shows: Shows::default(), parts: vec![] }
+        Control { path: path.iter().map(|p| p.to_string()).collect(), kind, param: param.into(), value, now: 0.0, reads, shows: Shows::default(), parts: vec![], brings: Brings::default() }
     }
 
     #[test]
@@ -338,6 +353,15 @@ mod tests {
         assert_eq!(puts(&[("Hat", 0.0)]), "Socks");
         assert_eq!(puts(&[("Shoes", 1.0)]), "Boots Hat");
         assert_eq!(puts(&[("Shoes", 2.0), ("Hat", 0.0)]), "Heels Socks");
+    }
+
+    #[test]
+    fn what_is_set_with_a_switch_is_that_of_the_way_it_is_pressed() {
+        let brought = |param: &str| Brought { param: param.into(), to: 0.0, own: 1.0 };
+        let brings = Brings { on: vec![brought("Dress")], off: vec![brought("Shoes")] };
+        let item = Item { name: "Coat".into(), param: "Coat".into(), value: 2.0, own: 0.0, parts: vec![], brings };
+        let said = |to: f32| item.brings(to).iter().map(|b| b.param.as_str()).collect::<String>();
+        assert_eq!((said(2.0), said(0.0), said(1.0)), ("Dress".to_owned(), "Shoes".to_owned(), String::new()));
     }
 
     #[test]

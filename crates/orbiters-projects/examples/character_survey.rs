@@ -1,6 +1,7 @@
 //! Draw the avatars of Unity projects as Home has them, each beside its own thumbnail: to find what is read wrong. With what the
 //! game says of each, by the file it wrote last, where ORBITERS_SURVEY_GAME is VRChat's folder of them (LocalAvatarData; read, never
-//! written: an example does not look for it by itself). ORBITERS_SURVEY_ON: parts that are off to switch on, by name, with a comma between.
+//! written: an example does not look for it by itself). ORBITERS_SURVEY_MENU: so many of its own menu's switches, each pressed alone
+//! (ORBITERS_SURVEY_NOT: without those with one of these words in their name). ORBITERS_SURVEY_ON: parts that are off to switch on, by name, with a comma between.
 //! character_survey <out folder> <part> <of parts> <seconds> <project>...
 //! Reads the projects and writes nothing there. Set ORBITERS_PREVIEW_CACHE to a scratch folder.
 #[allow(dead_code)]
@@ -48,6 +49,57 @@ fn joints(c: &oc::format::Character) -> String {
     out
 }
 
+/// The avatar as it is, then with each of its switches pressed alone: from ahead, in rows of eight. And which was which.
+fn pressed(g: &proof::Gpu, pipes: &Arc<Pipes>, s: &character::Source, n: usize) -> anyhow::Result<(image::RgbaImage, Vec<String>)> {
+    const ROW: u32 = 8;
+    let limits = || character::Limits::new(std::time::Duration::from_secs(300));
+    let not = std::env::var("ORBITERS_SURVEY_NOT").unwrap_or_default().to_lowercase();
+    let menu = character::menu(s, &Default::default(), &limits())?;
+    let may = |c: &&character::Control| {
+        let name = c.path.join("/").to_lowercase();
+        c.reads != character::Reads::Not && c.reads != character::Reads::Unseen && !not.split(',').any(|w| !w.is_empty() && name.contains(w))
+    };
+    let all: Vec<_> = menu.controls.iter().filter(may).take(n).collect();
+    // (The shapes that do something and can be set, and how much of each it has.)
+    let shapes = |w: &character::Wearing| character::shapes(s, w, &limits()).map(|all| all.list.into_iter().map(|x| ((x.part, x.name), x.own)).collect::<std::collections::BTreeMap<_, _>>());
+    let as_is = shapes(&Default::default())?;
+    if let Ok(named) = std::env::var("ORBITERS_SURVEY_SHAPE") {
+        println!("{:?}", as_is.iter().filter(|(n, _)| n.1.contains(&named)).collect::<Vec<_>>());
+    }
+    let mut list = vec![format!("as it is; {} shapes", as_is.len())];
+    let mut sheet = image::RgbaImage::from_pixel(240 * ROW, 440 * (all.len() as u32 + 1).div_ceil(ROW), image::Rgba([46, 46, 49, 255]));
+    for k in 0..=all.len() {
+        let mut wearing = character::Wearing::default();
+        if let Some(c) = k.checked_sub(1).map(|k| all[k]) {
+            let is_on = c.now == c.value;
+            wearing.set.extend(if is_on { &c.brings.off } else { &c.brings.on }.iter().map(|b| (b.param.clone(), b.to)));
+            wearing.set.insert(c.param.clone(), if is_on || c.kind == character::Kind::Slider && c.now > 0.5 { 0. } else { c.value });
+            list.push(format!("{k} {:?} {:?} now {} {:?} {}", c.reads, c.kind, c.now, c.shows, c.path.join(" / ")));
+        }
+        if k > 0 {
+            let then = shapes(&wearing)?;
+            let other: Vec<_> = then.iter().filter(|(n, v)| as_is.get(n).is_none_or(|was| (was - **v).abs() > 1e-3)).map(|(n, v)| format!("{} {:?} -> {v}", n.1, as_is.get(n))).collect();
+            if let Some(line) = list.last_mut() {
+                *line += &format!(" | {other:?}");
+            }
+        }
+        let l = character::load_as(s, &wearing, &limits())?;
+        let (mut st, mut p) = Stage::new(&g.d, &g.q, pipes.clone(), &l.character, &|| false)?.ok_or_else(|| anyhow::anyhow!("no stage"))?;
+        p.play(oc::acts::act("nose-boop").unwrap());
+        p.seek(0.);
+        p.frame = oc::frame::Frame::new(&p.ctx);
+        p.shaped = p.rig.apply(&mut p.skel, &p.frame);
+        let mut page = image::RgbaImage::from_pixel(240, 440, image::Rgba([46, 46, 49, 255]));
+        let mut e = g.d.create_command_encoder(&Default::default());
+        if let Some(area) = st.draw(&g.d, &g.q, &mut e, &p, &Light::default(), &Shot { page: [240., 440.], x: 120., floor: 425., tall: 395. }) {
+            g.q.submit([e.finish()]);
+            proof::over(&mut page, &proof::read(g, st.picture_texture().unwrap()), area);
+        }
+        image::imageops::replace(&mut sheet, &page, i64::from(k as u32 % ROW * 240), i64::from(k as u32 / ROW * 440));
+    }
+    Ok((sheet, list))
+}
+
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [out, part, of, seconds, projects @ ..] = args.as_slice() else { return Ok(()) };
@@ -86,6 +138,17 @@ fn main() -> anyhow::Result<()> {
                 loaded = character::load_as(s, &wearing, &character::Limits::new(std::time::Duration::from_secs(300)));
                 println!("{i} with {} more in {:?}", wearing.on.len(), again.elapsed());
             }
+        }
+        if let Some(n) = std::env::var("ORBITERS_SURVEY_MENU").ok().and_then(|n| n.parse().ok()) {
+            match pressed(&g, &pipes, s, n) {
+                Ok((sheet, list)) => {
+                    sheet.save(PathBuf::from(out).join(format!("{i:03}-menu.png")))?;
+                    std::fs::write(PathBuf::from(out).join(format!("{i:03}-menu.txt")), list.join("\n"))?;
+                    println!("{i} menu: {} pictures in {:?}", list.len(), start.elapsed());
+                }
+                Err(e) => println!("{i} no menu: {e:#}"),
+            }
+            continue;
         }
         let mut hidden = vec![];
         let c = match loaded {

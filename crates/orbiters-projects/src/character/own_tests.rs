@@ -100,6 +100,8 @@ fn a_toggle_changes_all_it_says() {
     let m = Made::new()
         .with(&fury(601, 100, "Toggle", &format!("        name: Outfits/Coat\n{tag}"), &[COAT, BELLY, paint]))
         .with(&fury(602, 100, "Toggle", &format!("        name: Outfits/Nails\n        defaultOn: 1\n{tag}"), &[("BlendShapeAction", "blendShape: Hips wide; blendShapeValue: 80; allRenderers: 1")]))
+        .with(&fury(604, 100, "Toggle", "        name: Another body\n", &[("BlendShapeAction", "blendShape: Of another body; blendShapeValue: 80; allRenderers: 0; renderer: {fileID: 310}")]))
+        .with(&fury(605, 100, "Toggle", "        name: Smile\n", &[("BlendShapeAction", "blendShape: Smile; blendShapeValue: 80; allRenderers: 0; renderer: {fileID: 310}")]))
         .with(&fury(603, 100, "Toggle", "        name: Sound\n", &[("WorldDropAction", "obj: {fileID: 111}")]))
         .file("Blue.mat", 'c', "--- !u!21 &2100000\nMaterial:\n  m_Name: Blue\n  m_SavedProperties:\n    m_Colors:\n    - _Color: {r: 0, g: 0, b: 1, a: 1}\n");
     let menu = m.menu(&[]);
@@ -108,6 +110,12 @@ fn a_toggle_changes_all_it_says() {
     assert!(coat.shows.objects == 1 && coat.shows.shapes >= 1 && coat.shows.materials == 1, "{:?}", coat.shows);
     assert_eq!((nails.now, nails.reads), (1., Reads::Whole));
     assert_eq!(control(&menu, "Sound").reads, Reads::Not);
+    // A shape the body has not, and one that N4N0's own animations move: they would be pressed and nothing would happen.
+    assert_eq!((control(&menu, "Another body").reads, control(&menu, "Smile").reads), (Reads::Unseen, Reads::Unseen));
+    // The one that goes is set as well, as the game does.
+    let brought = |of: &[super::menu::Brought]| of.iter().map(|b| (b.param.clone(), b.to, b.own)).collect::<Vec<_>>();
+    assert_eq!((brought(&coat.brings.on), brought(&coat.brings.off)), (vec![(nails.param.clone(), 0., 1.)], vec![]));
+    assert_eq!((brought(&nails.brings.on), brought(&nails.brings.off)), (vec![(coat.param.clone(), 0., 0.)], vec![]));
     let before = m.is(&[]);
     assert_eq!((names(&before), on(&before, "Head")), (vec!["Head"], vec![("Hips wide", 80.)]));
     let after = m.is(&[(&coat.param, 1.), (&nails.param, 0.)]);
@@ -239,6 +247,56 @@ fn the_avatar_s_own_controller_and_menu() {
     assert_eq!((names(&after), on(&after, "Head")), (vec!["Head", "Hidden"], vec![("Belly", 50.)]));
     let (red, half) = (m.color(&[]), m.color(&[("Show", 1.)]));
     assert!(red[0] > 0.99 && (half[0] - 0.5).abs() < 0.02, "{red:?} {half:?}");
+    // A number its material's shader has no use for: pressed, nothing would happen.
+    let m = m.file("On.anim", '6', &clip(&[(HEAD, 137, "material._Unknown", &[(0., 1.)])])).file("Off.anim", '4', &clip(&[(HEAD, 137, "material._Unknown", &[(0., 0.)])]));
+    assert_eq!(control(&m.menu(&[]), "Coat").reads, Reads::Unseen);
+}
+
+/// A state that sets a parameter once it is entered: what somebody sets by hand after that stays, and who presses the switch gets both.
+#[test]
+fn what_is_set_by_hand_stays_whatever_a_state_sets() {
+    let sets = "  m_StateMachineBehaviours:\n  - {fileID: 40}\n";
+    let states = controller("Show", "Much", '4', '6', '7', '8').replace("--- !u!1102 &4\nAnimatorState:\n", &format!("--- !u!1102 &4\nAnimatorState:\n{sets}"))
+        + "--- !u!114 &40\nMonoBehaviour:\n  parameters:\n  - type: 0\n    name: Much\n    value: 0.75\n";
+    let m = Made::new()
+        .says("  customEyeLookSettings:\n", "  expressionsMenu: {fileID: 11400000, guid: 99999999999999999999999999999999}\n  baseAnimationLayers:\n  - type: 5\n    animatorController: {fileID: 9100000, guid: 33333333333333333333333333333333}\n  customEyeLookSettings:\n")
+        .file("Menu.asset", '9', &menu_of(&[("Coat", 102, "Show"), ("Tummy", 203, "Much")]))
+        .file("FX.controller", '3', &states)
+        .file("Off.anim", '4', &clip(&[("Hidden", 1, "m_IsActive", &[(0., 0.)])]))
+        .file("On.anim", '6', &clip(&[("Hidden", 1, "m_IsActive", &[(0., 1.)])]))
+        .file("Low.anim", '7', &clip(&[(HEAD, 137, "blendShape.Belly", &[(0., 10.)])]))
+        .file("High.anim", '8', &clip(&[(HEAD, 137, "blendShape.Belly", &[(0., 90.)])]));
+    let belly = |set: &[(&str, f32)]| on(&m.is(set), "Head").first().map(|s| s.1);
+    assert_eq!((belly(&[("Show", 1.), ("Much", 0.)]), belly(&[("Show", 1.), ("Much", 0.5)])), (Some(10.), Some(50.)));
+    let menu = m.menu(&[]);
+    let (coat, tummy) = (control(&menu, "Coat"), control(&menu, "Tummy"));
+    assert_eq!((coat.reads, coat.shows.shapes, tummy.reads), (Reads::Whole, 1, Reads::Whole));
+    let brought = coat.brings.on.iter().map(|b| (b.param.as_str(), b.to, b.own)).collect::<Vec<_>>();
+    assert_eq!((brought, coat.brings.off.len()), (vec![("Much", 0.75, 0.)], 0));
+    // And with the coat on as it is set there, its slider moves the same.
+    let menu = m.menu(&[("Show", 1.), ("Much", 0.75)]);
+    assert_eq!((control(&menu, "Tummy").reads, control(&menu, "Tummy").shows.shapes, belly(&[("Show", 1.), ("Much", 0.75)])), (Reads::Whole, 1, Some(70.)));
+}
+
+/// A state that is left only far below where it is entered: with a slider between the two it stays as it is in the game.
+#[test]
+fn a_slider_moves_on_from_the_state_of_the_game() {
+    let at = |mode: u8, than: f32| format!("  - m_ConditionMode: {mode}\n    m_ConditionEvent: Much\n    m_EventTreshold: {than}\n");
+    let states = controller("Show", "Much", '4', '6', '7', '7')
+        .replace("m_DefaultFloat: 0", "m_DefaultFloat: 0.85")
+        .replace("  - m_ConditionMode: 1\n    m_ConditionEvent: Show\n", &at(3, 0.7))
+        .replace("  - m_ConditionMode: 2\n    m_ConditionEvent: Show\n", &at(4, 0.3));
+    let m = Made::new()
+        .says("  customEyeLookSettings:\n", "  expressionsMenu: {fileID: 11400000, guid: 99999999999999999999999999999999}\n  baseAnimationLayers:\n  - type: 5\n    animatorController: {fileID: 9100000, guid: 33333333333333333333333333333333}\n  customEyeLookSettings:\n")
+        .file("Menu.asset", '9', &menu_of(&[("Tummy", 203, "Much")]))
+        .file("FX.controller", '3', &states)
+        .file("Off.anim", '4', &clip(&[(HEAD, 137, "blendShape.Belly", &[(0., 10.)])]))
+        .file("On.anim", '6', &clip(&[(HEAD, 137, "blendShape.Belly", &[(0., 90.)])]))
+        .file("Low.anim", '7', &clip(&[("Hips", 1, "m_IsActive", &[(0., 1.)])]));
+    let belly = |set: &[(&str, f32)]| on(&m.is(set), "Head").first().map(|s| s.1);
+    assert_eq!((belly(&[]), belly(&[("Much", 0.5)]), belly(&[("Much", 0.1)])), (Some(90.), Some(90.), Some(10.)));
+    let menu = m.menu(&[]);
+    assert_eq!((control(&menu, "Tummy").reads, control(&menu, "Tummy").shows.shapes), (Reads::Whole, 1));
 }
 
 /// A controller that VRCFury merges: its paths begin at the object it is on, its parameters are its own, and it brings its menu.

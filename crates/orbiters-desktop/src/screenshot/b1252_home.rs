@@ -143,14 +143,19 @@ fn not_worn(name: &str) -> Option<Why> {
     }
 }
 
-pub(super) fn append(scenarios: &mut Vec<Scenario>) {
-    let mut home = scenarios.iter().find(|s| s.name == "home").map(|s| s.snapshot.clone()).unwrap_or_else(|| scenarios[0].snapshot.clone());
+/// Home of somebody made up who is signed in and wears an avatar.
+pub(crate) fn signed_in(home: &mut crate::state::Snapshot) {
     home.account.state = crate::state::AccountState::SignedIn { username: "tester".into() };
     home.vrchat.running = false;
     home.vrchat_login.allowed = true;
     home.vrchat_login.user = serde_json::from_value(serde_json::json!({"id": ME, "displayName": "SampleMember"})).ok();
     home.vrchat_login.verified_for = Some(orbiters_core::launcher::VerifiedFor { epoch: 1, member: "00000000000000000000000000000b29".into(), user: Some(ME.into()) });
     home.public_avatars.wears = Some(Wears { user: None, avatar: id(0) });
+}
+
+pub(super) fn append(scenarios: &mut Vec<Scenario>) {
+    let mut home = scenarios.iter().find(|s| s.name == "home").map(|s| s.snapshot.clone()).unwrap_or_else(|| scenarios[0].snapshot.clone());
+    signed_in(&mut home);
     for name in SCENES {
         let mut s = home.clone();
         let mut pointer = None;

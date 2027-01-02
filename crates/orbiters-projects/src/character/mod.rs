@@ -6,7 +6,7 @@ pub use cache::Keep;
 pub use game::Wearing;
 pub use orbiters_character::parts::Part;
 pub use logic::Kind;
-pub use menu::{Control, Menu, Reads, Shows};
+pub use menu::{Brings, Brought, Control, Menu, Reads, Shows};
 pub use shapes::{shapes, Set, Settable, Shapes};
 mod bc7;
 mod cache;

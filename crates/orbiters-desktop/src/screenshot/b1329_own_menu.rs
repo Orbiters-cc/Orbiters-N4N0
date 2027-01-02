@@ -14,7 +14,7 @@ const SCENES: [&str; 11] = ["b1329-own-closed", "b1329-own-menu", "b1329-own-men
 
 /// Folders with a choice, a slider and switches; one is only partly read, and one not at all.
 fn menu() -> Menu {
-    let c = |path: &[&str], kind: Kind, param: &str, value: f32, now: f32, reads: Reads| Control { path: path.iter().map(|p| p.to_string()).collect(), kind, param: param.into(), value, now, reads, shows: Shows::default(), parts: vec![] };
+    let c = |path: &[&str], kind: Kind, param: &str, value: f32, now: f32, reads: Reads| Control { path: path.iter().map(|p| p.to_string()).collect(), kind, param: param.into(), value, now, reads, shows: Shows::default(), parts: vec![], brings: Default::default() };
     let eyes = ["Green", "Blue", "Amber", "Violet"].iter().enumerate().map(|(i, n)| c(&["Colors", "Eyes", n], Kind::Switch, "Eyes", i as f32, 0.0, Reads::Whole));
     let claws = ["Black", "White", "Pink"].iter().enumerate().map(|(i, n)| c(&["Hands", "Claw color", n], Kind::Switch, "ClawColor", i as f32, 0.0, Reads::Whole));
     let mut controls: Vec<Control> = eyes.collect();
@@ -37,7 +37,7 @@ fn shapes() -> Vec<(String, Option<String>, f32)> {
 }
 
 /// Before frame `f` of a scene.
-pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
+pub(crate) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
     if !name.starts_with("b1329-own-") {
         return;
     }
@@ -70,6 +70,21 @@ pub(super) fn stage(ctx: &egui::Context, app: &mut App, name: &str, f: u32) {
         "b1329-own-none-found" => "wheels".into(),
         _ => String::new(),
     };
+}
+
+fn set(app: &mut App, param: &str, to: f32, held: bool) {
+    let item = crate::home_character::menu::Item { name: String::new(), param: param.into(), value: 1.0, own: 0.0, parts: vec![], brings: Default::default() };
+    app.home_mut().character_mut().set_param(&item, Some(to), held);
+}
+
+/// Its slider is held there.
+pub(crate) fn slide(app: &mut App, to: f32) {
+    set(app, "Hue", to, true);
+}
+
+/// One of its switches is pressed.
+pub(crate) fn press(app: &mut App, on: bool) {
+    set(app, "Boots", f32::from(on), false);
 }
 
 pub(super) fn append(scenarios: &mut Vec<Scenario>) {

@@ -1,7 +1,7 @@
 //! What the avatar's logic ([`super::logic`]) makes of it, put where the rest of the reader finds it: what is on and off, how much of a
 //! shape, which material and which of its numbers, and where a thing is. The avatar's own files say how it was saved; this is how it is.
 use super::game::Asked;
-use super::logic::{Logic, Now, Texts, Thing, Val, What};
+use super::logic::{Logic, Now, State, Texts, Thing, Val, What};
 use super::*;
 use prefab::MatSource;
 use std::collections::{BTreeMap, HashSet};
@@ -153,22 +153,25 @@ pub(super) fn apply(c: &mut Character, rig: &Rig, graph: &mut Graph, d: &Value, 
     let (things, asked) = {
         let (texts, missing) = Texts::read(c, rig, graph, d, loader)?;
         let logic = Logic::new(&texts, c, rig, graph, d, loader)?;
-        let mut now = Now { game: &game, chosen: wearing.set.clone() };
-        let state = logic.now(&mut now, loader)?;
+        let mut now = Now::new(&game);
+        let mut state = logic.now(&mut now, loader)?;
         let saved = saved(c, rig, graph);
-        let (mut things, skipped) = logic.things(&state, &now, &saved);
         let there = |o: usize| saved(&Thing { at: o, what: What::There }).unwrap_or(0.) > 0.5;
-        logic.ruled(&now, &mut things, &there);
+        let things = |state: &State, now: &Now| {
+            let (mut things, skipped) = logic.things(state, now, &saved);
+            logic.ruled(now, &mut things, &there);
+            (things, skipped)
+        };
+        let (mut is, mut skipped) = things(&state, &now);
         if !wearing.set.is_empty() {
-            let mut now = Now { game: &game, chosen: BTreeMap::new() };
-            let state = logic.now(&mut now, loader)?;
-            let (mut own, _) = logic.things(&state, &now, &saved);
-            logic.ruled(&now, &mut own, &there);
+            let own = is;
+            state = logic.set(state, &mut now, &wearing.set, loader)?;
+            (is, skipped) = things(&state, &now);
             let on = |all: &HashMap<Thing, Val>, t: &Thing| match all.get(t) {
                 Some(Val::Number(v)) => *v > 0.5,
                 _ => saved(t).unwrap_or(0.) > 0.5,
             };
-            told.extend(things.keys().filter(|t| matches!(t.what, What::There | What::Drawn(_)) && on(&things, t) && !on(&own, t)).map(|t| t.at));
+            told.extend(is.keys().filter(|t| matches!(t.what, What::There | What::Drawn(_)) && on(&is, t) && !on(&own, t)).map(|t| t.at));
         }
         if missing > 0 {
             notes.push("FX controller unavailable, using saved scene visibility".to_owned());
@@ -176,7 +179,7 @@ pub(super) fn apply(c: &mut Character, rig: &Rig, graph: &mut Graph, d: &Value, 
         if skipped > 0 {
             notes.push("Complex FX layers use saved scene visibility".to_owned());
         }
-        (things, logic.asked())
+        (is, logic.asked())
     };
     c.left_out.extend(notes);
     put(&things, rig, graph, loader);
@@ -199,9 +202,23 @@ pub(super) fn menu(c: &Character, rig: &Rig, graph: &mut Graph, d: &Value, loade
             at = c.skeleton.parent(o);
         }
     }
-    let seen = |t: &Thing| t.what == What::Swings || t.what != What::Else && meshes[t.at];
+    // A shape its mesh has not (left over from another body) shows nothing, and what a face moves is moved here as its animations say.
+    let skins: Vec<(usize, prefab::MeshSource)> = graph.objects.values().filter_map(|o| if let Obj::Renderer(r) = o { r.skinned.then_some((*rig.objects.get(&r.game_object)?, r.mesh.clone())) } else { None }).collect();
+    let mut shapes: HashMap<usize, HashSet<String>> = HashMap::new();
+    for (at, mesh) in &skins {
+        loader.limits.check("reading the names of the shapes")?;
+        shapes.entry(*at).or_default().extend(super::linked::shape_names(mesh, loader));
+    }
+    let moves = |at: usize, name: &str| shapes.get(&at).is_some_and(|all| all.contains(name)) && super::expressions::binding(name) == super::expressions::Binding::Other && !orbiters_character::tracked::known(name);
+    let seen = |t: &Thing| match &t.what {
+        What::Swings => true,
+        What::Else => false,
+        What::Shape(name) => meshes[t.at] && moves(t.at, name),
+        _ => meshes[t.at],
+    };
     let objects: HashMap<i64, (usize, bool)> = graph.objects.iter().filter_map(|(k, o)| if let Obj::Renderer(r) = o { Some((*k, (*rig.objects.get(&r.game_object)?, r.skinned))) } else { None }).collect();
     let all = listed::list(c, rig, graph, loader, &HashSet::new()).into_iter().filter_map(|l| objects.get(&l.renderer).map(|o| (o.0, o.1, l.part.key))).collect();
     let worn = super::menu::Worn { parents: &|o| c.skeleton.parent(o), all };
-    super::menu::made(&logic, &game, wearing, &seen, &saved, missing, &worn, loader)
+    let of = graph.objects.values().filter_map(|o| if let Obj::Renderer(r) = o { Some((*rig.objects.get(&r.game_object)?, r.materials.clone())) } else { None });
+    super::menu::made(&logic, &game, wearing, &seen, &saved, missing, &worn, &mut super::menu::Painted::new(of.collect()), loader)
 }

@@ -116,6 +116,16 @@ struct Params {
 pub(super) struct Now<'v> {
     pub game: &'v Values,
     pub chosen: BTreeMap<String, f32>,
+    /// Of those, what somebody set, and what was set with it: it stays so, whatever a state of the avatar would set it to.
+    pub hand: BTreeMap<String, f32>,
+    /// Those nothing that is set with another changes.
+    fixed: BTreeMap<String, f32>,
+}
+
+impl<'v> Now<'v> {
+    pub fn new(game: &'v Values) -> Self {
+        Self { game, chosen: BTreeMap::new(), hand: BTreeMap::new(), fixed: BTreeMap::new() }
+    }
 }
 
 impl Params {
@@ -1032,11 +1042,12 @@ impl<'t> Logic<'t> {
                             Act::Play(clip, base) => self.play(&Play { clip: clip.clone(), share: 1., at: t.slider.then_some(much) }, base, &mut found),
                         }
                     }
-                    for p in &t.drives {
-                        if self.params.is(now, With::Game, p, 1, 0.) == Some(false) {
-                            found.drives.push((p.clone(), Some(1.)));
-                        }
+                    // (Only as it is switched on.)
+                    if from != Some(1) {
+                        found.drives.extend(t.drives.iter().map(|p| (p.clone(), Some(1.))));
                     }
+                } else if from == Some(1) {
+                    found.drives.extend(t.drives.iter().map(|p| (p.clone(), Some(0.))));
                 }
             }
         }
@@ -1066,11 +1077,22 @@ impl<'t> Logic<'t> {
         Ok(state)
     }
 
+    /// And then with what somebody set, one after the other, as they are pressed in the game: a state may hang from the one before it.
+    pub(super) fn set(&self, mut state: State, now: &mut Now, set: &BTreeMap<String, f32>, loader: &mut Loader) -> Result<State> {
+        now.fixed.clone_from(set);
+        for (param, value) in set {
+            state = self.then(&state, now, param, *value, loader)?;
+        }
+        now.fixed.clear();
+        Ok(state)
+    }
+
     /// How it is once a parameter is changed, and all that changes with it: those others, too.
     pub(super) fn then(&self, before: &State, now: &mut Now, param: &str, value: f32, loader: &mut Loader) -> Result<State> {
         let mut state = before.clone();
         let mut changed = BTreeSet::from([param.to_owned()]);
         now.chosen.insert(param.into(), value);
+        now.hand.insert(param.into(), value);
         self.exclude(now, param, value, &mut changed);
         for _ in 0..8 {
             let mut next: BTreeSet<String> = BTreeSet::new();
@@ -1079,10 +1101,12 @@ impl<'t> Logic<'t> {
                     continue;
                 }
                 let was = found.asks.clone();
-                let from = found.state.filter(|_| matches!(layer, Layer::Machine { .. }));
+                let from = found.state.filter(|_| !matches!(layer, Layer::Unknown));
                 *found = self.layer(layer, now, from, loader)?;
                 let moves = found.moves.iter().map(|(n, v)| (n.clone(), *v));
-                for (name, v) in found.drives.iter().filter_map(|(n, v)| Some((n.clone(), (*v)?))).chain(moves).collect::<Vec<_>>() {
+                let drives: Vec<(String, f32)> = found.drives.iter().filter_map(|(n, v)| Some((n.clone(), (*v)?))).filter(|d| d.0 != param && !now.fixed.contains_key(&d.0)).collect();
+                now.hand.extend(drives.iter().cloned());
+                for (name, v) in drives.into_iter().chain(moves).collect::<Vec<_>>() {
                     if name != param && self.params.number(now, &name) != Some(v) {
                         now.chosen.insert(name.clone(), v);
                         next.insert(name);
@@ -1103,7 +1127,7 @@ impl<'t> Logic<'t> {
     fn exclude(&self, now: &mut Now, param: &str, value: f32, changed: &mut BTreeSet<String>) {
         let all: Vec<&Toggle> = self.layers.iter().filter_map(|l| if let Layer::Toggle(t) = l { Some(t) } else { None }).collect();
         let Some(this) = all.iter().find(|t| t.param == param) else { return };
-        for other in all.iter().filter(|t| t.param != param && t.tags.iter().any(|tag| this.tags.contains(tag))) {
+        for other in all.iter().filter(|t| t.param != param && !now.fixed.contains_key(&t.param) && t.tags.iter().any(|tag| this.tags.contains(tag))) {
             let to = if value != 0. {
                 0.
             } else if other.otherwise && all.iter().filter(|t| t.param != other.param && t.tags.iter().any(|tag| other.tags.contains(tag))).all(|t| self.params.number(now, &t.param) == Some(0.)) {
@@ -1111,6 +1135,7 @@ impl<'t> Logic<'t> {
             } else {
                 continue;
             };
+            now.hand.insert(other.param.clone(), to);
             if self.params.number(now, &other.param) != Some(to) {
                 now.chosen.insert(other.param.clone(), to);
                 changed.insert(other.param.clone());
@@ -1118,11 +1143,16 @@ impl<'t> Logic<'t> {
         }
     }
 
+    /// What one layer sets to another value than it has: what hangs from it is not known.
+    fn moved<'s>(&self, state: &'s State, now: &Now) -> HashSet<&'s String> {
+        let drives = state.of.iter().flat_map(|f| &f.drives).filter(|d| !now.hand.contains_key(&d.0));
+        drives.filter(|d| d.1.is_none_or(|v| self.params.number(now, &d.0) != Some(v))).map(|d| &d.0).collect()
+    }
+
     /// Each thing and what it is, where that is not as it was saved; and how many layers are not known. `saved`: how it was saved, where
     /// a part of it still counts.
     pub(super) fn things(&self, state: &State, now: &Now, saved: &dyn Fn(&Thing) -> Option<f32>) -> (HashMap<Thing, Val>, usize) {
-        // (What one layer does hangs from a value another changes.)
-        let moved: HashSet<&String> = state.of.iter().flat_map(|f| f.drives.iter().filter(|d| d.1.is_none_or(|v| self.params.number(now, &d.0) != Some(v))).map(|d| &d.0)).collect();
+        let moved = self.moved(state, now);
         let (mut all, mut skipped) = (HashMap::new(), 0);
         for found in &state.of {
             let sure = !found.asks.iter().any(|a| moved.contains(a));
@@ -1151,8 +1181,9 @@ impl<'t> Logic<'t> {
     }
 
     /// Whether all layers that hang from it are known.
-    pub(super) fn sure(&self, state: &State, param: &str) -> bool {
-        state.of.iter().filter(|f| f.asks.contains(param)).all(|f| f.whole)
+    pub(super) fn sure(&self, state: &State, now: &Now, param: &str) -> bool {
+        let moved = self.moved(state, now);
+        state.of.iter().filter(|f| f.asks.contains(param)).all(|f| f.whole && !f.asks.iter().any(|a| moved.contains(a)))
     }
 
     /// Why not, in a few words that are ours.

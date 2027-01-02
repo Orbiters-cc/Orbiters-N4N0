@@ -146,7 +146,7 @@ pub(super) fn follow(c: &Character, rig: &Rig, graph: &mut Graph, listed: &[List
     Ok(())
 }
 
-fn shape_names(mesh: &prefab::MeshSource, loader: &mut Loader) -> Vec<String> {
+pub(super) fn shape_names(mesh: &prefab::MeshSource, loader: &mut Loader) -> Vec<String> {
     let quick = if let prefab::MeshSource::Asset(r) = mesh { mesh::native(loader, r).and_then(|(a, _)| a.shape_names(r.file_id).ok()) } else { None };
     quick.or_else(|| Some(build::resolve_mesh(loader, mesh).ok()?.blend_shapes.iter().map(|s| s.name.clone()).collect())).unwrap_or_default()
 }

@@ -205,6 +205,13 @@ impl Stand {
         Self { at, goal: at, page: Self::page(scene), still: 0.0, looked: 0.0 }
     }
 
+    /// Carried `by` as much as the person's room was: nothing of the menu went anywhere.
+    pub fn carry(&mut self, by: &Matrix34) {
+        self.at.transform = space::compose(by, &self.at.transform);
+        self.goal.transform = space::compose(by, &self.goal.transform);
+        self.page = space::apply(by, self.page);
+    }
+
     fn page(scene: &Scene) -> V3 {
         scene.page.first().map_or([0.0; 3], |q| space::position(&q.transform))
     }

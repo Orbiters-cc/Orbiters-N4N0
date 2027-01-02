@@ -13,11 +13,12 @@ use super::layout::SORT_ORDER;
 use super::present::REFUSED_WAITS;
 use crate::overlay::floating::screen::Told;
 use crate::overlay::floating::space::{self, Follow, Quad, V3};
+use crate::overlay::room::On;
 use crate::overlay::{presented::Presented, slots, Canvas, Presenter, SharedCtx};
 use crate::state::Snapshot;
 use egui::Rect;
 use orbiters_n4n0_core::menu::{KeyInput, KeyboardLayout};
-use orbiters_openvr::{self as vr, overlay_flag};
+use orbiters_openvr::{self as vr, overlay_flag, Matrix34};
 use orbiters_ui::anim::Spring;
 use std::time::Instant;
 
@@ -69,6 +70,12 @@ impl Typed {
                 stand.turn(scene, now, dt);
             }
             None => self.stand = Some(Stand::new(scene)),
+        }
+    }
+
+    pub(in crate::overlay::orbit) fn carry(&mut self, by: &Matrix34) {
+        if let Some(stand) = self.stand.as_mut() {
+            stand.carry(by);
         }
     }
 
@@ -192,7 +199,7 @@ impl HeadsetKeyboard {
 
     /// Its place told and its picture handed over, coming or going. Says whether SteamVR had no room for it.
     #[allow(clippy::too_many_arguments)]
-    pub(in crate::overlay::orbit) fn show(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, shared: &mut Option<SharedCtx>, key: &str, snap: &Snapshot, now: Instant, dt: f32) -> bool {
+    pub(in crate::overlay::orbit) fn show(&mut self, overlay: &vr::Overlay, presenter: &mut Presenter, shared: &mut Option<SharedCtx>, key: &str, snap: &Snapshot, on: On, now: Instant, dt: f32) -> bool {
         let up = self.typed.field.is_some();
         if !up && !self.visible {
             return false;
@@ -229,7 +236,7 @@ impl HeadsetKeyboard {
         }
         // Never seen before it has a picture.
         let alpha = if self.drawn.is_some() { alpha } else { 0.0 };
-        self.told.tell(overlay, handle, &at, None);
+        self.told.tell_on(overlay, handle, &at, on);
         if (alpha - self.alpha).abs() >= 0.01 || (alpha == 0.0) != (self.alpha == 0.0) {
             let _ = overlay.set_alpha(handle, alpha);
             self.alpha = alpha;

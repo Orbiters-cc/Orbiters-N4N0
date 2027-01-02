@@ -1,7 +1,7 @@
 //! `IVRCompositor_029`: the scene application's frame timing, as the compositor saw it (layouts from Valve's public
 //! `openvr_capi.h`).
 
-use crate::{entry, Client, Error, Pose};
+use crate::{entry, Client, Error, Matrix34, Pose};
 use std::ffi::c_void;
 
 pub const COMPOSITOR_VERSION: &str = "IVRCompositor_029";
@@ -131,6 +131,18 @@ impl MirrorSource {
 }
 
 impl Compositor<'_> {
+    /// The headset in the standing space as the scene application was given it for the frame it draws now: known from the moment that frame begins, and
+    /// another one only once its picture is put together with the overlays (filmed in the sandbox, 2027-01-02). None while there is none, or while poses
+    /// are given in another space.
+    pub fn draws_from(&self) -> Option<Matrix34> {
+        type Space = unsafe extern "system" fn() -> i32;
+        type Last = unsafe extern "system" fn(*mut Pose, u32, *mut Pose, u32) -> i32;
+        let (mut render, mut game) = (Pose::default(), Pose::default());
+        // SAFETY: IVRCompositor_029 entries 1 and 3 are GetTrackingSpace and GetLastPoses, given one pose of room in each list.
+        let given = unsafe { entry::<Space>(self.table, 1)() == crate::Universe::Standing as i32 && entry::<Last>(self.table, 3)(&mut render, 1, &mut game, 1) == 0 };
+        (given && game.pose_is_valid).then_some(game.device_to_absolute)
+    }
+
     /// For reading eyes' pictures on a thread of their own.
     pub fn mirror_source(&self) -> MirrorSource {
         MirrorSource { table: self.table }

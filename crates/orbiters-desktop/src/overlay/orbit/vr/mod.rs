@@ -275,6 +275,9 @@ pub struct OrbitVr {
     on_page: Option<super::super::worlds::PaneAsk>,
     /// The page where one chooses which menus N4N0 is round goes on in the menu asked for by itself: the one it was opened from was just turned off.
     keeps_page: bool,
+    /// The person's room this turn, and where it was the turn before (`overlay::room`).
+    stands_in: crate::overlay::room::Room,
+    stood_in: Option<Matrix34>,
     /// VRChat is being started from one of our menus: they close at the next turn ([`Self::make_room`]).
     room: bool,
     /// What stands there is the page of a code pressed in the view, alone, not the menu ([`Panels::page_from_view`]).
@@ -634,6 +637,8 @@ impl OrbitVr {
             keeps_page: false,
             room: false,
             web_stand: false,
+            stands_in: Default::default(),
+            stood_in: None,
             stuck: Stuck::start(),
             lasers: Lasers::new(overlay, &format!("{key}.orbit"))?,
             handles: HashMap::new(),
@@ -892,6 +897,11 @@ impl OrbitVr {
     /// Whether that hand's finger is at one of these parts: it is at nothing else then.
     pub(in crate::overlay) fn finger_here(&self, hand: usize) -> bool {
         self.fingers[hand].at().is_some()
+    }
+
+    /// Where the person's room is from this turn on.
+    pub fn room_is(&mut self, room: crate::overlay::room::Room) {
+        self.stands_in = room;
     }
 
     /// The wrist's N4N0 button, N4N0's menu button or the service's request: the standalone menu toggles or opens at the next turn.
@@ -1677,6 +1687,23 @@ impl OrbitVr {
         // behind. While it is up, VRChat's own menus do not move it and nothing is laid around them as well.
         let page_stands = self.web_stands(camera_plane.is_some());
         self.standalone_carrier = None;
+        // Fast walk, a drag or a turn of the play space carried the person's room since the last turn: what stands in it goes with them.
+        use crate::overlay::room;
+        let room = self.stands_in.standing(cx.prediction);
+        let by = room::carried(&mut self.stood_in, room);
+        if let Some(by) = by.as_ref() {
+            self.keyboard.typed.carry(by);
+            if let Some(plane) = self.takeover_plane.as_mut() {
+                plane.frame = space::compose(by, &plane.frame);
+            }
+        }
+        // (What stands in the room is told where the game's frame has it, or on the headset while the driver walks them: `overlay::room`.)
+        let on_room = room::On::of(&self.stands_in, self.stands_in.head(cx.steamvr, cx.prediction));
+        self.closing.stand(cx.overlay, by.as_ref(), on_room);
+        self.lasers.dots_on(on_room);
+        if let Some(room) = room.as_ref() {
+            self.standalone.in_room(room);
+        }
         self.keep_stand_size(&cx);
         if self.standalone_ask.is_some() || self.standalone.is_open() || page_stands {
             let mut eyes = [Pose::default(); MAX_DEVICES];
@@ -1706,7 +1733,7 @@ impl OrbitVr {
                     // Told on that controller: SteamVR moves it with the hand at the headset's own rate, where a place in the room is seen a third as often (batch 1237).
                     self.standalone_carrier = self.standalone.carrier(hands).and_then(|hand| on[hand]);
                 }
-                if self.standalone.follow(&head) {
+                if self.standalone.follow_in(&head, Some(dt).filter(|_| !cx.snap.settings.reduce_motion)) {
                     super::super::vr_log::line("standalone menu: placed again in front (far, or behind)"); // i18n: not shown (a log's line)
                 }
             }
@@ -2191,11 +2218,14 @@ impl OrbitVr {
         // Dragged, they ride the hand that drags them: SteamVR moves them with it at every one of its frames.
         let dragged_by = self.tools_drag.grabbed().and_then(|(h, _)| devices[h]).map(|d| (d, poses[d as usize].device_to_absolute));
         let menu_on = self.standalone_carrier.filter(|_| standalone);
+        // While something carries the person, what stands in their room is told where the game's frame has it, or on the headset.
+        let with_them = on_room.carries();
+        let stands = |zone: Zone| hand_now.is_none() || from_wheel && matches!(zone, Zone::Takeover | Zone::SheetBack | Zone::SheetPeek | Zone::SheetCorner);
         let (leaving, going_on) = (&self.leaving, self.going_on);
         self.sent.carry(&turn_zones, |zone| match dragged_by.filter(|_| Zone::CAMERA.contains(&zone) && !on_the_picture(zone) && (!on_hand_plane || on_the_hand(zone))) {
             Some(by) => Some(by),
             None if leaving.contains(&zone) => going_on,
-            None if !Zone::CAMERA.contains(&zone) => menu_on.or(hand_carries),
+            None if !Zone::CAMERA.contains(&zone) => menu_on.or(hand_carries).or(with_them.filter(|_| stands(zone))),
             None => carrier.filter(|_| Zone::CAMERA.contains(&zone) && !(on_hand_plane && on_the_hand(zone))),
         });
         if camera_now.is_none() { self.camera_flights.clear(); }
@@ -2649,12 +2679,13 @@ impl OrbitVr {
         turn.sheet_presented = self.show(&mut cx, &quads, &placing);
         match ends_at.filter(|_| self.standalone.is_open()) {
             Some((lies, (shows, _))) => {
+                let on = self.standalone_carrier.map_or(on_room, |(device, pose)| room::On::Device(device, pose));
                 let both = self.standalone.in_both();
-                self.ends.turn(cx.overlay, cx.presenter, &self.key, &lies, if both { [1.0; 2] } else { shows }, both, super::panels::look::accent(), self.standalone_carrier, now, dt);
+                self.ends.turn(cx.overlay, cx.presenter, &self.key, &lies, if both { [1.0; 2] } else { shows }, both, super::panels::look::accent(), on, now, dt);
             }
             None => self.ends.destroy(cx.overlay, Some(cx.presenter)),
         }
-        if self.keyboard.show(cx.overlay, cx.presenter, &mut self.panels.shell_ctx, &self.key, cx.snap, now, dt) {
+        if self.keyboard.show(cx.overlay, cx.presenter, &mut self.panels.shell_ctx, &self.key, cx.snap, on_room, now, dt) {
             // Every slot of SteamVR's is taken: the parts that are away give theirs, and it asks again.
             self.give_back_hidden(cx.overlay, cx.presenter);
         }

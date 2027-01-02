@@ -197,7 +197,7 @@ impl Panels {
         let mut recents_came = false;
         if in_gallery {
             let pick_rule = (self.facts.sheet == Some(Sheet::Pictures) && self.social_picking).then(|| self.social_pick_rule(snap));
-            let gallery_navigation_changed = self.recents.arranged.as_ref().is_some_and(|(filter, _, _, set, picking)| *filter != self.facts.gallery_filter || set != &self.recents.set || *picking != pick_rule);
+            let gallery_navigation_changed = self.recents.arranged.as_ref().is_some_and(|(filter, _, _, picking)| *filter != self.facts.gallery_filter || *picking != pick_rule);
             // A picture or video saved: the folders are looked at again and the list read again, once their changes have gone quiet (batch 1213).
             let videos = orbiters_video::can_play().then_some(snap.settings.video.dir.as_path());
             if self.recents.lister.is_none() {
@@ -225,12 +225,6 @@ impl Panels {
             let listed = self.recents.follow((library, crate::worlds::picture_revision()), &snap.settings.sessions_dir, &snap.settings.picture_folders, videos);
             if listed {
                 wake(|| format!("gallery list read again: {} items (library {library}, picture revision {})", self.recents.loaded.len(), crate::worlds::picture_revision())); // i18n: not shown (a test's note of what woke the panels)
-            }
-            // An open set's heading follows its place's name, when the list read again has another for it.
-            if listed && self.facts.gallery_set.is_some() {
-                if let Some(named) = self.recents.set.as_deref().map(shown_title) {
-                    self.facts.gallery_set = Some(named);
-                }
             }
             let arranged = self.recents.arrange(self.facts.gallery_filter, snap.settings.photos_layout, pick_rule);
             if arranged {
@@ -341,9 +335,9 @@ impl Panels {
         if self.keep_pose_held.is_some_and(|(on, at)| on == snap.settings.n4n0.keep_pose() || at.elapsed() >= ASSISTANT_HELD_FOR) {
             self.keep_pose_held = None;
         }
-        // Refresh cached Free space chip bytes only when a background measure/clean completes (never per frame).
-        if self.takeover.is_some() && crate::controller::vrchat_cache::HERE {
-            // The chip and the Free space page show Quick clean's sizes: measured again while the menus show (batch 1215).
+        // Free space's amount: counted again only when a background measure or clean completes (never per frame).
+        if self.takeover.is_some() && self.free_space_shows(snap) {
+            // Its widget and its page show Quick clean's sizes: measured again while they show (batch 1215).
             static ASKED_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let now = crate::controller::unix_ms();
             if now.saturating_sub(ASKED_MS.load(std::sync::atomic::Ordering::Relaxed)) >= 2_000 {
@@ -378,13 +372,11 @@ impl Panels {
             // updates only Takeover-exclusive fields. `Zone::SheetCorner` repaints only when its own chips change.
             let (old_facts, scroll_only, list_dirty, corner_dirty) = {
                 let mut old = std::mem::replace(&mut self.facts, facts);
-                let corner_dirty = [Sheet::FreeSpace, Sheet::Problem].into_iter().any(|s| (old.sheet == Some(s)) != (self.facts.sheet == Some(s)))
+                let corner_dirty = (old.sheet == Some(Sheet::Problem)) != (self.facts.sheet == Some(Sheet::Problem))
                     || old.corner.service != self.facts.corner.service
                     || old.corner.cpu_percent != self.facts.corner.cpu_percent
                     || old.corner.gpu_percent != self.facts.corner.gpu_percent
                     || old.corner.record != self.facts.corner.record
-                    || (old.free_space_bytes != self.facts.free_space_bytes
-                        && panels::free_space_chip_words(old.free_space_bytes) != panels::free_space_chip_words(self.facts.free_space_bytes))
                     || old.desktop != self.facts.desktop;
                 old.gallery_scroll = self.facts.gallery_scroll;
                 old.social.list_scroll = self.facts.social.list_scroll;
@@ -398,6 +390,7 @@ impl Panels {
                     if old.history != self.facts.history { old.history = self.facts.history.clone(); }
                     if old.social.rows != self.facts.social.rows { old.social.rows = self.facts.social.rows.clone(); }
                     if old.free_space != self.facts.free_space { old.free_space = self.facts.free_space.clone(); }
+                    old.free_space_bytes = self.facts.free_space_bytes;
                     // What Orbiters uses is said in the pills over a sheet alone (`panels::corner_floats`): with no sheet open, no part
                     // shows it, and its readings (every second or so) painted every part up again, to the same pixels (b1212: 2-4
                     // passes a second with the Quick Menu's side tiles up, nothing moving).
@@ -775,7 +768,6 @@ impl Panels {
                 EMPTY.get_or_init(|| std::sync::Arc::new(Vec::new())).clone()
             },
             recent_pictures: Vec::new(),
-            gallery_set: self.facts.gallery_set.clone(),
             view_said: self.facts.view_said.clone(),
             view_small: self.facts.view_small,
             sheet_hole: self.facts.sheet_hole,

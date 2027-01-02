@@ -576,7 +576,7 @@ mod b1213_media_tests {
         assert!(polled.due(None, true, ms(period)), "when the next look is due");
     }
 
-    /// A video is a tile of its own, never one place's photos with pictures of the same name; it plays in the window and goes with no invite.
+    /// A video is a tile among the pictures; it plays in the window and goes with no invite.
     #[test]
     fn a_video_is_its_own_tile_and_never_a_picture_to_send() {
         use panels::{GalleryFilter, RecentKind};
@@ -584,7 +584,7 @@ mod b1213_media_tests {
         picture.video = None;
         let mut recents = Recents { loaded: vec![video("clip.mp4", "Lounge", 12), video("clip2.mp4", "Lounge", 11), picture], seen: Some((0, 0)), ..Default::default() };
         recents.arrange(GalleryFilter::All, Default::default(), None);
-        assert_eq!(recents.shown.iter().map(|r| (r.dir.clone(), r.count)).collect::<Vec<_>>(), [(PathBuf::from("clip.mp4"), 1), (PathBuf::from("clip2.mp4"), 1), (PathBuf::from("shot.png"), 1)]);
+        assert_eq!(recents.shown.iter().map(|r| r.dir.clone()).collect::<Vec<_>>(), [PathBuf::from("clip.mp4"), PathBuf::from("clip2.mp4"), PathBuf::from("shot.png")]);
         assert_eq!(recents.loaded[0].kind(), RecentKind::Video);
         assert!(recents.arrange(GalleryFilter::Captures, Default::default(), None) || recents.shown.is_empty());
         assert!(recents.shown.is_empty(), "videos are not 3D pictures");

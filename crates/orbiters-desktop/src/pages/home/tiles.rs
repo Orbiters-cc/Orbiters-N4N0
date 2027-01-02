@@ -18,7 +18,7 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
     // Where VRChat starts into (REQUEST20 2), above the Play buttons it goes with.
     if play_first {
         first = super::super::launcher::destinations::play_head(ui, cx, launcher, 1);
-        super::super::launcher::hero(ui, cx, launcher, 1);
+        super::super::launcher::hero_asking(ui, cx, launcher, 1);
     }
     let kept = if first.is_none() { look_w + 8.0 } else { 0.0 };
     let place = super::super::launcher::destinations::row(ui, cx, launcher, 1, kept);
@@ -28,12 +28,12 @@ pub(super) fn home(ui: &mut Ui, cx: &mut Cx, menu: &Menu, copied: Option<&str>, 
         let kept = if first.is_none() { look_w + 8.0 } else { 0.0 };
         first = first.or(super::wearing::section(ui, cx, wearing, 1, said, kept));
     } else {
-        super::super::launcher::hero(ui, cx, launcher, 1);
+        // With the question of the VRChat account played here, not linked to the member yet (b1203): Yes links it at once. Right under the
+        // Play buttons (batch 1331): it comes by itself, and Play neither goes under it nor moves from under the pointer.
+        super::super::launcher::hero_asking(ui, cx, launcher, 1);
     }
     super::super::launcher::options_dialog(ui, cx, launcher);
     super::super::launcher::mine_card(ui, cx, launcher, 3);
-    // The VRChat account played here, not linked to the member yet (b1203): Yes links it at once.
-    super::super::vrchat_link_card::card(ui, cx, 2);
 
     // Until a VRChat on the network is connected, the first thing to do: most of what follows goes through it.
     if !orbiters_core::osc::VRCHAT_RUNS_HERE && !matches!(cx.snap.lan.link, crate::state::LanLink::Connected | crate::state::LanLink::Off) {

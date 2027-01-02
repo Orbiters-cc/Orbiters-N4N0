@@ -2,7 +2,7 @@
   "Orbiters couldn't be reached. Try again.": "Orbiters에 연결할 수 없었어요. 다시 시도하세요.",
   "Orbiters didn't take it. Try again in a moment.": "Orbiters가 받지 않았어요. 잠시 후 다시 시도하세요.",
   "Orbiters messages can't start on this computer: its message key can't be read.": "메시지 키를 읽을 수 없어 이 컴퓨터에서 Orbiters 메시지를 시작할 수 없어요.",
-  "Messages require a verified VRChat link.": "메시지를 사용하려면 확인된 VRChat 연결이 필요해요.",
+  "Link your VRChat account to use messages.": "메시지를 사용하려면 VRChat 계정을 연결하세요.",
   "They can't get Orbiters messages right now.": "지금은 상대가 Orbiters 메시지를 받을 수 없어요.",
   "Orbiters message, short\u0004Message": "메시지",
   "Orbiters messages carry text only: choose Request or Invite to send a picture.": "Orbiters 메시지는 글만 보낼 수 있어요. 사진을 보내려면 요청 또는 초대를 선택하세요.",

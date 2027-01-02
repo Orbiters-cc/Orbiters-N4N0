@@ -142,6 +142,7 @@ pub(crate) mod b1329_common;
 mod b1299_morph;
 mod b1310_popup;
 mod b1314_home;
+mod b1332_gallery;
 mod b1308_launching;
 mod b1233_rows;
 mod b1234_rows;
@@ -455,6 +456,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     if only.as_deref() == Some("b1213-social-media") {
         return orbit::b1213_social_media_shots(&out);
     }
+    if only.as_deref() == Some("b1331-links") {
+        return orbit::b1331_link_shots(&out);
+    }
     // Batch 1218: the VRChat link question over the game, headset and desktop overlay, every language.
     if only.as_deref() == Some("b1308-cards") {
         return b1308_launching::cards(&out);
@@ -645,6 +649,12 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     }
     if only.as_deref() == Some("b1233-fpv-camera") {
         return orbit::b1233_fpv_camera_shots(&out);
+    }
+    if only.as_deref() == Some("b1332-gallery") {
+        return b1332_gallery::shots(&out);
+    }
+    if only.as_deref() == Some("b1332-free-space") {
+        return b1332_gallery::free_space_shots(&out);
     }
     if only.as_deref() == Some("b1214-fpv-overlay") {
         return orbit::b1214_fpv_overlay_shots(&out);
@@ -926,6 +936,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
             about: None,
             unread: None,
             friends_on_claim: false,
+            sign_in: false,
         };
         s
     };
@@ -944,6 +955,7 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
         about: None,
         unread: None,
         friends_on_claim: false,
+        sign_in: false,
     };
     // After Yes, the account was linked to another Orbiters account: Home says nothing of it (its report is in Settings).
     let mut link_elsewhere = vrchat_link(false, false, vec![]);
@@ -3889,6 +3901,9 @@ fn shots(args: &[String], picture_folders: Vec<PathBuf>) -> anyhow::Result<()> {
     // The same Home as the first page of our own Quick Menu, before VRChat has an instance (batch 1291).
     if only.as_deref() == Some("b1291-menus") {
         return b1291_menus::shots(&out, &scenarios);
+    }
+    if only.as_deref() == Some("b1332-free-space-arranging") {
+        return b1314_home::free_space_shots(&out, &scenarios);
     }
     if only.as_deref() == Some("b1314-tools") {
         return b1314_home::tools_shots(&out, &scenarios);

@@ -594,6 +594,11 @@ mod tests {
             assert!(all.iter().all(|k| find(&page, k).is_none() && k.0 != "record"), "{all:?}");
             assert_eq!(all.iter().filter(|k| k.0 == "friend").count(), 1);
             assert_eq!(names(&page, PEOPLE, "").iter().filter(|k| k.0 == "friend").count(), 2);
+            // (Free space, batch 1332: among the tools, and found by its name from any list.)
+            let free = ("free-space", String::new());
+            let here = crate::controller::vrchat_cache::HERE;
+            assert_eq!((names(&page, TOOLS, "").contains(&free), names(&page, PEOPLE, "free sp").contains(&free)), (here, here));
+            assert!(!names(&b.with(&page, &free), ALL, "").contains(&free) && b.without(&b.with(&page, &free), &free) == Some(b.base(&page)));
             assert_eq!(names(&page, TOOLS, "friend b"), [("friend", "b".to_string())], "a search is over everything");
             let with = b.with(&page, &("friend", "a".into()));
             assert_eq!(find(&with, &("friend", "a".into())).map(|w| w.name.as_str()), Some("Friend a"), "its name is kept for when VRChat is not asked");

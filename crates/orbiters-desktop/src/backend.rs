@@ -302,6 +302,8 @@ pub trait Backend: Send + Sync {
     fn headset(&self, in_use: bool);
     /// What each of SteamVR's device indices is (the overlay reads it), for tracking smoothing's strengths.
     fn steamvr_devices(&self, _kinds: Vec<crate::tracking::DeviceKind>) {}
+    /// The headset's and the controllers' models, for the error reports (the overlay reads them).
+    fn vr_models(&self, _models: orbiters_core::diagnostics::vr_models::VrModels) {}
     /// How Fast walk carries the person now (the overlay decides it).
     fn walk_path(&self, _path: crate::state::WalkPath) {}
     fn walk_left(&self, _metres: Option<u16>) {}
@@ -638,6 +640,10 @@ impl Backend for Remote {
 
     fn steamvr_devices(&self, kinds: Vec<crate::tracking::DeviceKind>) {
         self.0.send(&ToService::SteamVrDevices { kinds });
+    }
+
+    fn vr_models(&self, models: orbiters_core::diagnostics::vr_models::VrModels) {
+        self.0.send(&ToService::VrModels { models });
     }
 
     fn vr_space(&self, ask: crate::vr_space::Ask) {

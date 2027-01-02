@@ -74,7 +74,7 @@ impl Prepared {
     /// Made of these lines, for nobody and for `env` (the pictures' fixtures, tests).
     pub fn sample(env: &str, lines: &[(&str, &str)]) -> Self {
         let trail = lines.iter().map(|(at, text)| TrailLine { at: (*at).into(), level: Severity::Info, text: (*text).into(), offset_ms: None, at_ms: 0 }).collect();
-        let system = System { os: "Windows 11 (10.0.26100)".into(), platform: "windows".into() }; // i18n: not shown (a sample report)
+        let system = System { os: "Windows 11 (10.0.26100)".into(), platform: "windows".into(), vr: None }; // i18n: not shown (a sample report)
         Self {
             masker: Masker::new(&Default::default()),
             session: "5f3a9c0144d04b7e8a1c2d3e4f506172".into(),

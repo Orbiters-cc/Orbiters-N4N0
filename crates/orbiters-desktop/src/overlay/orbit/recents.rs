@@ -46,13 +46,7 @@ pub(super) struct Recents {
     /// What the gallery shows of it, in its filter, and that as tiles.
     pub(super) shown_index: Vec<usize>,
     pub(super) shown: panels::Gallery,
-    pub(super) arranged: Option<(panels::GalleryFilter, orbiters_core::settings::GalleryLayout, orbiters_i18n::Language, Option<String>, Option<crate::controller::invite_picture::PickRule>)>,
-    /// The set open of one place's captures: one tile stood for them in the gallery. This is its place's name, for its heading, as the list has it now; what is in it is
-    /// `set_members`.
-    pub(super) set: Option<String>,
-    /// What that tile stood for, and nothing else of that place: a tile of "4 photos" opened to 6, the others taken another day (round 17's pre-check). By where each lies on
-    /// the disk, which is its own; its place's name is not (the visit history learns it later, VRChat renames a world), and a set matched by it emptied when the list was read again.
-    pub(super) set_members: Vec<PathBuf>,
+    pub(super) arranged: Option<(panels::GalleryFilter, orbiters_core::settings::GalleryLayout, orbiters_i18n::Language, Option<crate::controller::invite_picture::PickRule>)>,
     pub(super) seen: Option<(u64, u64)>,
     /// The folders the list is of (the sessions', the pictures', the videos').
     pub(super) listed_for: Option<(PathBuf, Vec<PathBuf>, Option<PathBuf>)>,
@@ -390,12 +384,6 @@ impl Recents {
                     }
                 }
                 self.loaded = list;
-                // A set that is open keeps what it held, and says its place's name as the list has it now.
-                if self.set.is_some() {
-                    if let Some(named) = self.loaded.iter().find(|r| self.set_members.contains(&r.key)).map(|r| r.title.clone()) {
-                        self.set = Some(named);
-                    }
-                }
                 self.arranged = None;
                 self.rx = None;
                 changed = true;
@@ -430,23 +418,17 @@ impl Recents {
         changed
     }
 
-    /// Makes the tiles again when the list, its filter, its layout or its Social-picking rule changed. Says whether they did.
+    /// Makes the tiles again when the list, its filter, its layout or its Social-picking rule changed: one for each picture, newest first, whatever
+    /// world it is of (owner, batch 1332). Says whether they did.
     pub(super) fn arrange(&mut self, filter: panels::GalleryFilter, layout: orbiters_core::settings::GalleryLayout, picking: Option<crate::controller::invite_picture::PickRule>) -> bool {
         // The language is part of what it was arranged for: a title the list makes up (a world with no name) is in it.
         let language = orbiters_i18n::language();
-        if self.arranged.as_ref().is_some_and(|a| a.0 == filter && a.1 == layout && a.2 == language && a.3 == self.set && a.4 == picking) {
+        if self.arranged.as_ref().is_some_and(|a| a.0 == filter && a.1 == layout && a.2 == language && a.3 == picking) {
             return false;
         }
-        self.arranged = Some((filter, layout, language, self.set.clone(), picking));
+        self.arranged = Some((filter, layout, language, picking));
         self.shown_index.clear();
         let mut items: Vec<Recent> = Vec::new();
-        let mut last: Option<usize> = None;
-        // What makes two captures one place's, of one kind.
-        // A video is a tile of its own: never one place's photos (batch 1213).
-        let keys: Vec<(bool, String, bool)> = self.loaded.iter().map(|l| (l.session, l.title.clone(), l.has_view)).collect();
-        let videos: Vec<bool> = self.loaded.iter().map(|l| l.video.is_some()).collect();
-        let taken: Vec<u64> = self.loaded.iter().map(|l| l.taken).collect();
-        let set = self.set.clone();
         for (i, r) in self.loaded.iter_mut().enumerate() {
             r.at = None;
             if let Some(rule) = picking {
@@ -467,27 +449,12 @@ impl Recents {
                 if !(filter == panels::GalleryFilter::All || (r.session && r.has_view)) {
                     continue;
                 }
-                if set.is_some() && !self.set_members.contains(&r.key) {
-                    continue;
-                }
             }
-            // Captures of one place one after the other are one tile, with how many (round 11's judges: three alike in a row could not be told apart); it opens to them.
-            // Photos of one place too, taken within the hour of the one before (round 13's judges: four alike, "Sky Dream, 1 h ago").
-            // While picking for Social, keep every valid photo directly pickable without grouping into sets.
-            let alike = |j: usize| keys[j] == keys[i] && !videos[i] && !videos[j] && (r.session || taken[j].abs_diff(taken[i]) <= 3_600);
-            if picking.is_none() && set.is_none() && !r.title.is_empty() && last.is_some_and(alike) {
-                let at = self.shown_index.len() - 1;
-                r.at = Some(at);
-                items[at].count += 1;
-                continue;
-            }
-            last = Some(i);
             r.at = Some(self.shown_index.len());
             self.shown_index.push(i);
-            items.push(Recent { dir: r.key.clone(), title: shown_title(&r.title), state: String::new(), progress: None, picture: None, aspect: r.aspect, kind: r.kind(), count: 1 });
+            items.push(Recent { dir: r.key.clone(), title: shown_title(&r.title), state: String::new(), progress: None, picture: None, aspect: r.aspect, kind: r.kind() });
         }
-        // One place's captures, opened: as large as the app shows them, two or so a row (round 12's judges: three small ones on an empty sheet).
-        self.shown = panels::Gallery::shaped(items, layout, self.set.is_some());
+        self.shown = panels::Gallery::new(items, layout);
         true
     }
 

@@ -627,7 +627,6 @@ impl Panels {
                         f.sheet == self.facts.sheet
                             && f.gallery_pointed == self.facts.gallery_pointed
                             && f.opened == self.facts.opened
-                            && f.gallery_set == self.facts.gallery_set
                             && f.gallery_filter == self.facts.gallery_filter
                             && f.social.heatmap_hover == self.facts.social.heatmap_hover
                             && f.social.open == self.facts.social.open

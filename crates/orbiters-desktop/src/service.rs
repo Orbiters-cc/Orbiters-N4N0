@@ -424,6 +424,9 @@ impl Service {
         if let Some(startup) = crate::startup::reconcile(&client, &snap.settings.startup) {
             self.ctl.update_settings(|s| s.startup = startup);
         }
+        if let Some(models) = crate::vr_start::models(&client) {
+            orbiters_core::diagnostics::vr_models::set(models);
+        }
         // The headset SteamVR uses, recorded; SteamVR's startup switches chosen while it ran, told (batch 1216).
         let (headset, told) = crate::vr_start::on_steamvr(&client, session.0, &snap.settings.vr_start);
         if headset.is_some() || !told.is_empty() {
@@ -1180,6 +1183,7 @@ impl Service {
                 self.smoothing.locked().set_kinds(kinds);
                 self.keep_tracking();
             }
+            ToService::VrModels { models } => orbiters_core::diagnostics::vr_models::set(models),
             ToService::WalkBoost { strength } => ctl.set_walk_boost(strength, false),
             ToService::BoosterReport { report } => ctl.booster_report(*report),
             ToService::PerfTurns { turns } => crate::perf::keeper().locked().turns(*turns),

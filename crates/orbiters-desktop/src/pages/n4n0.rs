@@ -289,7 +289,7 @@ pub fn cards(m: &mut super::Masonry, cx: &mut Cx, state: &mut State, key: usize,
                 (None, CallLink::NoAccount) => tr("Sign in to VRChat in Settings or start VRChat from Home.").to_string(),
                 #[cfg(not(target_os = "macos"))]
                 (None, CallLink::NoAccount) => tr("Open VRChat, VRCX, VRCX-0 or VRCNext once so Orbiters knows your VRChat account").to_string(),
-                (None, CallLink::NotLinked { .. }) => tr("Calls require a verified VRChat account").to_string(),
+                (None, CallLink::NotLinked { .. }) => tr("Link your VRChat account to use calls.").to_string(),
             };
             let mut accounts = false;
             // Beside Settings' own Calls card (its switch): who can be called now, the call under way, linking the account.

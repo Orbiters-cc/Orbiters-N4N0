@@ -21,6 +21,9 @@ pub const TITLE: &str = mark("Link the VRChat account “{name}” to Orbiters?"
 pub const ELSEWHERE_BEFORE: &str = mark("{name} is linked elsewhere. Yes checks again without moving the link.");
 /// What the link is for, where Orbiters takes it as it is made here (`Status::friends_on_claim`): never promised elsewhere.
 pub const WHY: &str = mark("Your friends with N4N0 then see that you have it too, and you can tell each other you want to play.");
+/// While nobody is signed in to Orbiters here: what Yes does, then what it waits for.
+pub const WHY_SIGN_IN: &str = mark("Yes opens your browser to sign in to Orbiters, and the account is linked when you come back. Your friends with N4N0 then see that you have it too.");
+pub const SIGN_IN_WAITS: &str = mark("Finish signing in to Orbiters in your browser. The account is linked when you come back.");
 pub const LINKING: &str = mark("Linking…");
 pub const YES: &str = mark("Yes, link it");
 pub const NOT_NOW: &str = mark("Not now");

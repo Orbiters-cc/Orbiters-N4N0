@@ -23,10 +23,16 @@ rich context, and that Orbiters - N4N0 reports too. The person can turn it off.
 ```
 { "message", "severity": "INFO" | "WARN" | "ERROR", "errorType", "tool": "N4N0", "stackTrace", "userAgent": "Orbiters - N4N0 <version>",
   "browserInfo": { "toolVersion", "channel": "dev" | "stable", "os", "platform", "session", "kind": "log" | "event",
-                   "trail": [ { "at", "level", "text" } ] } }
+                   "trail": [ { "at", "level", "text" } ],
+                   "vr": { "maker", "headset", "controllers", "chain" } } }
 ```
 
 - `message` at most 4000 characters, `stackTrace` 12000, each trail line 300, 40 trail lines (oldest first); all masked.
+- `vr` only on a report made while SteamVR ran, each part only when known (`diagnostics/vr_models.rs`): the model names SteamVR
+  gives for the headset and both controllers, never a serial number. A word goes only if it is a known maker's or model's, or a
+  short number right after one; any other is "?", a name without one is "other". `chain` is one of seven fixed texts ("Steam Link",
+  "Virtual Desktop", "Meta Link"…). Read by the overlay (or the service, with the overlay off) when a device comes or goes, kept in
+  the service's memory. A panic of the service itself and what the person writes in Report a problem go without it.
 - `stackTrace` starts with the process (`service`, `window`, `overlay`, …) and where.
 - **Auth**: `Authorization: Bearer <credential>` only when the account signed in on the report's environment now is the very
   account it was collected for; a 401 sends it again without it (the consent checked again first). Otherwise without it.

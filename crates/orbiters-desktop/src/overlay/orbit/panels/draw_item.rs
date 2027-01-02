@@ -383,19 +383,6 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
             }
         }
         Look::Picture(mode) => picture_button(p, zone, shape, rect, mode, facts, hovered, pressed),
-        Look::SetHead => {
-            let name = facts.gallery_set.as_deref().unwrap_or_default();
-            let count = facts.recent.len();
-            // What it is and how many: the way back is the sheet's own Back, one place (round 13's judges counted three).
-            widgets::icon(p, pos2(rect.left() + 16.0, rect.center().y), icons::STACK, 18.0, look::muted());
-            let font = look::font(19.0, weight::BOLD);
-            let shown = fit(p, name, &font, rect.width() * 0.7);
-            let wide = p.layout_no_wrap(shown.clone(), font.clone(), look::label()).size().x;
-            p.text(pos2(rect.left() + 36.0, rect.center().y), Align2::LEFT_CENTER, shown, font, Color32::WHITE);
-            let small = look::font(15.0, weight::MEDIUM);
-            let kind = facts.recent.first().map_or(RecentKind::Capture, |r| r.kind);
-            p.text(pos2(rect.left() + 48.0 + wide, rect.center().y), Align2::LEFT_CENTER, how_many(kind, count), small, look::muted());
-        }
         Look::ConnectVrchat => {
             let fill = if pressed { theme::mix(look::accent(), Color32::BLACK, 0.25) } else if hovered { theme::mix(look::accent(), Color32::WHITE, 0.15) } else { look::accent() };
             p.tile_filled(rect, look::radius(rect.height() / 2.0), fill);
@@ -1483,32 +1470,6 @@ pub(super) fn draw(p: &Painter, zone: Zone, item: &Item, facts: &Facts, hovered:
                 look::label()
             };
             widgets::icon(p, rect.center(), icons::BUG, 16.0, ink);
-        }
-        Look::FreeSpacePill { compact } => {
-            let active = facts.sheet == Some(Sheet::FreeSpace);
-            let radius = look::radius(rect.height() / 2.0);
-            let ink = if active {
-                if look::retro() {
-                    p.tile_filled(rect, radius, theme::alpha(look::accent(), 0.3));
-                    p.tile_stroke(rect.shrink(0.5), radius, Stroke::new(1.0, theme::alpha(look::accent(), 0.8)), egui::StrokeKind::Inside);
-                    look::label()
-                } else {
-                    p.tile_filled(rect, radius, look::solid(look::accent(), look::tone(hovered, pressed)));
-                    look::on(look::accent())
-                }
-            } else {
-                p.tile_filled(rect, radius, if pressed { look::tile_down() } else if hovered { look::tile_hover() } else { look::tile() });
-                look::label()
-            };
-            let words = (!compact).then(|| free_space_chip_words(facts.free_space_bytes)).flatten();
-            if let Some(words) = words {
-                let font = head_pill_font(facts);
-                let lead = pos2(rect.left() + HEAD_PILL_PAD + 8.0, rect.center().y);
-                widgets::icon(p, lead, icons::BROOM, 15.0, ink);
-                p.text(pos2(lead.x + 14.0, rect.center().y), Align2::LEFT_CENTER, words, font, ink);
-            } else {
-                widgets::icon(p, rect.center(), icons::BROOM, 15.0, ink);
-            }
         }
         Look::PlayingChip => {
             let drawn = if pressed { rect.shrink(1.5) } else { rect };

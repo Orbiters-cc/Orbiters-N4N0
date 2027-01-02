@@ -136,6 +136,31 @@ pub(super) fn current() -> Option<Session> {
     NOW.locked().clone()
 }
 
+/// The headset driver's code from SteamVR's tracking system name: 1 lighthouse (SteamVR tracking), 2 oculus (Oculus Link / Air
+/// Link), 3 Virtual Desktop, 4 Steam Link, 5 ALVR, 6 Windows Mixed Reality, 7 Pico streaming, 8 a null or test driver, 0 other.
+pub fn driver_code(tracking_system: &str) -> u8 {
+    let n = tracking_system.to_ascii_lowercase().replace([' ', '_', '-'], "");
+    if n.contains("lighthouse") {
+        1
+    } else if n.contains("virtualdesktop") {
+        3
+    } else if n.contains("oculus") {
+        2
+    } else if n.contains("vrlink") || n.contains("steamlink") {
+        4
+    } else if n.contains("alvr") {
+        5
+    } else if n.contains("holographic") || n.contains("windowsmr") {
+        6
+    } else if n.contains("pico") {
+        7
+    } else if n.contains("null") || n.contains("sandbox") || n.contains("orbiters") {
+        8
+    } else {
+        0
+    }
+}
+
 impl Session {
     #[cfg(test)]
     pub(super) fn begun(models: VrModels) -> Self {

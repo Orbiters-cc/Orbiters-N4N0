@@ -334,7 +334,7 @@ pub fn models(client: &orbiters_openvr::Client) -> Option<orbiters_core::diagnos
 /// How the headset is reached, by the names of its driver: the one it gives as its own, and the one that really serves it.
 /// `Some(None)`: not known. None: a stand-in, not a headset.
 fn chain(said: &str, actual: &str) -> Option<Option<&'static str>> {
-    use crate::calcheck::driver_code;
+    use orbiters_core::diagnostics::vr_models::driver_code;
     let code = match driver_code(actual) {
         0 => driver_code(said),
         code => code,

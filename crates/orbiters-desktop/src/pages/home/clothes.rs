@@ -194,8 +194,8 @@ pub fn panel(ui: &Ui, cx: &Cx, host: &mut Host, state: &mut State, page: Rect, l
         close = widgets::activated(&IconButton::new(icons::X, mark("Close")).size(30.0, 13.0).id_salt("home-clothes-close").show_at(ui, corner));
         // (The avatar is read again with what was switched: it stands there as it was until then.)
         match host.follows() {
-            Some(t) if t > FOLLOWS => orbiters_ui::feedback::spinner(ui.painter(), pos2(corner.left() - 14.0, corner.center().y), 7.0, 2.0, theme::fg_3()),
-            Some(t) => ctx.request_repaint_after(FOLLOWS - t),
+            Some(t) if t <= FOLLOWS => ctx.request_repaint_after(FOLLOWS - t),
+            Some(_) => orbiters_ui::feedback::spinner(ui.painter(), pos2(corner.left() - 14.0, corner.center().y), 7.0, 2.0, theme::fg_3()),
             None => {}
         }
         if shapes {
